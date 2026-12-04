@@ -1,5 +1,5 @@
 [
-  { "id": "next-page-error-crash", "kind": "page_error", "path": "/crash", "detail": "Client render dereferences null and throws a TypeError" },
+  { "id": "next-page-error-crash", "kind": "page_error", "path": "/crash", "detail": "After hydration a deferred callback dereferences null and throws an uncaught TypeError; the page stays rendered" },
   { "id": "next-server-error-orders", "kind": "server_error", "path": "/orders", "detail": "Page fetches /api/orders which always returns HTTP 500" },
   { "id": "next-broken-link-spring-sale", "kind": "broken_link", "path": "/", "detail": "Link to /deals/spring-sale returns 404" },
   { "id": "next-a11y-about", "kind": "a11y", "path": "/about", "detail": "Image without alt text and low-contrast paragraph" }
