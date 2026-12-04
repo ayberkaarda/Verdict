@@ -1,10 +1,21 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { createDatabase, runMapper, schema } from '@verdict/core';
+import { createDatabase, MIGRATIONS_FOLDER, runMapper, schema } from '@verdict/core';
 import { run } from './fixtures.js';
+
+interface Journal {
+  entries: { tag: string; when: number }[];
+}
+
+const journal = JSON.parse(
+  readFileSync(join(MIGRATIONS_FOLDER, 'meta', '_journal.json'), 'utf8'),
+) as Journal;
 
 const EXPECTED_TABLES = [
   'ai_runs',
@@ -111,4 +122,124 @@ describe('DatabaseService', () => {
       database.close();
     }
   });
+
+  it('upgrades a database created by 0000_init and keeps its rows', () => {
+    const initOnly = join(dir, 'migrations-0000');
+    cpSync(MIGRATIONS_FOLDER, initOnly, { recursive: true });
+    const first = journal.entries[0];
+    if (!first) throw new Error('journal has no entries');
+    writeFileSync(
+      join(initOnly, 'meta', '_journal.json'),
+      JSON.stringify({ ...journal, entries: [first] }),
+    );
+    const filePath = join(dir, 'verdict.db');
+    const old = createDatabase({ filePath, migrationsFolder: initOnly });
+    old.db
+      .insert(schema.runs)
+      .values(runMapper.toRow({ ...run, projectId: null }))
+      .run();
+    old.sqlite
+      .prepare(
+        `insert into findings (id, run_id, source, severity, confidence, category, title,
+           observations_json, hypothesis, recommendation, reproduction_steps_json, patch_status,
+           files_json, critic_json, group_key)
+         values ('f1', ?, 'llm', 'low', 0.5, 'functional', 't', '[]', '', '', '[]', 'none', '[]',
+           'null', 'g')`,
+      )
+      .run(run.id);
+    old.close();
+
+    const upgraded = createDatabase({ filePath });
+    try {
+      const applied = upgraded.sqlite
+        .prepare('select count(*) as n from "__drizzle_migrations"')
+        .get() as { n: number };
+      expect(applied.n).toBe(journal.entries.length);
+      expect(
+        upgraded.db
+          .select()
+          .from(schema.findings)
+          .all()
+          .map((row) => row.id),
+      ).toEqual(['f1']);
+      expect(upgraded.pragmas().foreignKeys).toBe(true);
+    } finally {
+      upgraded.close();
+    }
+  });
+});
+
+describe('migrations across processes', () => {
+  const coreDist = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+  const child = fileURLToPath(new URL('./fixtures/open-database.mjs', import.meta.url));
+  const holderScript = fileURLToPath(
+    new URL('./fixtures/hold-migration-lock.mjs', import.meta.url),
+  );
+  let dir = '';
+
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('waits for a competing migrator instead of re-applying its migrations', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'verdict-db-lock-'));
+    const filePath = join(dir, 'verdict.db');
+    const holder = spawn(process.execPath, [holderScript, filePath, MIGRATIONS_FOLDER, '1000'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let holderErr = '';
+    holder.stderr.on('data', (c: Buffer) => (holderErr += c.toString()));
+    const exited = once(holder, 'exit');
+    // Wait until the competitor holds its uncommitted migrations.
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout.on('data', (c: Buffer) => {
+        if (c.toString().includes('locked')) resolve();
+      });
+      holder.once('exit', () => {
+        reject(new Error(`holder exited early: ${holderErr}`));
+      });
+    });
+    const database = createDatabase({ filePath, busyTimeoutMs: 10_000 });
+    try {
+      const applied = database.sqlite
+        .prepare('select count(*) as n from "__drizzle_migrations"')
+        .get() as { n: number };
+      expect(applied.n).toBe(journal.entries.length);
+    } finally {
+      database.close();
+    }
+    const [code] = (await exited) as [number | null];
+    expect(holderErr).toBe('');
+    expect(code).toBe(0);
+  }, 30_000);
+
+  it.skipIf(!existsSync(coreDist))(
+    'serialises simultaneous first opens of a fresh file',
+    async () => {
+      dir = mkdtempSync(join(tmpdir(), 'verdict-db-race-'));
+      const filePath = join(dir, 'verdict.db');
+      const startAt = Date.now() + 1500;
+      const children = Array.from({ length: 6 }, () =>
+        spawn(process.execPath, [child, pathToFileURL(coreDist).href, filePath, String(startAt)], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }),
+      );
+      const results = await Promise.all(
+        children.map(async (proc) => {
+          let out = '';
+          let err = '';
+          proc.stdout.on('data', (c: Buffer) => (out += c.toString()));
+          proc.stderr.on('data', (c: Buffer) => (err += c.toString()));
+          const [code] = (await once(proc, 'exit')) as [number | null];
+          return { code, out, err };
+        }),
+      );
+      for (const result of results) {
+        expect(result.err).toBe('');
+        expect(result.code).toBe(0);
+        expect(JSON.parse(result.out)).toEqual({ n: journal.entries.length });
+      }
+    },
+    30_000,
+  );
 });
