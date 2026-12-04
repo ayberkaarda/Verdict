@@ -17,15 +17,27 @@ import {
   type SpecResult,
 } from '../browser/index.js';
 import type { TestSpec } from '@verdict/shared';
+import type { StorageState } from '../auth/bootstrap.js';
 
 export { EvidenceWriter };
 export type { BrowserPool, CrawledPage, CrawlOptions, CrawlResult, RunSpecOptions, SpecResult };
+
+/**
+ * The authenticated state a spec runs with: the state file's path, or the state itself when it
+ * is kept in memory only (session-only credentials, SPEC §10).
+ */
+export type SharedStorageState = string | StorageState;
+
+/** `RunSpecOptions` with the storage state as AuthBootstrap shares it. */
+export interface StageRunSpecOptions extends Omit<RunSpecOptions, 'storageState'> {
+  readonly storageState?: SharedStorageState;
+}
 
 export interface BrowserStage {
   createBrowserPool(options: BrowserPoolOptions): Promise<BrowserPool>;
   crawl(pool: BrowserPool, options: CrawlOptions): Promise<CrawlResult>;
   buildSmokeSpecs(pages: readonly CrawledPage[]): TestSpec[];
-  runSpec(pool: BrowserPool, spec: TestSpec, options: RunSpecOptions): Promise<SpecResult>;
+  runSpec(pool: BrowserPool, spec: TestSpec, options: StageRunSpecOptions): Promise<SpecResult>;
 }
 
 /** The real browser stage (headless Chromium through Playwright). */
@@ -33,7 +45,9 @@ export const playwrightBrowserStage: BrowserStage = {
   createBrowserPool,
   crawl,
   buildSmokeSpecs,
-  runSpec,
+  // Playwright's `newContext({ storageState })` takes the path or the state object alike, and the
+  // runner hands the value through to it unchanged.
+  runSpec: (pool, spec, options) => runSpec(pool, spec, options as RunSpecOptions),
 };
 
 /** Per-action and per-test timeouts for smoke specs (SPEC §5.2). */
