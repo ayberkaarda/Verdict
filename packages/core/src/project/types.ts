@@ -12,6 +12,8 @@ export interface LaunchService {
   cwd: string;
   command: { pm: PackageManager; verb: 'run' | 'start' | 'dev'; script?: string };
   expectedPort?: number;
+  /** Where launch planning found the expected port, or 'none' when it could not infer one. */
+  expectedPortSource?: 'flag' | 'script-env' | 'config' | 'dotenv' | 'source' | 'framework-default' | 'none';
   healthPath: string;
   servesHtml: boolean;
 }

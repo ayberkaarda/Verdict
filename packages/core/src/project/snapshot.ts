@@ -1,7 +1,7 @@
 import { join, posix } from 'node:path';
 import { asRecord, listEntries, parseJson, readOptional, relativeJoin } from './project-files.js';
 import type { ProjectFiles } from './types.js';
-import { lockfiles, readWorkspace, type PackageManifest, type WorkspaceSnapshot } from './workspace-detector.js';
+import { lockfiles, readWorkspace, scriptEntries, type PackageManifest, type WorkspaceSnapshot } from './workspace-detector.js';
 
 const jsFile = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 const sourceFile = /\.(?:[cm]?[jt]s|[jt]sx|vue|svelte|astro|php|rb|html|erb|twig)$/i;
@@ -123,9 +123,11 @@ export async function readSnapshot(root: string, deps: ProjectFiles): Promise<Pr
   const workspace = await readWorkspace(root, deps);
   const files = new Map(workspace.files);
   const packages = new Map<string, PackageSnapshot>();
+  const entriesByPackage = new Map<string, Set<string>>();
   for (const [directory, pkg] of workspace.packages) {
     const detected = frameworkDependencies.filter(([dep]) => pkg.dependencies.has(dep)).map(([, framework]) => framework);
     packages.set(directory, { ...pkg, files: new Map(), frameworks: new Set(detected), frameworkDependencies: new Set(detected) });
+    entriesByPackage.set(directory, new Set([...pkg.scripts.values()].flatMap(scriptEntries)));
   }
 
   const pending = workspace.rootEntries.slice();
@@ -138,7 +140,7 @@ export async function readSnapshot(root: string, deps: ProjectFiles): Promise<Pr
     if (isCandidate(local)) {
       const content = files.get(file) ?? await readOptional(deps, join(root, file));
       if (content !== undefined) {
-        if (remember(local, content)) {
+        if (remember(local, content) || entriesByPackage.get(directory)?.has(local)) {
           files.set(file, content);
           pkg?.files.set(local, content);
         }

@@ -96,7 +96,7 @@ describe('detectWorkspace', () => {
     expect(planLaunch(await analyzeProject(root, files))).toEqual({
       kind: 'root-script', entryService: 'root', services: [{
         name: 'root', cwd: root, command: { pm: 'npm', verb: 'run', script: 'dev' },
-        expectedPort: 3910, healthPath: '/', servesHtml: true,
+        expectedPort: 3910, expectedPortSource: 'flag', healthPath: '/', servesHtml: true,
       }],
     });
   });
@@ -167,8 +167,8 @@ describe('analyzeProject', () => {
     });
     expect(planLaunch(analysis)).toEqual({
       kind: 'multi', entryService: 'web', services: [
-        { name: 'api', cwd: join(root, 'apps/api'), command: { pm: 'npm', verb: 'start' }, expectedPort: 4100, healthPath: '/health', servesHtml: false },
-        { name: 'web', cwd: join(root, 'apps/web'), command: { pm: 'npm', verb: 'run', script: 'dev' }, expectedPort: 5178, healthPath: '/', servesHtml: true },
+        { name: 'api', cwd: join(root, 'apps/api'), command: { pm: 'npm', verb: 'start' }, expectedPort: 4100, expectedPortSource: 'script-env', healthPath: '/health', servesHtml: false },
+        { name: 'web', cwd: join(root, 'apps/web'), command: { pm: 'npm', verb: 'run', script: 'dev' }, expectedPort: 5178, expectedPortSource: 'config', healthPath: '/', servesHtml: true },
       ],
     });
   });
@@ -193,8 +193,8 @@ describe('analyzeProject', () => {
     await expect(detectWorkspace(root, files)).resolves.toMatchObject({ kind: 'multi' });
     expect(planLaunch(await analyzeProject(root, files))).toEqual({
       kind: 'multi', entryService: 'fixture-web', services: [
-        { name: 'fixture-api', cwd: join(root, 'api'), command: { pm: 'pnpm', verb: 'run', script: 'dev' }, expectedPort: 4100, healthPath: '/health', servesHtml: false },
-        { name: 'fixture-web', cwd: join(root, 'web'), command: { pm: 'pnpm', verb: 'run', script: 'dev' }, expectedPort: 5173, healthPath: '/', servesHtml: true },
+        { name: 'fixture-api', cwd: join(root, 'api'), command: { pm: 'pnpm', verb: 'run', script: 'dev' }, expectedPort: 4100, expectedPortSource: 'source', healthPath: '/health', servesHtml: false },
+        { name: 'fixture-web', cwd: join(root, 'web'), command: { pm: 'pnpm', verb: 'run', script: 'dev' }, expectedPort: 5173, expectedPortSource: 'framework-default', healthPath: '/', servesHtml: true },
       ],
     });
   });
@@ -231,7 +231,7 @@ describe('analyzeProject', () => {
     expect(planLaunch(await analyzeProject(root, files))).toEqual({
       kind: 'root-script', entryService: 'root', services: [{
         name: 'root', cwd: root, command: { pm: 'pnpm', verb: 'run', script: 'dev' },
-        expectedPort: 5173, healthPath: '/', servesHtml: true,
+        expectedPort: 5173, expectedPortSource: 'framework-default', healthPath: '/', servesHtml: true,
       }],
     });
   });
@@ -255,6 +255,7 @@ describe('analyzeProject', () => {
       services: [{
         command: { pm: 'npm', verb: 'run', script: 'serve:dev' },
         expectedPort: 3400,
+        expectedPortSource: 'dotenv',
         servesHtml: true,
       }],
     });

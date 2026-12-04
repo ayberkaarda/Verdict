@@ -43,6 +43,25 @@ export function launchScript(pkg: PackageManifest): LaunchScript | undefined {
   return pkg.scripts.has('dev') ? 'dev' : pkg.scripts.has('start') ? 'start' : undefined;
 }
 
+export function scriptEntries(command: string): string[] {
+  const entries: string[] = [];
+  const invocation = /(?:^|[\s;&|"'])(?:node|tsx|ts-node(?:-esm)?|nodemon|vite-node|bun(?:\s+run)?|deno\s+run)(?:\s+--[\w-]+(?:=[^\s"']+)?)*/g;
+  for (const match of command.matchAll(invocation)) {
+    const args = command.slice(match.index + match[0].length);
+    const file = /^\s+(?:(["'])([\w./\\ -]+)\1|([\w./\\-]+))(?=[\s;&|"']|$)/.exec(args);
+    const entry = posix.normalize((file?.[2] ?? file?.[3] ?? '').replaceAll('\\', '/'));
+    if (!/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(entry) || entry.startsWith('/') || entry.startsWith('../')) continue;
+    const relative = /^(?:dist|build)\/(.+)$/.exec(entry)?.[1];
+    // Build outputs may not exist yet. Look for the corresponding source path.
+    for (const path of relative === undefined ? [entry] : [entry, `src/${relative}`, relative]) {
+      const typescript = path.replace(/\.([cm]?)js(x?)$/i, '.$1ts$2');
+      entries.push(path);
+      if (typescript !== path) entries.push(typescript);
+    }
+  }
+  return entries;
+}
+
 function manifest(value: Record<string, unknown> | undefined): PackageManifest {
   const scripts = new Map<string, string>();
   for (const [name, command] of Object.entries(asRecord(value?.['scripts']) ?? {})) {
