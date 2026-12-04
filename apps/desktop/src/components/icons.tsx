@@ -61,6 +61,14 @@ export function ArrowIcon(props: IconProps) {
   );
 }
 
+export function ChevronIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m9 6 6 6-6 6" />
+    </Icon>
+  );
+}
+
 export function LogoMark(props: IconProps) {
   return (
     <svg width={22} height={22} viewBox="0 0 24 24" fill="none" aria-hidden {...props}>

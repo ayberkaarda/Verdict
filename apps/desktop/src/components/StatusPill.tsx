@@ -13,6 +13,7 @@ export function StatusPill({ view }: { view: StatusView }) {
     <div
       role="status"
       aria-live="polite"
+      data-testid="engine-status"
       className="flex h-7 items-center gap-2 rounded-full border border-line bg-bg-1 px-3 text-small"
     >
       <span

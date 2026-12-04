@@ -211,6 +211,14 @@
   .status-dot {
     transition: background-color var(--duration-state) ease;
   }
+
+  /* Disclosure chevron: points right when closed, down when open. */
+  .disclosure-chevron {
+    transition: transform var(--duration-state) var(--ease-out);
+  }
+  .disclosure-chevron[data-open='true'] {
+    transform: rotate(90deg);
+  }
 }
 
 @keyframes spinner-reveal {
@@ -239,5 +247,8 @@
   }
   .animate-pulse-soft {
     animation: none;
+  }
+  .disclosure-chevron {
+    transition: none;
   }
 }
