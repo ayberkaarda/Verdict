@@ -194,25 +194,110 @@ describe('StackMapper server correlation', () => {
     });
   });
 
-  it('uses another service only as a weaker fallback when no service owns the origin', async () => {
-    // The web dev server proxies /api: the response origin is the web origin.
+  it('never takes a stack from a service that does not own the response origin', async () => {
+    // The web dev server answered; the api service logged a stack, but nothing ties the two.
     const result = await mapper().correlateServerErrors(
       failed([response('net#1', `${WEB}/api/report`)]),
       [{ name: 'web', origins: [WEB], lines: [] }, api(stack(STEP_START + 100))],
     );
-    expect(result.serverErrors[0]).toMatchObject({ service: 'api', confidence: 0.45 });
-    // A request line still identifies the stack regardless of the service.
-    const labelled = await mapper().correlateServerErrors(
+    expect(result.serverErrors[0]).toMatchObject({
+      outcome: 'unknown',
+      reason: 'no_correlated_stack',
+    });
+    // A request line for the same path but another method does not tie it either.
+    const otherMethod = await mapper().correlateServerErrors(
+      failed([response('net#1', `${WEB}/api/report`)]),
+      [
+        { name: 'web', origins: [WEB], lines: [] },
+        api(stack(STEP_START + 100, { request: 'POST /api/report' })),
+      ],
+    );
+    expect(otherMethod.serverErrors[0]).toMatchObject({
+      outcome: 'unknown',
+      reason: 'no_correlated_stack',
+    });
+  });
+
+  it('ties an undeclared proxy upstream only through its request line, at lower confidence', async () => {
+    // The Vite dev server proxies /api to the api service; nothing declares the proxy.
+    const proxied = await mapper().correlateServerErrors(
       failed([response('net#1', `${WEB}/api/report`)]),
       [
         { name: 'web', origins: [WEB], lines: [] },
         api(stack(STEP_START + 100, { request: 'GET /api/report' })),
       ],
     );
+    expect(proxied.serverErrors[0]).toMatchObject({
+      outcome: 'located',
+      service: 'api',
+      correlation: 'request-line',
+      confidence: 0.72,
+    });
+    expect(proxied.locations[0]).toMatchObject({ file: 'api/src/server.ts', confidence: 0.72 });
+    // The owner's own matching stack wins over the upstream's.
+    const owned = await mapper().correlateServerErrors(
+      failed([response('net#1', `${API}/api/report`)]),
+      [
+        api(stack(STEP_START + 100, { request: 'GET /api/report' })),
+        {
+          name: 'web',
+          origins: [WEB],
+          lines: stack(STEP_START + 100, { request: 'GET /api/report' }),
+        },
+      ],
+    );
+    expect(owned.serverErrors[0]).toMatchObject({ service: 'api', confidence: 0.9 });
+  });
+
+  it('follows a declared proxy from the owning service to its upstream', async () => {
+    const web: ServiceOutput = { name: 'web', origins: [WEB], lines: [], proxiesTo: ['api'] };
+    const labelled = await mapper().correlateServerErrors(
+      failed([response('net#1', `${WEB}/api/report`)]),
+      [web, api(stack(STEP_START + 100, { request: 'GET /api/report' }))],
+    );
     expect(labelled.serverErrors[0]).toMatchObject({
+      outcome: 'located',
+      service: 'api',
       correlation: 'request-line',
       confidence: 0.9,
     });
+  });
+
+  it('correlates each response with its own timestamp, not the step window', async () => {
+    // A long step: the response came back 10 s after the step started.
+    const window = {
+      start: new Date(STEP_START).toISOString(),
+      end: new Date(STEP_START + 12_000).toISOString(),
+    };
+    const at = STEP_START + 10_000;
+    const timed = { ...response('net#1', `${API}/api/report`), at };
+    // A stack logged at the start of the step (inside the step window, 10 s before the response).
+    const early = await mapper().correlateServerErrors(failed([timed], window), [
+      api(stack(STEP_START + 100)),
+    ]);
+    expect(early.serverErrors[0]).toMatchObject({
+      outcome: 'unknown',
+      reason: 'no_correlated_stack',
+    });
+    // The stack logged when the response was sent is the one picked.
+    const long = path.join(workspace.root, 'api', 'src', 'long.ts');
+    const picked = await mapper().correlateServerErrors(failed([timed], window), [
+      api([...stack(STEP_START + 100, { file: long }), ...stack(at - 50)]),
+    ]);
+    expect(picked.serverErrors[0]).toMatchObject({
+      outcome: 'located',
+      correlation: 'only-in-window',
+    });
+    expect(picked.locations[0]?.file).toBe('api/src/server.ts');
+  });
+
+  it('uses the response timestamp when the step window is missing', async () => {
+    const at = STEP_START + 100;
+    const result = await mapper().correlateServerErrors(
+      failed([{ ...response('net#1', `${API}/api/report`), at }], { start: null, end: null }),
+      [api(stack(at))],
+    );
+    expect(result.serverErrors[0]).toMatchObject({ outcome: 'located' });
   });
 
   it('reports unknown without a step window or with an unmappable stack', async () => {

@@ -13,6 +13,8 @@ import {
   MAP_FETCH_TIMEOUT_MS,
   MAX_DATA_MAP_BYTES,
   MAX_MAP_BYTES,
+  MAX_MAP_MAPPINGS_LENGTH,
+  MAX_MAP_SEGMENTS,
   MAX_MAPS_PER_RUN,
   originalPosition,
   parseSourceMap,
@@ -39,8 +41,11 @@ import {
 // StackMapper (SPEC §8.3): turns browser page-error stacks and server stacks logged to stderr into
 // workspace source locations. Browser bundles and their maps are fetched only through
 // SafeHttpClient from OriginSet origins; server maps are read through PathPolicy. A 5xx response
-// is correlated with a stack the owning service logged within ±2 s of the failing step; without a
-// correlated, mappable stack its location is `unknown`.
+// is correlated with a stack the owning service (or an upstream it is declared to proxy to) logged
+// within ±2 s of the response itself (of the failing step when the response carries no time). A
+// stack from another service counts only through a logged request line with the same method and
+// path (an undeclared proxy), at lower confidence; without a correlated, mappable stack the
+// response's location is `unknown`.
 
 export interface StackMapperLimits {
   /** Fetched map size cap (bytes). */
@@ -57,6 +62,10 @@ export interface StackMapperLimits {
   readonly maxScriptBytes: number;
   /** Time budget for decoding one map (ms). */
   readonly decodeBudgetMs: number;
+  /** Length cap of a map's encoded `mappings`; longer maps are refused without decoding. */
+  readonly maxMapMappingsLength: number;
+  /** Segment cap of a map, counted on the encoded text; larger maps are refused undecoded. */
+  readonly maxMapSegments: number;
   /** Half-width of the stderr correlation window around the failing step (ms). */
   readonly correlationWindowMs: number;
   /** Lines of source on each side of an excerpted location. */
@@ -75,6 +84,8 @@ export const DEFAULT_STACK_MAPPER_LIMITS: StackMapperLimits = {
   maxScriptsPerRun: MAX_MAPS_PER_RUN,
   maxScriptBytes: MAX_MAP_BYTES,
   decodeBudgetMs: MAP_DECODE_BUDGET_MS,
+  maxMapMappingsLength: MAX_MAP_MAPPINGS_LENGTH,
+  maxMapSegments: MAX_MAP_SEGMENTS,
   correlationWindowMs: 2_000,
   excerptRadius: EXCERPT_RADIUS,
   maxExcerpts: 3,
@@ -122,7 +133,9 @@ export type DropReason =
   | 'unmapped_position'
   | 'outside_workspace'
   | 'not_found'
-  | 'dependency';
+  | 'dependency'
+  /** The run was cancelled before the frame's map was loaded or decoded. */
+  | 'cancelled';
 
 /** A frame that yielded no location, with the reason (for diagnostics and tests). */
 export interface DroppedFrame {
@@ -138,6 +151,22 @@ export interface ServiceOutput {
   readonly origins: readonly string[];
   /** Ring buffer lines (`OutputLine` satisfies `LoggedLine`). */
   readonly lines: readonly LoggedLine[];
+  /**
+   * Services this one forwards requests to (a dev server proxying `/api`), from the project
+   * configuration. A response on this service's origin may then carry an upstream's stack.
+   */
+  readonly proxiesTo?: readonly string[];
+}
+
+/**
+ * An `http_response` evidence item may carry the time the browser received it (epoch ms). It is
+ * then correlated around that time rather than around the whole failing step.
+ */
+export type TimedEvidenceItem = EvidenceItem & { readonly at?: number };
+
+function responseTime(item: EvidenceItem): number | null {
+  const at = (item as TimedEvidenceItem).at;
+  return typeof at === 'number' && Number.isFinite(at) ? at : null;
 }
 
 /**
@@ -202,8 +231,8 @@ const CONFIDENCE = {
   requestLineAmbiguous: 0.75,
   onlyInWindow: 0.6,
   oneOfSeveral: 0.35,
-  /** Multiplier for a stack from a service that does not own the response's origin. */
-  notOwner: 0.75,
+  /** Multiplier for a request-line match from a service that does not own the origin. */
+  undeclaredProxy: 0.8,
 } as const;
 
 const METHOD = /\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\b/;
@@ -215,7 +244,7 @@ function round(value: number): number {
 
 function mapErrorReason(error: unknown): DropReason {
   if (error instanceof SourceMapError) {
-    if (error.code === 'too_large') return 'map_too_large';
+    if (error.code === 'too_large' || error.code === 'too_complex') return 'map_too_large';
     if (error.code === 'decode_budget') return 'decode_budget';
     return 'invalid_map';
   }
@@ -271,7 +300,6 @@ function nextStackIndex(evidence: readonly EvidenceItem[]): number {
 
 interface Candidate {
   readonly service: string;
-  readonly owner: boolean;
   readonly stack: LoggedStack;
 }
 
@@ -337,8 +365,10 @@ export class StackMapper {
   }
 
   /**
-   * Correlates every 5xx `http_response` evidence item of `result` with a stack logged by a
-   * service within ±`correlationWindowMs` of the failing step, and maps the chosen stack.
+   * Correlates every 5xx `http_response` evidence item of `result` with a stack logged by the
+   * service that owns the response's origin (or an upstream it proxies to) within
+   * ±`correlationWindowMs` of the response's own time (`at`), or of the failing step when the
+   * response carries no time, and maps the chosen stack.
    */
   async correlateServerErrors(
     result: FailedResult,
@@ -353,7 +383,7 @@ export class StackMapper {
     );
     if (responses.length === 0) return { serverErrors, locations, stackEvidence, dropped };
 
-    const window = this.#stepWindow(result);
+    const stepWindow = this.#stepWindow(result);
     const stacksByService = services.map((service) => ({
       service,
       stacks: extractLoggedStacks(service.lines).filter((stack) => stack.frames.length > 0),
@@ -363,6 +393,8 @@ export class StackMapper {
     const mappingByStack = new Map<LoggedStack, FrameMapping>();
 
     for (const response of responses) {
+      const at = responseTime(response);
+      const window = at === null ? stepWindow : { start: at, end: at };
       if (window === null) {
         serverErrors.push({
           evidenceId: response.id,
@@ -501,14 +533,28 @@ export class StackMapper {
     const from = window.start - this.#limits.correlationWindowMs;
     const to = window.end + this.#limits.correlationWindowMs;
 
-    const inWindow: Candidate[] = [];
-    for (const { service, stacks } of stacksByService) {
-      const owner =
+    // Only the service that answered on the response's origin, and the upstreams it is declared
+    // to proxy to, can have logged the stack behind it.
+    const owners = new Set<string>();
+    for (const { service } of stacksByService) {
+      if (
         response.service === service.name ||
-        (origin !== null && service.origins.some((o) => destinationOrigin(o) === origin));
+        (origin !== null && service.origins.some((o) => destinationOrigin(o) === origin))
+      ) {
+        owners.add(service.name);
+      }
+    }
+    for (const { service } of stacksByService) {
+      if (!owners.has(service.name)) continue;
+      for (const upstream of service.proxiesTo ?? []) owners.add(upstream);
+    }
+
+    const inWindow: Candidate[] = [];
+    const elsewhere: Candidate[] = [];
+    for (const { service, stacks } of stacksByService) {
+      const pool = owners.has(service.name) ? inWindow : elsewhere;
       for (const stack of stacks) {
-        if (stack.at >= from && stack.at <= to)
-          inWindow.push({ service: service.name, owner, stack });
+        if (stack.at >= from && stack.at <= to) pool.push({ service: service.name, stack });
       }
     }
     const closest = (pool: readonly Candidate[]): Candidate | null => {
@@ -543,17 +589,34 @@ export class StackMapper {
 
     // A stack that names another request belongs to that request; only unlabelled stacks remain.
     const unlabelled = inWindow.filter((candidate) => candidate.stack.request === null);
-    const owned = unlabelled.filter((candidate) => candidate.owner);
-    const best = closest(owned.length > 0 ? owned : unlabelled);
-    if (best === null) return null;
+    const best = closest(unlabelled);
+    if (best === null) {
+      // An undeclared proxy (a dev server forwarding `/api`): another service of the run may
+      // have logged the request, but only a request line naming the same method and path ties
+      // its stack to the response, and at a lower confidence. Unlabelled stacks never qualify.
+      const method = target?.method ?? null;
+      if (target === null || method === null) return null;
+      const proxied = elsewhere.filter(
+        (candidate) =>
+          candidate.stack.request?.path === target.path &&
+          candidate.stack.request.method === method,
+      );
+      const upstream = closest(proxied);
+      if (upstream === null) return null;
+      const base = proxied.length === 1 ? CONFIDENCE.requestLine : CONFIDENCE.requestLineAmbiguous;
+      return {
+        candidate: upstream,
+        correlation: 'request-line',
+        confidence: round(base * CONFIDENCE.undeclaredProxy),
+      };
+    }
     const correlation: CorrelationKind =
       unlabelled.length === 1 ? 'only-in-window' : 'one-of-several';
-    const base =
-      correlation === 'only-in-window' ? CONFIDENCE.onlyInWindow : CONFIDENCE.oneOfSeveral;
     return {
       candidate: best,
       correlation,
-      confidence: round(best.owner ? base : base * CONFIDENCE.notOwner),
+      confidence:
+        correlation === 'only-in-window' ? CONFIDENCE.onlyInWindow : CONFIDENCE.oneOfSeveral,
     };
   }
 
@@ -576,6 +639,10 @@ export class StackMapper {
       dropped.push({ evidenceId, location: frame.location, reason });
     };
     for (const frame of frames) {
+      if (this.#isCancelled()) {
+        drop(frame, 'cancelled');
+        continue;
+      }
       if (!URL.canParse(frame.location)) {
         drop(frame, 'unsupported_location');
         continue;
@@ -591,6 +658,10 @@ export class StackMapper {
       }
       url.hash = '';
       const load = await this.#browserMap(url.href);
+      if (this.#isCancelled()) {
+        drop(frame, 'cancelled');
+        continue;
+      }
       if (!load.ok) {
         drop(frame, load.reason);
         continue;
@@ -685,11 +756,19 @@ export class StackMapper {
       : { maxResponseBytes, timeoutMs: this.#limits.fetchTimeoutMs, signal: this.#signal };
   }
 
+  #isCancelled(): boolean {
+    return this.#signal?.aborted === true;
+  }
+
   #parse(text: string, context: MapContext): MapLoad {
+    if (this.#isCancelled()) return { ok: false, reason: 'cancelled' };
     try {
       return {
         ok: true,
-        parsed: parseSourceMap(text, this.#limits.decodeBudgetMs, this.#clock),
+        parsed: parseSourceMap(text, this.#limits.decodeBudgetMs, this.#clock, {
+          maxMappingsLength: this.#limits.maxMapMappingsLength,
+          maxSegments: this.#limits.maxMapSegments,
+        }),
         context,
       };
     } catch (error) {
@@ -704,6 +783,10 @@ export class StackMapper {
       const drop = (reason: DropReason): void => {
         dropped.push({ evidenceId, location: frame.location, reason });
       };
+      if (this.#isCancelled()) {
+        drop('cancelled');
+        continue;
+      }
       const filePath = frameFilePath(frame.location);
       if (filePath === null) {
         drop('unsupported_location');
@@ -726,6 +809,10 @@ export class StackMapper {
         continue;
       }
       const load = await this.#fileMap(resolved.file);
+      if (this.#isCancelled()) {
+        drop('cancelled');
+        continue;
+      }
       if (!load.ok) {
         if (load.reason !== 'no_source_map') {
           drop(load.reason);
