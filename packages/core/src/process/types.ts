@@ -6,21 +6,38 @@ export interface ProcessInfo {
   /**
    * Opaque start time as a decimal string: clock ticks since boot on Linux, FILETIME (UTC) on
    * Windows. Together with the PID it identifies a process; a reused PID has another start time.
+   * Never a placeholder: a process whose start time cannot be read is reported as unreadable.
    */
   readonly startTime: string;
   /** Process group (Linux only). */
   readonly pgid?: number;
 }
 
+/** One pass over the process table. */
+export interface ProcessScan {
+  /** Processes whose identity (parent and start time) was read. */
+  readonly processes: readonly ProcessInfo[];
+  /**
+   * PIDs that exist but whose identity could not be read. They have not exited: callers must
+   * neither treat them as gone nor signal them.
+   */
+  readonly unreadable: ReadonlySet<number>;
+}
+
 export interface ListenerInfo {
   readonly port: number;
   /** Owning PID, when the OS reports it to this user. */
   readonly pid: number | undefined;
+  /** Local address as reported by the OS, e.g. `127.0.0.1`, `0.0.0.0`, `::1` or `::`. */
+  readonly address?: string;
+  readonly family?: 4 | 6;
 }
 
 export interface ProcessTable {
-  /** Every process visible to this user. */
+  /** Every process visible to this user whose identity could be read. */
   snapshot(): Promise<ProcessInfo[]>;
+  /** Like {@link snapshot}, but also reports processes whose identity could not be read. */
+  scan?(): Promise<ProcessScan>;
   /**
    * One process. Resolves `undefined` if it does not exist; rejects if its identity cannot be
    * established (callers must then not signal it).
@@ -33,6 +50,8 @@ export interface ProcessTable {
   listeners(pids?: ReadonlySet<number>): Promise<ListenerInfo[]>;
   /** Command line of a process, if readable. */
   commandLine(pid: number): Promise<string | undefined>;
+  /** Command line split into its arguments, with argument boundaries intact, if readable. */
+  commandArgs?(pid: number): Promise<string[] | undefined>;
   /** Releases helper processes. */
   dispose(): Promise<void>;
 }
@@ -50,4 +69,10 @@ export function compareStartTimes(a: string, b: string): number {
   const x = BigInt(a);
   const y = BigInt(b);
   return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/** Scans `table`, falling back to {@link ProcessTable.snapshot} for tables without `scan`. */
+export async function scanTable(table: ProcessTable): Promise<ProcessScan> {
+  if (table.scan !== undefined) return table.scan();
+  return { processes: await table.snapshot(), unreadable: new Set() };
 }

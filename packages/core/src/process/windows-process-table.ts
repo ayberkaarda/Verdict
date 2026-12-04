@@ -6,7 +6,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { Socket } from 'node:net';
 import path from 'node:path';
 import { windowsSystemRoot } from '../policy/command-line.js';
-import type { ListenerInfo, ProcessInfo, ProcessTable } from './types.js';
+import type { ListenerInfo, ProcessInfo, ProcessScan, ProcessTable } from './types.js';
 
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -14,9 +14,11 @@ $ProgressPreference = 'SilentlyContinue'
 $T = [char]9
 $N = [char]10
 function Write-Proc($p) {
-  $created = 0
-  if ($p.CreationDate) { $created = $p.CreationDate.ToFileTimeUtc() }
-  [Console]::Out.Write('P' + $T + $p.ProcessId + $T + $p.ParentProcessId + $T + $created + $N)
+  if ($p.CreationDate) {
+    [Console]::Out.Write('P' + $T + $p.ProcessId + $T + $p.ParentProcessId + $T + $p.CreationDate.ToFileTimeUtc() + $N)
+  } else {
+    [Console]::Out.Write('U' + $T + $p.ProcessId + $T + $p.ParentProcessId + $N)
+  }
 }
 while ($true) {
   $line = [Console]::In.ReadLine()
@@ -39,11 +41,11 @@ while ($true) {
       }
       'listeners' {
         try {
-          foreach ($c in (Get-NetTCPConnection -State Listen)) { [Console]::Out.Write('L' + $T + $c.LocalPort + $T + $c.OwningProcess + $N) }
+          foreach ($c in (Get-NetTCPConnection -State Listen)) { [Console]::Out.Write('L' + $T + $c.LocalAddress + $T + $c.LocalPort + $T + $c.OwningProcess + $N) }
         } catch {
           $netstat = Join-Path $env:SystemRoot 'System32\NETSTAT.EXE'
           foreach ($l in ((& $netstat -ano -p TCP) + (& $netstat -ano -p TCPv6))) {
-            if ($l -match '^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)') { [Console]::Out.Write('L' + $T + $Matches[1] + $T + $Matches[2] + $N) }
+            if ($l -match '^\s*TCP\s+\[?([^\s\]]+?)\]?:(\d+)\s+\S+\s+LISTENING\s+(\d+)') { [Console]::Out.Write('L' + $T + $Matches[1] + $T + $Matches[2] + $T + $Matches[3] + $N) }
           }
         }
       }
@@ -186,15 +188,118 @@ class PowerShellSession {
   }
 }
 
-function parseProcLines(lines: readonly string[]): ProcessInfo[] {
-  const result: ProcessInfo[] = [];
+
+const DIGITS = /^\d+$/;
+
+/**
+ * Parses `P` (identity read) and `U` (identity unreadable) lines. A start time of `0` is not an
+ * identity: two unreadable incarnations of one PID would compare equal.
+ */
+export function parseWindowsProcessLines(lines: readonly string[]): ProcessScan {
+  const processes: ProcessInfo[] = [];
+  const unreadable = new Set<number>();
   for (const line of lines) {
     const [tag, pid, ppid, start] = line.split('\t');
-    if (tag !== 'P' || pid === undefined || ppid === undefined || start === undefined) continue;
-    if (!/^\d+$/.test(pid) || !/^\d+$/.test(ppid) || !/^\d+$/.test(start)) continue;
-    result.push({ pid: Number(pid), ppid: Number(ppid), startTime: start });
+    if (pid === undefined || !DIGITS.test(pid)) continue;
+    if (tag === 'U') {
+      unreadable.add(Number(pid));
+      continue;
+    }
+    if (tag !== 'P') continue;
+    if (ppid === undefined || start === undefined || !DIGITS.test(ppid) || !DIGITS.test(start)) {
+      unreadable.add(Number(pid));
+      continue;
+    }
+    if (BigInt(start) === 0n) {
+      unreadable.add(Number(pid));
+      continue;
+    }
+    processes.push({ pid: Number(pid), ppid: Number(ppid), startTime: start });
+  }
+  return { processes, unreadable };
+}
+
+/** Parses `L <address> <port> <pid>` lines; the address keeps listeners of each family apart. */
+export function parseWindowsListenerLines(lines: readonly string[]): ListenerInfo[] {
+  const seen = new Set<string>();
+  const result: ListenerInfo[] = [];
+  for (const line of lines) {
+    const [tag, rawAddress, port, pid] = line.split('\t');
+    if (tag !== 'L' || rawAddress === undefined || port === undefined || pid === undefined) continue;
+    if (!DIGITS.test(port) || !DIGITS.test(pid)) continue;
+    const address = rawAddress.replace(/^\[(.*)\]$/, '$1');
+    const key = `${address}|${port}|${pid}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ address, family: address.includes(':') ? 6 : 4, port: Number(port), pid: Number(pid) });
   }
   return result;
+}
+
+/**
+ * Splits a Windows command line the way `CommandLineToArgvW` and the C runtime do: the program name
+ * ends at the next quote or whitespace; later arguments honour `\"`, backslash pairs before a quote and `""`.
+ */
+export function parseWindowsCommandLine(line: string): string[] {
+  const args: string[] = [];
+  let index = 0;
+  const isSpace = (char: string | undefined): boolean => char === ' ' || char === '\t';
+
+  // Program name: no escapes at all.
+  let program = '';
+  if (line.startsWith('"')) {
+    const close = line.indexOf('"', 1);
+    program = close < 0 ? line.slice(1) : line.slice(1, close);
+    index = close < 0 ? line.length : close + 1;
+  } else {
+    while (index < line.length && !isSpace(line[index])) {
+      program += line.charAt(index);
+      index += 1;
+    }
+  }
+  args.push(program);
+
+  for (;;) {
+    while (isSpace(line[index])) index += 1;
+    if (index >= line.length) break;
+    let current = '';
+    let quoted = false;
+    while (index < line.length) {
+      const char = line.charAt(index);
+      if (!quoted && isSpace(char)) break;
+      if (char === '\\') {
+        let slashes = 0;
+        while (line[index] === '\\') {
+          slashes += 1;
+          index += 1;
+        }
+        if (line[index] === '"') {
+          current += '\\'.repeat(Math.floor(slashes / 2));
+          if (slashes % 2 === 1) {
+            current += '"';
+            index += 1;
+          }
+        } else {
+          current += '\\'.repeat(slashes);
+        }
+        continue;
+      }
+      if (char === '"') {
+        if (quoted && line[index + 1] === '"') {
+          current += '"';
+          index += 2;
+          continue;
+        }
+        quoted = !quoted;
+        index += 1;
+        continue;
+      }
+      current += char;
+      index += 1;
+    }
+    args.push(current);
+  }
+  return args;
 }
 
 function assertPid(pid: number): void {
@@ -205,28 +310,22 @@ export class WindowsProcessTable implements ProcessTable {
   private readonly session = new PowerShellSession();
 
   async snapshot(): Promise<ProcessInfo[]> {
-    return parseProcLines(await this.session.request('snapshot'));
+    return [...(await this.scan()).processes];
+  }
+
+  async scan(): Promise<ProcessScan> {
+    return parseWindowsProcessLines(await this.session.request('snapshot'));
   }
 
   async get(pid: number): Promise<ProcessInfo | undefined> {
     assertPid(pid);
-    const found = parseProcLines(await this.session.request(`get ${String(pid)}`));
-    return found.find((info) => info.pid === pid);
+    const scan = parseWindowsProcessLines(await this.session.request(`get ${String(pid)}`));
+    if (scan.unreadable.has(pid)) throw new Error(`identity of process ${String(pid)} is unreadable`);
+    return scan.processes.find((info) => info.pid === pid);
   }
 
   async listeners(): Promise<ListenerInfo[]> {
-    const lines = await this.session.request('listeners');
-    const seen = new Set<string>();
-    const result: ListenerInfo[] = [];
-    for (const line of lines) {
-      const [tag, port, pid] = line.split('\t');
-      if (tag !== 'L' || port === undefined || pid === undefined) continue;
-      const key = `${port}:${pid}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push({ port: Number(port), pid: Number(pid) });
-    }
-    return result;
+    return parseWindowsListenerLines(await this.session.request('listeners'));
   }
 
   async commandLine(pid: number): Promise<string | undefined> {
@@ -234,6 +333,11 @@ export class WindowsProcessTable implements ProcessTable {
     const lines = await this.session.request(`cmdline ${String(pid)}`);
     const line = lines.find((entry) => entry.startsWith('C\t'));
     return line === undefined ? undefined : Buffer.from(line.slice(2), 'base64').toString('utf8');
+  }
+
+  async commandArgs(pid: number): Promise<string[] | undefined> {
+    const line = await this.commandLine(pid);
+    return line === undefined ? undefined : parseWindowsCommandLine(line);
   }
 
   dispose(): Promise<void> {
