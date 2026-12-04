@@ -1,0 +1,44 @@
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"{\"title\":\"Orders API throws on a missing custome"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"r\",\"severity\":\"high\",\"confidence\":0.8,\"category\""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":":\"backend\",\"observations\":[{\"text\":\"GET /api/ord"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"ers answered 500 while the orders page loaded.\","},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"\"evidenceIds\":[\"net#1\"]},{\"text\":\"The server log"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"ged a TypeError reading customer.name.\",\"evidenc"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"eIds\":[\"stderr#1\",\"stack#1\"]}],\"hypothesis\":\"lis"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"tOrders dereferences order.customer without chec"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"king that the customer still exists.\",\"affectedF"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"iles\":[\"src/server/orders.ts\"],\"recommendation\":"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"\"Guard against orders whose customer was deleted"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":" before reading its name.\",\"patch\":\"--- a/src/se"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"rver/orders.ts\\n+++ b/src/server/orders.ts\\n@@ -"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"2,3 +2,3 @@\\n export function listOrders(orders)"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":" {\\n-  return orders.map((order) => order.custom"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"er.name);\\n+  return orders.map((order) => order"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":".customer?.name ?? null);\\n }\\n\",\"reproductionSt"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"eps\":[\"Open /orders\",\"Wait for the order list\"]}"},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","choices":[],"usage":{"prompt_tokens":1210,"completion_tokens":240,"total_tokens":1450}}
+
+data: [DONE]
+
