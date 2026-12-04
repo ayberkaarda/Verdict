@@ -83,12 +83,39 @@ const PASSING: readonly TestResultStatus[] = ['passed', 'flaky'];
 const FAILING: readonly TestResultStatus[] = ['failed', 'timeout'];
 const PRIORITY_RANK = { p0: 0, p1: 1, p2: 2 } as const;
 
-/** Thrown when a pending heal no longer applies to the spec's current revision. */
+/**
+ * Thrown when a heal decision does not match the stored pending heal: `revision` when the spec has
+ * moved past the heal's base revision, `replaced` when another heal (or base revision) took the
+ * place of the one the caller reviewed.
+ */
 export class StaleHealError extends Error {
-  constructor(specId: string) {
-    super(`Pending heal of spec ${specId} was made for an older revision`);
+  readonly reason: 'revision' | 'replaced';
+
+  constructor(specId: string, reason: 'revision' | 'replaced' = 'revision') {
+    super(
+      reason === 'revision'
+        ? `Pending heal of spec ${specId} was made for an older revision`
+        : `Pending heal of spec ${specId} is not the one that was reviewed`,
+    );
     this.name = 'StaleHealError';
+    this.reason = reason;
   }
+}
+
+/** Thrown when a heal decision names a spec without a pending heal (or no spec at all). */
+export class HealNotPendingError extends Error {
+  constructor(specId: string) {
+    super(`Spec ${specId} has no pending heal`);
+    this.name = 'HealNotPendingError';
+  }
+}
+
+/** The pending heal a decision was made on, checked inside the decision's transaction. */
+export interface ExpectedHeal {
+  /** The result that reported the heal. */
+  readonly resultId: string;
+  /** The revision the heal applies to, when the caller knows it. */
+  readonly baseRevisionId?: string;
 }
 
 export interface RecordedResult {
@@ -467,14 +494,20 @@ export class SpecStore {
   /**
    * Turns the pending heal into a new immutable revision (`heal_approved`) and clears it. Earlier
    * results keep the revision they executed; the next run gets the new one from `keptSpecsFor`.
-   * Throws {@link StaleHealError} when the spec has moved past the heal's base revision.
+   * Throws {@link StaleHealError} when the spec has moved past the heal's base revision, or when
+   * `expected` names another heal than the stored one; {@link HealNotPendingError} when there is
+   * none. The check and the change happen in one `BEGIN IMMEDIATE` transaction, so no other
+   * connection can replace the heal in between.
    */
-  approveHeal(specId: string, runId: string | null = null): StoredRevision {
+  approveHeal(
+    specId: string,
+    runId: string | null = null,
+    expected?: ExpectedHeal,
+  ): StoredRevision {
     const now = this.now();
-    return this.service.transaction((tx) => {
+    return this.immediate((tx) => {
+      const pending = this.expectedPending(tx, specId, expected);
       const row = this.specRow(tx, specId);
-      if (row.pendingHealJson === null) throw new Error(`Spec ${specId} has no pending heal`);
-      const pending = parsePendingHeal(row.pendingHealJson);
       if (row.currentRevisionId !== pending.baseRevisionId) throw new StaleHealError(specId);
       const base = this.revisionRow(tx, pending.baseRevisionId);
       const healed = applyHealedSteps(parseSpec(base.specJson, base.id), pending.steps);
@@ -482,11 +515,18 @@ export class SpecStore {
     });
   }
 
-  /** Drops the pending heal; the spec keeps its current revision. Returns whether one existed. */
-  rejectHeal(specId: string): boolean {
-    return this.service.transaction((tx) => {
-      const row = this.specRow(tx, specId);
-      if (row.pendingHealJson === null) return false;
+  /**
+   * Drops the pending heal; the spec keeps its current revision. Returns whether one existed.
+   * With `expected`, only that heal is dropped: {@link StaleHealError} when another one took its
+   * place, {@link HealNotPendingError} when there is none.
+   */
+  rejectHeal(specId: string, expected?: ExpectedHeal): boolean {
+    return this.immediate((tx) => {
+      if (expected === undefined) {
+        if (this.specRow(tx, specId).pendingHealJson === null) return false;
+      } else {
+        this.expectedPending(tx, specId, expected);
+      }
       tx.update(testSpecs).set({ pendingHealJson: null }).where(eq(testSpecs.id, specId)).run();
       return true;
     });
@@ -499,6 +539,31 @@ export class SpecStore {
 
   // ---------------------------------------------------------------------------------------------
   // Internals
+
+  /** A `BEGIN IMMEDIATE` transaction: the write lock is taken before anything is read. */
+  private immediate<T>(fn: (tx: VerdictTx) => T): T {
+    return this.service.db.transaction(fn, { behavior: 'immediate' });
+  }
+
+  /** The stored pending heal, which must be the expected one when `expected` is given. */
+  private expectedPending(tx: Db, specId: string, expected: ExpectedHeal | undefined): PendingHeal {
+    const row = tx
+      .select({ pendingHealJson: testSpecs.pendingHealJson })
+      .from(testSpecs)
+      .where(eq(testSpecs.id, specId))
+      .get();
+    if (row?.pendingHealJson == null) throw new HealNotPendingError(specId);
+    const pending = parsePendingHeal(row.pendingHealJson);
+    if (
+      expected !== undefined &&
+      (pending.resultId !== expected.resultId ||
+        (expected.baseRevisionId !== undefined &&
+          pending.baseRevisionId !== expected.baseRevisionId))
+    ) {
+      throw new StaleHealError(specId, 'replaced');
+    }
+    return pending;
+  }
 
   private specRow(tx: Db, specId: string): typeof testSpecs.$inferSelect {
     const row = tx.select().from(testSpecs).where(eq(testSpecs.id, specId)).get();

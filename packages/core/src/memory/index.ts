@@ -1,8 +1,10 @@
 export {
   DEFAULT_KEEP_AFTER_PASSED_RUNS,
   DEFAULT_RETIRE_AFTER_FAILED_RUNS,
+  HealNotPendingError,
   SpecStore,
   StaleHealError,
+  type ExpectedHeal,
   type RecordedResult,
   type SpecStoreOptions,
 } from './spec-store.js';

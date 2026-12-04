@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Locator } from '@verdict/shared';
-import { runSpecResults, StaleHealError, type HealedStep } from '../../src/memory/index.js';
+import {
+  HealNotPendingError,
+  runSpecResults,
+  StaleHealError,
+  type HealedStep,
+} from '../../src/memory/index.js';
 import { harness, loginButton, makeSpec, result, type Harness } from './helpers.js';
 
 let h: Harness;
@@ -201,6 +206,46 @@ describe('SpecStore heals', () => {
     // A late result for the old revision reports a heal against it.
     h.store.recordResult(h.newRun(), rev1, result('passed', { healedSteps: [healedClick] }));
     expect(() => h.store.approveHeal(specId)).toThrow(StaleHealError);
+  });
+
+  it('approves or rejects only the heal the caller reviewed', () => {
+    h = harness();
+    const run1 = h.newRun();
+    const rev1 = h.addSpec(makeSpec('login-works'), run1);
+    const specId = h.specIdOf('login-works');
+    h.store.recordResult(run1, rev1, result('passed'));
+    const reviewed = h.store.recordResult(
+      h.newRun(),
+      rev1,
+      result('passed', { healedSteps: [healedClick] }),
+    ).resultId;
+    // Another run replaces the proposal on the same base revision before the decision.
+    const other: HealedStep = { ...healedClick, newLocator: { by: 'testid', id: 'other' } };
+    const newer = h.store.recordResult(
+      h.newRun(),
+      rev1,
+      result('passed', { healedSteps: [other] }),
+    ).resultId;
+
+    const expected = { resultId: reviewed, baseRevisionId: rev1 };
+    expect(() => h.store.approveHeal(specId, null, expected)).toThrow(StaleHealError);
+    expect(() => h.store.rejectHeal(specId, expected)).toThrow(StaleHealError);
+    expect(h.store.spec(specId).currentRevisionId).toBe(rev1);
+    expect(h.store.pendingHeal(specId)?.resultId).toBe(newer);
+    // A wrong base revision is stale too, even with the right result.
+    expect(() =>
+      h.store.approveHeal(specId, null, { resultId: newer, baseRevisionId: 'rev-elsewhere' }),
+    ).toThrow(StaleHealError);
+    expect(h.store.pendingHeal(specId)?.resultId).toBe(newer);
+
+    const approved = h.store.approveHeal(specId, null, { resultId: newer, baseRevisionId: rev1 });
+    expect(approved.spec.steps[2]).toEqual({ action: 'click', target: other.newLocator });
+    expect(() => h.store.approveHeal(specId, null, { resultId: newer })).toThrow(
+      HealNotPendingError,
+    );
+    expect(() => h.store.rejectHeal('no-such-spec', { resultId: newer })).toThrow(
+      HealNotPendingError,
+    );
   });
 
   it('refuses a heal whose old locator does not match the step', () => {
