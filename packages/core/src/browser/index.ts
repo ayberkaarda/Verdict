@@ -9,6 +9,12 @@ export {
 } from './crawler.js';
 export { FILL_REDACTION_MARKER } from './fill-secrets.js';
 export {
+  ElementFingerprintSchema,
+  parseFingerprint,
+  type ElementFingerprint,
+  type StepFingerprint,
+} from './fingerprint.js';
+export {
   BlockedRedirectError,
   followPageRedirects,
   navigate,
@@ -34,6 +40,20 @@ export {
   type BrowserPoolOptions,
   type WithContextOptions,
 } from './pool.js';
+export {
+  runSpecWithRetry,
+  type RetriedSpecResult,
+  type RetriedSpecStatus,
+  type RunnerFindingDraft,
+} from './retry.js';
+export {
+  HEAL_SIMILARITY,
+  healedSpec,
+  type HealCandidate,
+  type HealRecord,
+  type LocatorUpdateNote,
+  type LocatorUpdateReason,
+} from './self-heal.js';
 export { buildSmokeSpecs, SMOKE_OBSERVATION_WINDOW_MS, smokeSlug } from './smoke-specs.js';
 export {
   runSpec,

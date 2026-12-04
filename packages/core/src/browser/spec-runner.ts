@@ -19,6 +19,11 @@ import {
   looksLikeSecretFieldText,
   type FieldTraits,
 } from './fill-secrets.js';
+import {
+  captureFingerprint,
+  type ElementFingerprint,
+  type StepFingerprint,
+} from './fingerprint.js';
 import { buildLocator, describeLocator, hasExactVariant, locatorText } from './locators.js';
 import { followPageRedirects, navigate, type RedirectFollower } from './navigate.js';
 import { logUrl, redactCapped } from './redaction.js';
@@ -31,13 +36,21 @@ import {
   type TransportFailureRecord,
 } from './observer.js';
 import { BrowserPoolClosedError, type BrowserPool, type StorageState } from './pool.js';
+import {
+  attemptHeal,
+  describeLocatorUpdate,
+  type HealRecord,
+  type LocatorUpdateNote,
+} from './self-heal.js';
 
 // SpecRunner (SPEC §5.2): every TestSpec step except the internal `api_get`. Listeners are
 // installed on the context before its first page exists; every step is recorded in the
 // ActionHistory before and after it runs; a failing or timed-out test leaves redacted evidence.
 // Each step is bounded by `actionTimeoutMs`, the whole test by `testTimeoutMs`. Values typed into
-// secret fields are masked everywhere (see `fill-secrets.ts`). Self-heal (SPEC §9.2) is not
-// implemented here: a locator that does not resolve fails its step.
+// secret fields are masked everywhere (see `fill-secrets.ts`). Every element a locator step
+// resolves is fingerprinted; the fingerprints of a passing test are returned for self-heal. A
+// locator that resolves to nothing visible is healed (SPEC §9.2, `self-heal.ts`) only when the
+// caller passes the last passing fingerprint of that step; otherwise it fails its step.
 
 export interface RunSpecOptions {
   /** Entry origin that `goto` paths are resolved against. */
@@ -56,6 +69,13 @@ export interface RunSpecOptions {
    * itself); without it they are skipped.
    */
   readonly storageState?: string | StorageState;
+  /**
+   * Fingerprints of the last passing run of this spec revision (or of its predecessor for
+   * unchanged steps), by step index. Without one, a step whose locator matches nothing fails.
+   */
+  readonly healFingerprints?: readonly StepFingerprint[];
+  /** Attempt number (1 by default); attempt `n > 1` writes its evidence to `<slug>/attempt-<n>/`. */
+  readonly attempt?: number;
 }
 
 export interface ActionHistoryEntry {
@@ -106,6 +126,17 @@ export interface SpecResult {
   readonly transportFailures: TransportFailureRecord[];
   readonly blocked: BlockedRequest[];
   readonly evidence: SpecEvidence[];
+  /**
+   * Fingerprints of the elements the locator steps resolved; set by `runSpec` for a passing test
+   * only (store them against the result and its spec revision, `locator_fingerprints`).
+   */
+  readonly fingerprints?: StepFingerprint[];
+  /** `true` when a locator was healed and the test passed ("passed with heal"). */
+  readonly healed?: boolean;
+  /** The healed steps of a passing test: the proposal for the next spec revision. */
+  readonly heals?: HealRecord[];
+  /** Set when a locator could not be healed: the "locator update needed" note. */
+  readonly locatorUpdate?: LocatorUpdateNote | null;
 }
 
 const CONSOLE_TAIL = 20;
@@ -118,6 +149,9 @@ const UNSUPPORTED = new Set<StepAction>(['api_get']);
 class StepFailure extends Error {
   override readonly name = 'StepFailure';
 }
+
+/** The step's locator resolved to no visible element: the one failure self-heal can address. */
+class NoVisibleMatch extends StepFailure {}
 
 class TestTimeout extends Error {
   override readonly name = 'TestTimeout';
@@ -190,6 +224,13 @@ function asAbortError(signal: AbortSignal): Error {
   return signal.reason instanceof TestTimeout ? signal.reason : new CancelledError();
 }
 
+/** What a test collects across its steps. */
+interface RunState {
+  readonly fingerprints: StepFingerprint[];
+  readonly heals: HealRecord[];
+  locatorUpdate: LocatorUpdateNote | null;
+}
+
 interface StepContext {
   readonly page: Page;
   readonly observations: Observations;
@@ -201,6 +242,8 @@ interface StepContext {
   readonly opts: RunSpecOptions;
   /** Aborts on cancel or test timeout. */
   readonly signal: AbortSignal;
+  readonly healFingerprints: ReadonlyMap<number, ElementFingerprint>;
+  readonly state: RunState;
 }
 
 /** Time left until `deadline`, at least 1 ms (Playwright treats 0 as "no timeout"). */
@@ -292,7 +335,7 @@ async function waitVisible(
     await locator.first().waitFor({ state: 'visible', timeout: remaining(deadline) });
   } catch (error) {
     if (!isPlaywrightTimeout(error)) throw error;
-    throw new StepFailure(
+    throw new NoVisibleMatch(
       `No visible element matches ${describeLocator(target)} within ${String(ctx.opts.actionTimeoutMs)} ms`,
     );
   }
@@ -352,11 +395,11 @@ async function fieldTraits(field: Locator, deadline: number): Promise<FieldTrait
 
 async function fill(
   ctx: StepContext,
+  field: Locator,
   target: DslLocator,
   value: string,
   deadline: number,
 ): Promise<void> {
-  const field = await resolveOne(ctx, target, deadline);
   await act('fill', target, async () => {
     if (looksLikeSecretField(await fieldTraits(field, deadline))) ctx.secrets.add(value);
     if (ctx.secrets.has(value)) {
@@ -373,25 +416,24 @@ async function fill(
   });
 }
 
-async function expectText(
+/** The first visible element `target` names that contains `text`. */
+async function resolveWithText(
   ctx: StepContext,
   target: DslLocator,
   text: string,
   deadline: number,
-): Promise<void> {
+): Promise<Locator> {
   const visible = buildLocator(ctx.page, target).filter({ visible: true });
+  const match = visible.filter({ hasText: text }).first();
   try {
-    await visible
-      .filter({ hasText: text })
-      .first()
-      .waitFor({ state: 'visible', timeout: remaining(deadline) });
-    return;
+    await match.waitFor({ state: 'visible', timeout: remaining(deadline) });
+    return match;
   } catch (error) {
     if (!isPlaywrightTimeout(error)) throw error;
   }
   const description = describeLocator(target);
   if ((await visible.count()) === 0) {
-    throw new StepFailure(
+    throw new NoVisibleMatch(
       `No visible element matches ${description} within ${String(ctx.opts.actionTimeoutMs)} ms`,
     );
   }
@@ -408,9 +450,69 @@ async function expectText(
   );
 }
 
-async function executeStep(step: Step, ctx: StepContext): Promise<void> {
+/** Reading a fingerprint never holds a step up for longer than this. */
+const FINGERPRINT_TIMEOUT_MS = 1000;
+
+type Resolve = (target: DslLocator, deadline: number) => Promise<Locator>;
+type Act = (element: Locator, target: DslLocator, deadline: number) => Promise<void>;
+
+/**
+ * Resolves the element of locator step `index`, fingerprints it and runs `run` on it. When the
+ * locator matches no visible element and the last passing fingerprint of the step is known, the
+ * step is healed (SPEC §9.2): it continues with the proposed locator, or fails with
+ * "locator update needed".
+ */
+async function locatorStep(
+  ctx: StepContext,
+  index: number,
+  target: DslLocator,
+  deadline: number,
+  resolve: Resolve,
+  run: Act = () => Promise.resolve(),
+): Promise<void> {
+  let element: Locator;
+  let used = target;
+  let until = deadline;
+  try {
+    element = await resolve(target, deadline);
+  } catch (error) {
+    const fingerprint = ctx.healFingerprints.get(index);
+    if (!(error instanceof NoVisibleMatch) || fingerprint === undefined) throw error;
+    until = Date.now() + ctx.opts.actionTimeoutMs;
+    const outcome = await attemptHeal(ctx.page, index, target, fingerprint, ctx.redactor, until);
+    if (!outcome.ok) {
+      ctx.state.locatorUpdate = outcome.note;
+      throw new StepFailure(`${error.message}; ${describeLocatorUpdate(outcome.note)}`);
+    }
+    used = outcome.record.newLocator;
+    try {
+      element = await resolve(used, until);
+    } catch (healedError) {
+      throw new StepFailure(
+        `${errorMessage(healedError)} (healed from ${describeLocator(target)})`,
+      );
+    }
+    ctx.state.heals.push(outcome.record);
+  }
+  // Read before the action: a click can navigate away from the element.
+  const fingerprint = await captureFingerprint(
+    element,
+    ctx.redactor,
+    Math.min(FINGERPRINT_TIMEOUT_MS, remaining(until)),
+  );
+  try {
+    await run(element, used, until);
+  } catch (error) {
+    if (used === target) throw error;
+    throw new StepFailure(`${errorMessage(error)} (healed from ${describeLocator(target)})`);
+  }
+  if (fingerprint !== null) ctx.state.fingerprints.push({ stepIndex: index, fingerprint });
+}
+
+async function executeStep(step: Step, index: number, ctx: StepContext): Promise<void> {
   const { page, observations, opts } = ctx;
   const deadline = Date.now() + opts.actionTimeoutMs;
+  const one: Resolve = (target, until) => resolveOne(ctx, target, until);
   // A follow-up navigation started by the previous step settles before this one runs.
   await ctx.follower.idle(opts.actionTimeoutMs);
   switch (step.action) {
@@ -425,21 +527,23 @@ async function executeStep(step: Step, ctx: StepContext): Promise<void> {
       );
       return;
     }
-    case 'click': {
-      const element = await resolveOne(ctx, step.target, deadline);
-      await act('click', step.target, () => element.click({ timeout: remaining(deadline) }));
+    case 'click':
+      await locatorStep(ctx, index, step.target, deadline, one, (element, target, until) =>
+        act('click', target, () => element.click({ timeout: remaining(until) })),
+      );
       return;
-    }
     case 'fill':
-      await fill(ctx, step.target, step.value, deadline);
+      await locatorStep(ctx, index, step.target, deadline, one, (element, target, until) =>
+        fill(ctx, element, target, step.value, until),
+      );
       return;
-    case 'select': {
-      const element = await resolveOne(ctx, step.target, deadline);
-      await act('select', step.target, async () => {
-        await element.selectOption(step.value, { timeout: remaining(deadline) });
-      });
+    case 'select':
+      await locatorStep(ctx, index, step.target, deadline, one, (element, target, until) =>
+        act('select', target, async () => {
+          await element.selectOption(step.value, { timeout: remaining(until) });
+        }),
+      );
       return;
-    }
     case 'press':
       await page.keyboard.press(step.key);
       return;
@@ -464,15 +568,16 @@ async function executeStep(step: Step, ctx: StepContext): Promise<void> {
       }
       return;
     case 'expect_visible':
-      await waitVisible(
-        ctx,
-        buildLocator(page, step.target).filter({ visible: true }),
-        step.target,
-        deadline,
-      );
+      await locatorStep(ctx, index, step.target, deadline, async (target, until) => {
+        const visible = buildLocator(page, target).filter({ visible: true });
+        await waitVisible(ctx, visible, target, until);
+        return visible.first();
+      });
       return;
     case 'expect_text':
-      await expectText(ctx, step.target, step.text, deadline);
+      await locatorStep(ctx, index, step.target, deadline, (target, until) =>
+        resolveWithText(ctx, target, step.text, until),
+      );
       return;
     case 'expect_document_status': {
       const status = observations.documentStatus();
@@ -557,7 +662,20 @@ function baseResult(spec: TestSpec, started: number): SpecResult {
     transportFailures: [],
     blocked: [],
     evidence: [],
+    fingerprints: [],
+    healed: false,
+    heals: [],
+    locatorUpdate: null,
   };
+}
+
+/** The most recent fingerprint per step. */
+function fingerprintsByStep(
+  list: readonly StepFingerprint[] | undefined,
+): Map<number, ElementFingerprint> {
+  const map = new Map<number, ElementFingerprint>();
+  for (const { stepIndex, fingerprint } of list ?? []) map.set(stepIndex, fingerprint);
+  return map;
 }
 
 export async function runSpec(
@@ -606,6 +724,8 @@ export async function runSpec(
           redactor,
           opts,
           signal,
+          healFingerprints: fingerprintsByStep(opts.healFingerprints),
+          state: { fingerprints: [], heals: [], locatorUpdate: null },
         };
         const history: ActionHistoryEntry[] = [];
 
@@ -617,7 +737,7 @@ export async function runSpec(
             const stepStarted = Date.now();
             let ok = true;
             try {
-              await raceAbort(executeStep(step, ctx), signal);
+              await raceAbort(executeStep(step, index, ctx), signal);
             } catch (error) {
               if (opts.signal.aborted || pool.closed) throw new CancelledError();
               ok = false;
@@ -629,7 +749,12 @@ export async function runSpec(
             }
             // Both entries are written once the step is over: whether a fill value is secret
             // can depend on the field it resolved to.
-            const target = describeTarget(step, secrets, ok);
+            const heal = ctx.state.heals.find((record) => record.stepIndex === index);
+            const described = describeTarget(step, secrets, ok);
+            const target =
+              heal === undefined || described === null
+                ? described
+                : `${described} (healed to ${describeLocator(heal.newLocator)})`;
             const entry = {
               stepIndex: index,
               action: step.action,
@@ -658,6 +783,7 @@ export async function runSpec(
                 { ...opts, redactor },
                 failure ?? '',
               );
+        const passed = status === 'passed';
         await observations.settle(500);
         return {
           ...baseResult(spec, started),
@@ -675,6 +801,10 @@ export async function runSpec(
           blocked: [...policy.blocked],
           evidence,
           durationMs: Date.now() - started,
+          fingerprints: passed ? ctx.state.fingerprints : [],
+          healed: passed && ctx.state.heals.length > 0,
+          heals: passed ? ctx.state.heals : [],
+          locatorUpdate: ctx.state.locatorUpdate,
         };
       },
       {
@@ -713,7 +843,9 @@ async function captureEvidence(
 ): Promise<SpecEvidence[]> {
   const { redactor, evidence: writer } = opts;
   // The slug becomes a folder name: only the DSL's slug alphabet is accepted.
-  const dir = TestSpecSlugSchema.safeParse(slug).success ? slug : 'invalid-slug';
+  const slugDir = TestSpecSlugSchema.safeParse(slug).success ? slug : 'invalid-slug';
+  const attempt = Math.floor(opts.attempt ?? 1);
+  const dir = attempt > 1 ? [slugDir, `attempt-${String(attempt)}`] : [slugDir];
   const evidence: SpecEvidence[] = [];
   const timeoutMs = opts.actionTimeoutMs;
   /** A file that cannot be written safely is left out; the other evidence still stands. */
@@ -727,7 +859,7 @@ async function captureEvidence(
 
   const screenshot = await captureScreenshot(page, opts.originSet, timeoutMs);
   if (screenshot !== null) {
-    await save('screenshot', () => writer.write([dir, 'screenshot.jpg'], screenshot));
+    await save('screenshot', () => writer.write([...dir, 'screenshot.jpg'], screenshot));
   }
 
   if (opts.originSet.has(page.url())) {
@@ -740,7 +872,7 @@ async function captureEvidence(
     if (snapshot !== undefined) {
       const text = snapshot;
       await save('aria_snapshot', () =>
-        writer.writeRedactedText([dir, 'aria.yaml'], text, redactor),
+        writer.writeRedactedText([...dir, 'aria.yaml'], text, redactor),
       );
     }
   }
@@ -768,7 +900,7 @@ async function captureEvidence(
     files.push(['transport_failure', 'transport-failures.json', observations.transportFailures]);
   }
   for (const [kind, name, value] of files) {
-    await save(kind, () => writer.writeRedactedJson([dir, name], value, redactor));
+    await save(kind, () => writer.writeRedactedJson([...dir, name], value, redactor));
   }
   return evidence;
 }
