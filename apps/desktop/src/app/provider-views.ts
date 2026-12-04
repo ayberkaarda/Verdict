@@ -8,8 +8,9 @@ import {
   type ProviderModel,
   type ProviderProfile,
 } from '../engine/provider-types';
+import { requiredConsentOrigins, resolveModel } from '../engine/provider-consent';
 import { type ProvidersState, calibrationKey, useProviders } from '../engine/providers-store';
-import { type StatusWord, consentOriginFor, effectiveLocality, roleStatus } from '../ui/providers';
+import { type StatusWord, effectiveLocality, hasConsent, roleStatus } from '../ui/providers';
 
 /** What the top bar, the Dashboard and Settings show for one role. */
 export interface RoleView {
@@ -28,12 +29,20 @@ export function roleView(state: RoleInputs, role: LlmRole): RoleView {
   const profile =
     binding === null ? undefined : state.profiles.find((entry) => entry.id === binding.profileId);
   const models = binding === null ? undefined : state.models[binding.profileId];
+  // Until the list arrives (or when it lacks the model), the name decides: a saved `-cloud`
+  // model shows as cloud at once.
   const modelInfo =
-    models?.status === 'ready' && binding !== null
-      ? models.value.find((entry) => entry.id === binding.model)
-      : undefined;
+    profile === undefined
+      ? undefined
+      : resolveModel(
+          profile,
+          models?.status === 'ready' ? models.value : undefined,
+          binding?.model,
+        );
   const test = binding === null ? undefined : state.tests[binding.profileId];
-  const origin = profile === undefined ? null : consentOriginFor(profile, modelInfo);
+  // The first origin still missing a consent (endpoint and Ollama's cloud), else the first one.
+  const origins = profile === undefined ? [] : requiredConsentOrigins(profile, modelInfo);
+  const origin = origins.find((entry) => !hasConsent(state.consents, entry)) ?? origins[0] ?? null;
   return {
     role,
     profile,

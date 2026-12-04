@@ -871,8 +871,8 @@ function ConsentRow({
         ) : (
           <>
             No cloud consent for <code className="font-mono text-mono text-text">{origin}</code>
-            {subject === undefined ? '' : ` (${subject})`}. Verdict sends nothing there, not even
-            a model list, until you allow it.
+            {subject === undefined ? '' : ` (${subject})`}. Verdict sends nothing there, not even a
+            model list, until you allow it.
           </>
         )}
       </p>

@@ -211,7 +211,10 @@ function recordingBackend(profiles: ProviderProfile[], roles: RoleBindings) {
         estimated: false,
       });
     },
-    calibration: (profileId, model) => (record('calibration', profileId, model), Promise.resolve(null)),
+    calibration: (profileId, model) => (
+      record('calibration', profileId, model),
+      Promise.resolve(null)
+    ),
   };
   return { backend, calls };
 }
