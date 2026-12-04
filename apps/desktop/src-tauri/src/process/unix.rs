@@ -8,6 +8,7 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::SidecarCommand;
@@ -17,11 +18,23 @@ pub struct ContainedChild {
     pid: u32,
     state: Mutex<State>,
     stdio: Mutex<Pipes>,
+    /// Number of `killpg` calls made (for tests).
+    signals: AtomicUsize,
 }
 
 struct State {
     child: Child,
     reaped: bool,
+    /// The child was reaped by someone else (`ECHILD`): its PID and group ID may already belong
+    /// to an unrelated process, so the group is never signalled again.
+    ownership_lost: bool,
+}
+
+/// The error for any cleanup after ownership of the child was lost.
+fn ownership_lost_error() -> io::Error {
+    io::Error::other(
+        "the sidecar was reaped outside the supervisor; its process group is not signalled",
+    )
 }
 
 #[derive(Default)]
@@ -78,24 +91,51 @@ impl ContainedChild {
                 return Ok((info.si_code == libc::CLD_EXITED).then_some(status));
             }
             let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ECHILD) {
+                // Someone else reaped the child: the IDs are no longer ours.
+                self.lose_ownership();
+                return Err(error);
+            }
             if error.kind() != io::ErrorKind::Interrupted {
                 return Err(error);
             }
         }
     }
 
+    fn lose_ownership(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ownership_lost = true;
+    }
+
+    /// Whether the child was reaped outside the supervisor.
+    #[must_use]
+    pub fn ownership_lost(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ownership_lost
+    }
+
     /// Kills the sidecar's process group (and only that group). A no-op once reaped.
     ///
     /// # Errors
     ///
-    /// Returns the OS error, except "no such process" (the group is already gone).
+    /// Returns an error without signalling anything once ownership of the child was lost, and
+    /// the OS error of `killpg` except "no such process" (the group is already gone).
     pub fn kill_contained(&self) -> io::Result<()> {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.ownership_lost {
+            return Err(ownership_lost_error());
+        }
         if state.reaped {
             return Ok(());
         }
         let group = libc::pid_t::try_from(self.pid).map_err(io::Error::other)?;
-        // SAFETY: plain syscall. The leader is not reaped yet, so the group ID is still ours.
+        self.signals.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: plain syscall. The leader is not reaped yet (we hold the state lock and own
+        // the child), so the group ID is still ours.
         if unsafe { libc::killpg(group, libc::SIGKILL) } != 0 {
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::ESRCH) {
@@ -112,16 +152,33 @@ impl ContainedChild {
     /// Returns the OS error if reaping fails.
     pub fn reap(&self) -> io::Result<()> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.ownership_lost {
+            return Err(ownership_lost_error());
+        }
         if !state.reaped {
-            state.child.wait()?;
-            state.reaped = true;
+            match state.child.wait() {
+                Ok(_) => state.reaped = true,
+                Err(error) => {
+                    if error.raw_os_error() == Some(libc::ECHILD) {
+                        state.ownership_lost = true;
+                    }
+                    return Err(error);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Number of times the group was signalled.
+    #[must_use]
+    pub fn signals_sent(&self) -> usize {
+        self.signals.load(Ordering::Relaxed)
     }
 }
 
 impl Drop for ContainedChild {
     fn drop(&mut self) {
+        // Both are no-ops (without any signal) once reaped or once ownership was lost.
         let _ = self.kill_contained();
         let _ = self.reap();
     }
@@ -181,8 +238,10 @@ pub fn spawn_contained(command: &SidecarCommand) -> io::Result<ContainedChild> {
         state: Mutex::new(State {
             child,
             reaped: false,
+            ownership_lost: false,
         }),
         stdio: Mutex::new(pipes),
+        signals: AtomicUsize::new(0),
     })
 }
 
@@ -241,6 +300,42 @@ mod tests {
         }
     }
 
+    /// The fixture in a mode that keeps running after its stdin closes, so only the death
+    /// signal (not end of stdin) can stop it when its parent dies.
+    fn fixture_surviving_stdin_eof() -> SidecarCommand {
+        let mut command = fixture_command();
+        command.args.push("--survive-stdin-eof".into());
+        command
+    }
+
+    #[test]
+    fn a_child_reaped_elsewhere_is_never_signalled() {
+        let child = spawn_contained(&fixture_command()).unwrap();
+        let pid = libc::pid_t::try_from(child.pid()).unwrap();
+        // Someone else reaps the child behind the supervisor's back.
+        // SAFETY: plain syscalls on our own child.
+        unsafe {
+            assert_eq!(libc::kill(pid, libc::SIGKILL), 0);
+            assert_eq!(libc::waitpid(pid, std::ptr::null_mut(), 0), pid);
+        }
+
+        let error = child.wait_exit().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+        assert!(child.ownership_lost());
+        assert!(
+            child.kill_contained().is_err(),
+            "the lost group is reported, not signalled"
+        );
+        assert!(child.reap().is_err());
+        drop(child.take_stdin());
+        let signals = child.signals_sent();
+        drop(child);
+        assert_eq!(
+            signals, 0,
+            "no signal was sent to a group that may be reused"
+        );
+    }
+
     #[test]
     fn the_sidecar_leads_its_own_group_and_killing_it_removes_the_group() {
         let child = spawn_contained(&fixture_command()).unwrap();
@@ -270,6 +365,7 @@ mod tests {
     }
 
     const HELPER_ENV: &str = "VERDICT_PDEATHSIG_TEST_PIDS";
+    const HELPER_PLAIN_ENV: &str = "VERDICT_PDEATHSIG_TEST_PLAIN";
 
     /// Stands in for the shell; see `killing_the_shell_kills_the_sidecar`.
     #[test]
@@ -278,20 +374,47 @@ mod tests {
         let Some(out) = std::env::var_os(HELPER_ENV) else {
             return;
         };
-        let child = spawn_contained(&fixture_command()).unwrap();
-        let tree = spawn_tree(&child);
+        let tree = if std::env::var_os(HELPER_PLAIN_ENV).is_some() {
+            // Control: the same fixture in its own group, but without the death signal.
+            let mut command = Command::new(node());
+            command
+                .args(fixture_surviving_stdin_eof().args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .process_group(0);
+            let mut plain = command.spawn().unwrap();
+            let mut stdin = plain.stdin.take().unwrap();
+            stdin
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"fixture.spawnTree\"}\n")
+                .unwrap();
+            let mut reply = String::new();
+            BufReader::new(plain.stdout.take().unwrap())
+                .read_line(&mut reply)
+                .unwrap();
+            std::mem::forget(stdin);
+            std::mem::forget(plain);
+            serde_json::from_str::<Value>(&reply).unwrap()["result"].clone()
+        } else {
+            let child = spawn_contained(&fixture_surviving_stdin_eof()).unwrap();
+            let tree = spawn_tree(&child);
+            std::mem::forget(child);
+            tree
+        };
         std::fs::write(&out, tree.to_string()).unwrap();
         loop {
             std::thread::sleep(Duration::from_secs(60));
         }
     }
 
-    #[test]
-    fn killing_the_shell_kills_the_sidecar() {
-        let out =
-            std::env::temp_dir().join(format!("verdict-pdeathsig-{}.json", std::process::id()));
+    /// Starts the helper shell, waits for its tree, kills the helper and returns the tree.
+    fn run_helper_shell(plain: bool) -> Value {
+        let out = std::env::temp_dir().join(format!(
+            "verdict-pdeathsig-{}-{plain}.json",
+            std::process::id()
+        ));
         let _ = std::fs::remove_file(&out);
-        let mut shell = Command::new(std::env::current_exe().unwrap())
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "process::unix::tests::pdeathsig_helper_shell",
                 "--exact",
@@ -301,9 +424,11 @@ mod tests {
             ])
             .env(HELPER_ENV, &out)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+            .stderr(Stdio::null());
+        if plain {
+            command.env(HELPER_PLAIN_ENV, "1");
+        }
+        let mut shell = command.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         let tree: Value = loop {
             if let Ok(text) = std::fs::read_to_string(&out)
@@ -322,21 +447,48 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         };
         let _ = std::fs::remove_file(&out);
-        let sidecar = u32::try_from(tree["sidecar"].as_u64().unwrap()).unwrap();
-        assert!(!gone(sidecar));
-
+        assert!(!gone(role_pid(&tree, "sidecar")));
+        // Killing the helper also closes the sidecar's stdin; the fixture ignores that.
         shell.kill().unwrap();
         shell.wait().unwrap();
-        wait_gone(sidecar, "sidecar");
+        tree
+    }
 
-        // The child and grandchild may survive a shell crash (documented limit); clean up.
-        let group = i32::try_from(sidecar).unwrap();
-        for role in ["child", "grandchild"] {
-            let pid = u32::try_from(tree[role].as_u64().unwrap()).unwrap();
+    fn role_pid(tree: &Value, role: &str) -> u32 {
+        u32::try_from(tree[role].as_u64().unwrap()).unwrap()
+    }
+
+    /// Kills every process of the fixture tree that is still in the fixture's group.
+    fn kill_tree(tree: &Value) {
+        let group = i32::try_from(role_pid(tree, "sidecar")).unwrap();
+        for role in ["sidecar", "child", "grandchild"] {
+            let pid = role_pid(tree, role);
             if !gone(pid) && pgid(pid) == group {
-                // SAFETY: plain syscall on a process verified to be in the fixture's group.
+                // SAFETY: plain syscall on a process of the fixture tree.
                 unsafe { libc::kill(libc::pid_t::try_from(pid).unwrap(), libc::SIGKILL) };
             }
         }
+    }
+
+    #[test]
+    fn killing_the_shell_kills_the_sidecar() {
+        let tree = run_helper_shell(false);
+        wait_gone(role_pid(&tree, "sidecar"), "sidecar");
+        // The child and grandchild may survive a shell crash (documented limit); clean up.
+        kill_tree(&tree);
+    }
+
+    /// Proves the test above is not vacuous: without the death signal the same fixture outlives
+    /// its killed parent, even though its stdin was closed.
+    #[test]
+    fn without_the_death_signal_the_fixture_survives_its_parent() {
+        let tree = run_helper_shell(true);
+        std::thread::sleep(Duration::from_secs(1));
+        let survived = !gone(role_pid(&tree, "sidecar"));
+        kill_tree(&tree);
+        assert!(
+            survived,
+            "the fixture exited on its own when its parent died"
+        );
     }
 }
