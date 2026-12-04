@@ -1,0 +1,428 @@
+import { join } from 'node:path';
+import {
+  matchUrlPattern,
+  SmokeStepActions,
+  type EvidenceKind,
+  type Step,
+  type StepAction,
+  type TestSpec,
+  TestSpecSlugSchema,
+} from '@verdict/shared';
+import type { Page } from 'playwright';
+import { urlForLog, type BlockedRequest, type OriginSet } from '../network/index.js';
+import type { Redactor } from '../security/index.js';
+import { CancelledError, errorMessage, sleep } from './abort.js';
+import { captureScreenshot, writeRedactedJson, writeRedactedText } from './evidence.js';
+import {
+  observeContext,
+  type ConsoleRecord,
+  type HttpErrorRecord,
+  type Observations,
+  type PageErrorRecord,
+  type TransportFailureRecord,
+} from './observer.js';
+import { BrowserPoolClosedError, type BrowserPool } from './pool.js';
+
+// SpecRunner, Phase 1 subset (SPEC §5.2): `goto` and the observation assertions. Listeners are
+// installed on the context before its first page exists; every step is recorded in the
+// ActionHistory before and after it runs; a failing or timed-out test leaves redacted evidence.
+
+export interface RunSpecOptions {
+  /** Entry origin that `goto` paths are resolved against. */
+  readonly baseUrl: string;
+  readonly originSet: OriginSet;
+  /** Failure evidence goes to `<evidenceDir>/<slug>/`. */
+  readonly evidenceDir: string;
+  readonly redactor: Redactor;
+  readonly signal: AbortSignal;
+  /** Per step (SPEC: 5 000 ms). */
+  readonly actionTimeoutMs: number;
+  /** Per test (SPEC: 30 000 ms). */
+  readonly testTimeoutMs: number;
+  readonly storageState?: string;
+}
+
+export interface ActionHistoryEntry {
+  /** Epoch milliseconds. */
+  readonly t: number;
+  readonly phase: 'before' | 'after';
+  readonly stepIndex: number;
+  readonly action: StepAction;
+  /** Redacted description of the step's target (path, pattern), if it has one. */
+  readonly target: string | null;
+  /** `null` on the `before` entry. */
+  readonly ok: boolean | null;
+  /** `null` on the `before` entry. */
+  readonly durationMs: number | null;
+}
+
+export interface SpecEvidence {
+  readonly kind: EvidenceKind;
+  readonly path: string;
+}
+
+export type SpecResultStatus = 'passed' | 'failed' | 'timeout' | 'skipped';
+
+export interface SpecResult {
+  readonly slug: string;
+  readonly status: SpecResultStatus;
+  /** The run was cancelled; status is `skipped` and no evidence was captured. */
+  readonly cancelled: boolean;
+  readonly durationMs: number;
+  readonly failedStepIndex: number | null;
+  /** Redacted. */
+  readonly errorMessage: string | null;
+  readonly actionHistory: ActionHistoryEntry[];
+  /** Redacted page URL at the end of the test. */
+  readonly finalUrl: string | null;
+  readonly documentStatus: number | null;
+  readonly pageErrors: PageErrorRecord[];
+  readonly consoleErrors: ConsoleRecord[];
+  readonly httpErrors: HttpErrorRecord[];
+  readonly transportFailures: TransportFailureRecord[];
+  readonly blocked: BlockedRequest[];
+  readonly evidence: SpecEvidence[];
+}
+
+const CONSOLE_TAIL = 20;
+const RESPONSE_POLL_MS = 100;
+const SUPPORTED = new Set<StepAction>(SmokeStepActions);
+
+class StepFailure extends Error {
+  override readonly name = 'StepFailure';
+}
+
+class TestTimeout extends Error {
+  override readonly name = 'TestTimeout';
+}
+
+function describeTarget(step: Step): string | null {
+  switch (step.action) {
+    case 'goto':
+      return step.path;
+    case 'expect_response':
+      return `${step.urlPattern} -> ${String(step.status)}`;
+    case 'expect_document_status':
+      return `${String(step.min)}-${String(step.max)}`;
+    default:
+      return null;
+  }
+}
+
+/** Rejects with {@link TestTimeout} or {@link CancelledError} as soon as `signal` aborts. */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(asAbortError(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(asAbortError(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+function asAbortError(signal: AbortSignal): Error {
+  return signal.reason instanceof TestTimeout ? signal.reason : new CancelledError();
+}
+
+interface StepContext {
+  readonly page: Page;
+  readonly observations: Observations;
+  readonly opts: RunSpecOptions;
+  /** Aborts on cancel or test timeout. */
+  readonly signal: AbortSignal;
+}
+
+function summarise(count: number, noun: string, first: string | undefined): string {
+  const suffix = first === undefined ? '' : `: ${first}`;
+  return `${String(count)} ${noun}${count === 1 ? '' : 's'}${suffix}`;
+}
+
+/**
+ * Evaluates `check` now and, for a non-zero window, again once the window has passed. The window
+ * is counted from the page's last `load` (or from now when no page has loaded), so consecutive
+ * observation steps share one window instead of adding theirs up.
+ */
+async function observe(
+  ctx: StepContext,
+  windowMs: number,
+  check: () => string | null,
+): Promise<void> {
+  const first = check();
+  if (first !== null) throw new StepFailure(first);
+  if (windowMs === 0) return;
+  const anchor = ctx.observations.loadedAt() ?? Date.now();
+  await sleep(anchor + windowMs - Date.now(), ctx.signal);
+  const again = check();
+  if (again !== null) throw new StepFailure(again);
+}
+
+async function executeStep(step: Step, ctx: StepContext): Promise<void> {
+  const { page, observations, opts } = ctx;
+  switch (step.action) {
+    case 'goto': {
+      const resolved = opts.originSet.resolveAppPath(step.path, opts.baseUrl);
+      if (!resolved.ok) throw new StepFailure(resolved.message);
+      await page.goto(resolved.url.href, { waitUntil: 'load', timeout: opts.actionTimeoutMs });
+      return;
+    }
+    case 'expect_document_status': {
+      const status = observations.documentStatus();
+      if (status === null) throw new StepFailure('No document response was recorded');
+      if (status < step.min || status > step.max) {
+        throw new StepFailure(
+          `Document status ${String(status)} outside ${String(step.min)}-${String(step.max)}`,
+        );
+      }
+      return;
+    }
+    case 'expect_no_page_errors':
+      await observe(ctx, step.windowMs, () => {
+        const errors = observations.pageErrors;
+        return errors.length === 0
+          ? null
+          : summarise(errors.length, 'page error', errors[0]?.message);
+      });
+      return;
+    case 'expect_no_console_errors':
+      await observe(ctx, step.windowMs, () => {
+        const errors = observations.consoleErrors();
+        return errors.length === 0
+          ? null
+          : summarise(errors.length, 'console error', errors[0]?.text);
+      });
+      return;
+    case 'expect_no_server_errors':
+      await observe(ctx, step.windowMs, () => {
+        const errors = observations.serverErrors();
+        const first = errors[0];
+        return first === undefined
+          ? null
+          : summarise(errors.length, 'server error', `${String(first.status)} ${first.url}`);
+      });
+      return;
+    case 'expect_response': {
+      const deadline = Date.now() + opts.actionTimeoutMs;
+      for (;;) {
+        const found = observations.responses.some((response) => {
+          if (!response.fromOriginSet || response.status !== step.status) return false;
+          const url = new URL(response.rawUrl);
+          return matchUrlPattern(step.urlPattern, `${url.pathname}${url.search}`);
+        });
+        if (found) return;
+        if (Date.now() >= deadline) {
+          throw new StepFailure(`No ${String(step.status)} response matching ${step.urlPattern}`);
+        }
+        await sleep(RESPONSE_POLL_MS, ctx.signal);
+      }
+    }
+    default:
+      throw new StepFailure(`Step ${step.action} is not supported by the smoke runner`);
+  }
+}
+
+function baseResult(spec: TestSpec, started: number): SpecResult {
+  return {
+    slug: spec.slug,
+    status: 'skipped',
+    cancelled: false,
+    durationMs: Date.now() - started,
+    failedStepIndex: null,
+    errorMessage: null,
+    actionHistory: [],
+    finalUrl: null,
+    documentStatus: null,
+    pageErrors: [],
+    consoleErrors: [],
+    httpErrors: [],
+    transportFailures: [],
+    blocked: [],
+    evidence: [],
+  };
+}
+
+export async function runSpec(
+  pool: BrowserPool,
+  spec: TestSpec,
+  opts: RunSpecOptions,
+): Promise<SpecResult> {
+  const started = Date.now();
+  const { redactor } = opts;
+  const unsupported = spec.steps.find((step) => !SUPPORTED.has(step.action));
+  if (unsupported !== undefined) {
+    return {
+      ...baseResult(spec, started),
+      errorMessage: `Step ${unsupported.action} is not supported by the smoke runner`,
+    };
+  }
+
+  const timeout = new AbortController();
+  const timer = setTimeout(() => {
+    timeout.abort(new TestTimeout(`Test exceeded ${String(opts.testTimeoutMs)} ms`));
+  }, opts.testTimeoutMs);
+  const signal = AbortSignal.any([opts.signal, timeout.signal]);
+
+  try {
+    return await pool.withContext(
+      async (context, policy) => {
+        const observations = observeContext(context, redactor, opts.originSet);
+        const page = await context.newPage();
+        observations.track(page);
+        const ctx: StepContext = { page, observations, opts, signal };
+        const history: ActionHistoryEntry[] = [];
+
+        let failedStepIndex: number | null = null;
+        let failure: string | null = null;
+        let timedOut = false;
+        for (const [index, step] of spec.steps.entries()) {
+          const target = describeTarget(step);
+          const entry = {
+            stepIndex: index,
+            action: step.action,
+            target: target === null ? null : redactor.redact(target),
+          };
+          const stepStarted = Date.now();
+          history.push({ t: stepStarted, phase: 'before', ok: null, durationMs: null, ...entry });
+          let ok = true;
+          try {
+            await raceAbort(executeStep(step, ctx), signal);
+          } catch (error) {
+            if (opts.signal.aborted || pool.closed) throw new CancelledError();
+            ok = false;
+            timedOut = error instanceof TestTimeout;
+            failedStepIndex = index;
+            failure = redactor.redact(errorMessage(error));
+          }
+          const now = Date.now();
+          history.push({ t: now, phase: 'after', ok, durationMs: now - stepStarted, ...entry });
+          if (!ok) break;
+        }
+
+        const status: SpecResultStatus =
+          failure === null ? 'passed' : timedOut ? 'timeout' : 'failed';
+        const evidence =
+          status === 'passed'
+            ? []
+            : await captureEvidence(page, observations, spec.slug, opts, failure ?? '');
+        await observations.settle(500);
+        return {
+          ...baseResult(spec, started),
+          status,
+          failedStepIndex,
+          errorMessage: failure,
+          actionHistory: history,
+          finalUrl: redactor.redact(urlForLog(page.url())),
+          documentStatus: observations.documentStatus(),
+          pageErrors: [...observations.pageErrors],
+          consoleErrors: observations.consoleErrors(),
+          httpErrors: [...observations.httpErrors],
+          transportFailures: [...observations.transportFailures],
+          blocked: policy.blocked.map((blocked) => ({
+            ...blocked,
+            url: redactor.redact(blocked.url),
+            ...(blocked.redirectTo === undefined
+              ? {}
+              : { redirectTo: redactor.redact(blocked.redirectTo) }),
+          })),
+          evidence,
+          durationMs: Date.now() - started,
+        };
+      },
+      {
+        originSet: opts.originSet,
+        signal: opts.signal,
+        ...(opts.storageState === undefined ? {} : { storageState: opts.storageState }),
+      },
+    );
+  } catch (error) {
+    // A closed pool means the run is shutting down: the test was cancelled, not failed.
+    if (
+      opts.signal.aborted ||
+      error instanceof CancelledError ||
+      error instanceof BrowserPoolClosedError
+    ) {
+      return { ...baseResult(spec, started), cancelled: true, errorMessage: 'Cancelled' };
+    }
+    return {
+      ...baseResult(spec, started),
+      status: 'failed',
+      errorMessage: redactor.redact(errorMessage(error)),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Writes the failure bundle; every text file is redacted as a whole before it is written. */
+async function captureEvidence(
+  page: Page,
+  observations: Observations,
+  slug: string,
+  opts: RunSpecOptions,
+  failure: string,
+): Promise<SpecEvidence[]> {
+  const { redactor } = opts;
+  // The slug becomes a folder name: only the DSL's slug alphabet is accepted.
+  const dir = join(
+    opts.evidenceDir,
+    TestSpecSlugSchema.safeParse(slug).success ? slug : 'invalid-slug',
+  );
+  const evidence: SpecEvidence[] = [];
+  const timeoutMs = opts.actionTimeoutMs;
+
+  const screenshot = await captureScreenshot(
+    page,
+    join(dir, 'screenshot.jpg'),
+    opts.originSet,
+    timeoutMs,
+  );
+  if (screenshot !== null) evidence.push({ kind: 'screenshot', path: screenshot });
+
+  if (opts.originSet.has(page.url())) {
+    try {
+      const snapshot = await page.locator('body').ariaSnapshot({ timeout: timeoutMs });
+      const path = join(dir, 'aria.yaml');
+      await writeRedactedText(path, snapshot, redactor);
+      evidence.push({ kind: 'aria_snapshot', path });
+    } catch {
+      // No snapshot (page closed or not rendered); the other evidence still stands.
+    }
+  }
+
+  await observations.settle(1000);
+  const files: [EvidenceKind, string, unknown][] = [
+    [
+      'console',
+      'console.json',
+      {
+        url: redactor.redact(urlForLog(page.url())),
+        failure,
+        lines: observations.console.slice(-CONSOLE_TAIL),
+      },
+    ],
+  ];
+  if (observations.pageErrors.length > 0) {
+    files.push(['page_error', 'page-errors.json', observations.pageErrors]);
+  }
+  if (observations.httpErrors.length > 0) {
+    files.push(['http_response', 'http-responses.json', observations.httpErrors]);
+  }
+  if (observations.transportFailures.length > 0) {
+    files.push(['transport_failure', 'transport-failures.json', observations.transportFailures]);
+  }
+  for (const [kind, name, value] of files) {
+    const path = join(dir, name);
+    await writeRedactedJson(path, value, redactor);
+    evidence.push({ kind, path });
+  }
+  return evidence;
+}
