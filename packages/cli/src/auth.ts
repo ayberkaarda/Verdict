@@ -3,7 +3,7 @@
 // and the login page from `--login-spec <path>`; without that flag, the login form a generated
 // `auth` spec describes is used.
 import { readFile } from 'node:fs/promises';
-import { parseLoginSpec, type AuthStage } from '@verdict/core';
+import { parseLoginSpec, type AuthStage, type TestCredentialSource } from '@verdict/core';
 
 export const TEST_USERNAME_VARIABLE = 'VERDICT_TEST_USERNAME';
 export const TEST_PASSWORD_VARIABLE = 'VERDICT_TEST_PASSWORD';
@@ -24,7 +24,7 @@ export async function buildAuthStage(
   const username = env[TEST_USERNAME_VARIABLE]?.trim() ?? '';
   const password = env[TEST_PASSWORD_VARIABLE] ?? '';
   const present = username !== '' && password !== '';
-  const credentials: AuthStage['credentials'] = {
+  const credentials: TestCredentialSource = {
     load: () => Promise.resolve({ username, password }),
     // Held for this process only; nothing derived from them is written to disk.
     persistence: 'session',

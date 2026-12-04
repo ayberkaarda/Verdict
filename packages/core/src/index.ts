@@ -17,6 +17,7 @@ export {
   createEngineHandlers,
   type EngineHandlerOptions,
   type EngineHandlers,
+  type LlmFallbackRequest,
 } from './engine/handlers.js';
 export * from './db/mappers/index.js';
 
@@ -55,3 +56,4 @@ export * from './browser/index.js';
 export * from './orchestrator/index.js';
 export * from './trust/index.js';
 export * from './ai/index.js';
+export * from './auth/index.js';
