@@ -6,7 +6,10 @@ import react from '@vitejs/plugin-react';
 
 const webPort = Number(process.env.WEB_PORT ?? 3200);
 const apiPort = Number(process.env.API_PORT ?? 3201);
-const proxy = { '/api': `http://127.0.0.1:${apiPort}` };
+// VX_API_DOWN=1 points the proxy at a port nothing listens on (the api service counts as stopped),
+// so every /api call fails with ECONNREFUSED in the web server's proxy log.
+const deadPort = Number(process.env.VX_DEAD_API_PORT ?? 3299);
+const proxy = { '/api': `http://127.0.0.1:${process.env.VX_API_DOWN === '1' ? deadPort : apiPort}` };
 
 /** The client-side routes of src/App.tsx; every other page path is answered with 404. */
 const APP_ROUTES = new Set(['/', '/items', '/report', '/profile']);
