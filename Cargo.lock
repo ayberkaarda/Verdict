@@ -3681,6 +3681,7 @@ name = "verdict-desktop"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "regex",
  "serde",
  "serde_json",
  "tauri",
