@@ -1,4 +1,4 @@
-import { engineCallUnchecked } from './client';
+import { engineCall } from './client';
 import type {
   CalibrationResult,
   ConnectionTestResult,
@@ -26,8 +26,12 @@ import type { RunMode } from './run-events';
 export interface ProvidersBackend {
   list(): Promise<ProviderProfile[]>;
   save(draft: ProfileDraft): Promise<ProviderProfile>;
-  /** Writes the key to the keyring (or the session when there is none); it never comes back. */
-  setKey(profileId: string, key: string): Promise<ProviderProfile>;
+  /**
+   * Writes the key to the keyring (or the session when there is none); it never comes back. With
+   * `origin` (the endpoint origin the key form showed), the engine stores nothing unless that is
+   * still the profile's origin.
+   */
+  setKey(profileId: string, key: string, origin?: string): Promise<ProviderProfile>;
   removeKey(profileId: string): Promise<ProviderProfile>;
   models(profileId: string): Promise<ProviderModel[]>;
   test(profileId: string, model: string | null): Promise<ConnectionTestResult>;
@@ -53,8 +57,8 @@ const ADAPTERS = new Set<string>(['ollama', 'openai-compatible', 'anthropic']);
 const LOCALITIES = new Set<string>(['local', 'user-trusted', 'cloud']);
 const MODES = new Set<string>(['quick', 'standard', 'deep']);
 
-// The engine validates every result against the contract before it replies; these readers make
-// sure the renderer talks to an engine that knows the method, and keep unknown fields out.
+// The engine validates params and every result against the shared contract before it replies;
+// these readers additionally keep any field the renderer does not know out of its state.
 
 export function readProfile(value: unknown): ProviderProfile {
   if (
@@ -182,9 +186,9 @@ export function readCalibration(value: unknown, now: number): CalibrationResult 
   };
 }
 
-/** The engine behind the desktop shell. */
+/** The engine behind the desktop shell; every method is typed by the shared contract. */
 export function createEngineProvidersBackend(): ProvidersBackend {
-  const call = engineCallUnchecked;
+  const call = engineCall;
   return {
     async list() {
       return readList(await call('engine.providers.list', {}), 'profiles', readProfile);
@@ -192,8 +196,13 @@ export function createEngineProvidersBackend(): ProvidersBackend {
     async save(draft) {
       return readProfile(await call('engine.providers.save', draft));
     },
-    async setKey(profileId, key) {
-      return readProfile(await call('engine.providers.setKey', { profileId, key }));
+    async setKey(profileId, key, origin) {
+      return readProfile(
+        await call(
+          'engine.providers.setKey',
+          origin === undefined ? { profileId, key } : { profileId, key, origin },
+        ),
+      );
     },
     async removeKey(profileId) {
       return readProfile(await call('engine.providers.removeKey', { profileId }));

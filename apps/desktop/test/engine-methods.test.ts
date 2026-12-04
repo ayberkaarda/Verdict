@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import allowlist from '../src-tauri/generated/engine-methods.json';
+
+// Every engine method the renderer calls must be in the shell's generated allowlist (which is
+// generated from the shared contract the engine handlers implement); otherwise the installed app
+// fails at the call, while the demo backend hides the gap. The demo backend never talks to the
+// engine and is left out.
+
+const SOURCES = import.meta.glob<string>(['../src/**/*.{ts,tsx}', '!../src/dev/**'], {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+const CALL = /\b(?:call|engineCall|engineCallUnchecked)\(\s*'([A-Za-z][\w.]*)'/g;
+
+function calledMethods(): string[] {
+  const names = new Set<string>();
+  for (const source of Object.values(SOURCES)) {
+    for (const match of source.matchAll(CALL)) {
+      if (match[1] !== undefined) {
+        names.add(match[1]);
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+describe('renderer engine calls', () => {
+  it('finds the provider methods the Settings screen loads with', () => {
+    const called = calledMethods();
+    expect(called).toEqual(
+      expect.arrayContaining([
+        'engine.providers.list',
+        'engine.providers.roles.get',
+        'engine.providers.setKey',
+        'engine.providers.consent.grant',
+        'engine.providers.test',
+        'engine.providers.consent.revoke',
+      ]),
+    );
+  });
+
+  it('calls only methods in the generated shell allowlist', () => {
+    const allowed = new Set(allowlist.map((entry) => entry.name));
+    const missing = calledMethods().filter((name) => !allowed.has(name));
+    expect(missing).toEqual([]);
+  });
+});
