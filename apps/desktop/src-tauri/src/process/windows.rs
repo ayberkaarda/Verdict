@@ -372,7 +372,7 @@ mod tests {
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
 
-    use crate::test_support::{fixture, node};
+    use crate::test_support::{KillOnDrop, fixture, node, park_helper};
 
     fn cmd_exe() -> PathBuf {
         PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot is set"))
@@ -503,9 +503,8 @@ mod tests {
         };
         let reply: serde_json::Value = serde_json::from_slice(&reply).unwrap();
         std::fs::write(&out, reply["result"].to_string()).unwrap();
-        loop {
-            std::thread::sleep(Duration::from_secs(60));
-        }
+        // Returning drops `child`, whose job then kills the fixture tree.
+        park_helper();
     }
 
     fn open_process(pid: u32) -> OwnedHandle {
@@ -526,19 +525,19 @@ mod tests {
     fn killing_the_shell_terminates_the_sidecar_and_its_descendants() {
         let out = std::env::temp_dir().join(format!("verdict-job-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&out);
-        let mut shell = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "process::windows::tests::job_object_helper_shell",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(HELPER_ENV, &out)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut shell = KillOnDrop::spawn(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "process::windows::tests::job_object_helper_shell",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(HELPER_ENV, &out)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
 
         let deadline = Instant::now() + Duration::from_secs(60);
         let pids: serde_json::Value = loop {
@@ -551,10 +550,7 @@ mod tests {
                 Instant::now() < deadline,
                 "the helper shell did not start the tree"
             );
-            assert!(
-                shell.try_wait().unwrap().is_none(),
-                "the helper shell exited"
-            );
+            assert!(shell.is_running(), "the helper shell exited");
             std::thread::sleep(Duration::from_millis(100));
         };
         let _ = std::fs::remove_file(&out);
@@ -576,8 +572,7 @@ mod tests {
             );
         }
 
-        shell.kill().unwrap();
-        shell.wait().unwrap();
+        drop(shell);
 
         for (role, handle) in &tree {
             // SAFETY: valid handle; waits at most 10 s.

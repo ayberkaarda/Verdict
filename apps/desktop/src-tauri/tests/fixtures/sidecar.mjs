@@ -9,6 +9,10 @@ import { fileURLToPath } from 'node:url';
 
 const self = fileURLToPath(import.meta.url);
 const role = process.argv[2] ?? 'sidecar';
+// Every fixture process ends on its own after this long, so one that a failed test could not
+// clean up never outlives the test run for long.
+const LIFETIME_MS = 120_000;
+setTimeout(() => process.exit(0), LIFETIME_MS).unref();
 const keepAlive = () => setInterval(() => {}, 1 << 30);
 
 if (role === 'grandchild') {

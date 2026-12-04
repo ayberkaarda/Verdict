@@ -253,7 +253,7 @@ mod tests {
 
     use serde_json::Value;
 
-    use crate::test_support::{fixture, node};
+    use crate::test_support::{KillOnDrop, fixture, node, park_helper};
 
     /// Whether `pid` is gone (absent or a zombie waiting for init).
     fn gone(pid: u32) -> bool {
@@ -401,13 +401,15 @@ mod tests {
             tree
         };
         std::fs::write(&out, tree.to_string()).unwrap();
-        loop {
-            std::thread::sleep(Duration::from_secs(60));
-        }
+        park_helper();
+        // Unreached unless the parent test died without killing this helper: take the fixture
+        // tree down with it (the sidecar dies by its death signal when this process exits).
+        kill_tree(&tree);
     }
 
-    /// Starts the helper shell, waits for its tree, kills the helper and returns the tree.
-    fn run_helper_shell(plain: bool) -> Value {
+    /// Starts the helper shell, waits for its tree, kills the helper and returns the tree, which
+    /// is killed when the returned guard drops (also when the test panics).
+    fn run_helper_shell(plain: bool) -> TreeGuard {
         let out = std::env::temp_dir().join(format!(
             "verdict-pdeathsig-{}-{plain}.json",
             std::process::id()
@@ -428,7 +430,7 @@ mod tests {
         if plain {
             command.env(HELPER_PLAIN_ENV, "1");
         }
-        let mut shell = command.spawn().unwrap();
+        let mut shell = KillOnDrop::spawn(&mut command);
         let deadline = Instant::now() + Duration::from_secs(60);
         let tree: Value = loop {
             if let Ok(text) = std::fs::read_to_string(&out)
@@ -440,18 +442,24 @@ mod tests {
                 Instant::now() < deadline,
                 "the helper shell did not start the tree"
             );
-            assert!(
-                shell.try_wait().unwrap().is_none(),
-                "the helper shell exited"
-            );
+            assert!(shell.is_running(), "the helper shell exited");
             std::thread::sleep(Duration::from_millis(100));
         };
         let _ = std::fs::remove_file(&out);
-        assert!(!gone(role_pid(&tree, "sidecar")));
+        let tree = TreeGuard(tree);
+        assert!(!gone(role_pid(&tree.0, "sidecar")));
         // Killing the helper also closes the sidecar's stdin; the fixture ignores that.
-        shell.kill().unwrap();
-        shell.wait().unwrap();
+        drop(shell);
         tree
+    }
+
+    /// Kills the fixture tree (whatever is left of it in the fixture's group) when dropped.
+    struct TreeGuard(Value);
+
+    impl Drop for TreeGuard {
+        fn drop(&mut self) {
+            kill_tree(&self.0);
+        }
     }
 
     fn role_pid(tree: &Value, role: &str) -> u32 {
@@ -473,9 +481,9 @@ mod tests {
     #[test]
     fn killing_the_shell_kills_the_sidecar() {
         let tree = run_helper_shell(false);
-        wait_gone(role_pid(&tree, "sidecar"), "sidecar");
-        // The child and grandchild may survive a shell crash (documented limit); clean up.
-        kill_tree(&tree);
+        wait_gone(role_pid(&tree.0, "sidecar"), "sidecar");
+        // The child and grandchild may survive a shell crash (documented limit); the guard
+        // kills them.
     }
 
     /// Proves the test above is not vacuous: without the death signal the same fixture outlives
@@ -484,8 +492,8 @@ mod tests {
     fn without_the_death_signal_the_fixture_survives_its_parent() {
         let tree = run_helper_shell(true);
         std::thread::sleep(Duration::from_secs(1));
-        let survived = !gone(role_pid(&tree, "sidecar"));
-        kill_tree(&tree);
+        let survived = !gone(role_pid(&tree.0, "sidecar"));
+        drop(tree);
         assert!(
             survived,
             "the fixture exited on its own when its parent died"

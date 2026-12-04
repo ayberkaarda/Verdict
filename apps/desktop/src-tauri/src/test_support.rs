@@ -95,3 +95,73 @@ impl ProcessWatch {
         }
     }
 }
+
+/// How long a helper process (a re-run of the test binary standing in for the shell or the
+/// sidecar) waits to be killed by its parent test before it exits on its own. Bounds the life
+/// of a helper whose parent test died before it could clean up.
+pub const HELPER_LIFETIME: Duration = Duration::from_secs(120);
+
+/// Parks a helper process until its parent test kills it, for at most [`HELPER_LIFETIME`].
+pub fn park_helper() {
+    std::thread::sleep(HELPER_LIFETIME);
+}
+
+/// A child process that is killed and reaped when dropped, also when the test panics.
+pub struct KillOnDrop(pub std::process::Child);
+
+impl KillOnDrop {
+    pub fn spawn(command: &mut std::process::Command) -> Self {
+        Self(command.spawn().expect("failed to start a test process"))
+    }
+
+    /// Whether the process is still running.
+    pub fn is_running(&mut self) -> bool {
+        self.0.try_wait().expect("try_wait failed").is_none()
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The parent of this test process (normally `cargo`), watched by handle on Windows.
+pub fn parent_process() -> ProcessWatch {
+    #[cfg(unix)]
+    {
+        // SAFETY: plain syscall.
+        let parent = unsafe { libc::getppid() };
+        ProcessWatch::new(u32::try_from(parent).expect("valid parent PID"))
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        let own = std::process::id();
+        // SAFETY: plain call; the snapshot handle is closed below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        assert_ne!(snapshot, INVALID_HANDLE_VALUE, "no process snapshot");
+        // SAFETY: an all-zero entry with `dwSize` set is a valid in/out value.
+        let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+        entry.dwSize = u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap();
+        let mut parent = None;
+        // SAFETY: valid snapshot handle and entry pointer.
+        let mut more = unsafe { Process32FirstW(snapshot, &raw mut entry) } != 0;
+        while more {
+            if entry.th32ProcessID == own {
+                parent = Some(entry.th32ParentProcessID);
+                break;
+            }
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot, &raw mut entry) } != 0;
+        }
+        // SAFETY: the snapshot handle is owned here.
+        unsafe { CloseHandle(snapshot) };
+        ProcessWatch::new(parent.expect("this process is in the snapshot"))
+    }
+}
