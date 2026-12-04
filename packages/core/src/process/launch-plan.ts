@@ -1,22 +1,14 @@
-// The part of a LaunchPlan (SPEC §4.6) the launcher consumes. The project module's `LaunchPlan`
-// is structurally assignable to this type.
+// The part of a LaunchPlan (SPEC §4.6) the launcher consumes, derived from the project module's
+// `LaunchPlan`, so a planned launch is passed to the launcher as is.
 
-import type { CommandVerb } from '../policy/command-policy.js';
-import type { PackageManagerName } from '../policy/executable-resolver.js';
+import type { LaunchService } from '../project/types.js';
 
-export interface LaunchServiceInput {
-  readonly name: string;
-  /** Service directory, absolute or relative to the workspace root. */
-  readonly cwd: string;
-  readonly command: {
-    readonly pm: PackageManagerName;
-    readonly verb: CommandVerb;
-    readonly script?: string;
-  };
-  readonly expectedPort?: number;
+export type LaunchServiceInput = Readonly<
+  Pick<LaunchService, 'name' | 'cwd' | 'command' | 'expectedPort'>
+> & {
   /** Path for the health check; default `/`. */
   readonly healthPath?: string;
-}
+};
 
 export interface LaunchPlanInput {
   readonly services: readonly LaunchServiceInput[];
