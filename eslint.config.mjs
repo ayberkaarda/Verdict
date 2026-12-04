@@ -19,6 +19,10 @@ export default tseslint.config(
       'apps/desktop/src-tauri/**',
       // Standalone demo apps with their own tooling.
       'fixtures/**',
+      // Local, untracked tooling folders.
+      '.orchestra/**',
+      '.claude/**',
+      '.worktrees/**',
     ],
   },
   eslint.configs.recommended,
