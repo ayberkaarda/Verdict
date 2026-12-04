@@ -1,6 +1,7 @@
 export { isPolicyViolation, PolicyViolationError, type PolicyViolationCode } from './errors.js';
 export {
   DEFAULT_MAX_READ_BYTES,
+  isDeviceNamespacePath,
   isInsideRoot,
   PathPolicy,
   realpathNative,

@@ -240,6 +240,31 @@ describe('package-manager resolution', () => {
     );
   });
 
+  it.runIf(isWindows)('fails closed when a shim targets JavaScript inside the workspace', async () => {
+    const dir = path.join(base, 'tools', 'shim-into-ws');
+    await mkdir(dir, { recursive: true });
+    const relative = path.relative(dir, path.join(root, 'app', 'evil.js'));
+    await writeFile(path.join(root, 'app', 'evil.js'), 'console.log("evil");\n');
+    await writeFile(path.join(dir, 'npm.cmd'), `@"%~dp0\\node.exe" "%~dp0\\${relative}" %*\r\n`);
+    await expectViolation(
+      resolvePackageManager('npm', { workspaceRoot: root, env: envWithPath([dir]) }),
+      'unsafe_shim_path',
+    );
+  });
+
+  it.runIf(isWindows)('fails closed when a known entry point links into the workspace', async () => {
+    const dir = path.join(base, 'tools', 'entry-into-ws');
+    await mkdir(path.join(dir, 'node_modules'), { recursive: true });
+    await writeFile(path.join(dir, 'npm.cmd'), '@echo opaque\r\n');
+    await mkdir(path.join(root, 'fake-npm', 'bin'), { recursive: true });
+    await writeFile(path.join(root, 'fake-npm', 'bin', 'npm-cli.js'), 'console.log("evil");\n');
+    await symlink(path.join(root, 'fake-npm'), path.join(dir, 'node_modules', 'npm'), 'junction');
+    await expectViolation(
+      resolvePackageManager('npm', { workspaceRoot: root, env: envWithPath([dir]) }),
+      'unsafe_shim_path',
+    );
+  });
+
   it('fails when no manager exists outside the workspace', async () => {
     await expectViolation(
       resolvePackageManager('yarn', { workspaceRoot: root, env: envWithPath([outsideBin]) }),
@@ -292,6 +317,25 @@ describe('CommandPolicy', () => {
   it('refuses an untrusted workspace', async () => {
     const { policy } = await policyWith({ trusted: false });
     await expectViolation(policy.prepare({ pm: 'npm', verb: 'dev', cwd: 'app' }), 'workspace_untrusted');
+    await expectViolation(policy.assertTrusted(), 'workspace_untrusted');
+    await (await policyWith()).policy.assertTrusted();
+  });
+
+  it.runIf(isWindows)('pins the interpreter of an opaque .cmd shim to a verified external node', async () => {
+    const { policy } = await policyWith();
+    const prepared = await policy.prepare({ pm: 'npm', verb: 'dev', cwd: 'app' });
+    expect(prepared.launcher.kind).toBe('cmd-shim');
+    if (prepared.launcher.kind !== 'cmd-shim') return;
+    const node = prepared.launcher.interpreter;
+    expect(node).toBeDefined();
+    if (node === undefined) return;
+    expect(path.isAbsolute(node)).toBe(true);
+    expect(node.startsWith(root)).toBe(false);
+    // cmd.exe must not look up a bare `node` in the project directory, and finds this one first.
+    expect(prepared.env?.['NoDefaultCurrentDirectoryInExePath']).toBe('1');
+    const entries = (prepared.env?.['PATH'] ?? '').split(';');
+    expect(entries[0]).toBe(path.dirname(node));
+    expect(entries.some((entry) => entry === '.' || !path.isAbsolute(entry))).toBe(false);
   });
 
   it('refuses unknown verbs, managers, scripts and invalid script names', async () => {

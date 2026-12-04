@@ -41,6 +41,11 @@ export interface PreparedCommand extends SpawnSpec {
   readonly display: string;
   /** The script that will run, shown to the user as information. */
   readonly script: { readonly name: string; readonly body: string; readonly markers: readonly string[] } | undefined;
+  /**
+   * Environment entries the spawn must set (replacing any other spelling of the same name). For an
+   * opaque `.cmd` shim they pin the interpreter cmd.exe may look up to a verified external one.
+   */
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 export interface WorkspaceTrustCheck {
@@ -132,14 +137,22 @@ export class CommandPolicy {
     return pending;
   }
 
-  /** Validates a request and returns exactly what may be spawned (with `shell: false`). */
-  async prepare(request: CommandRequest): Promise<PreparedCommand> {
+  /**
+   * Refuses unless the workspace is trusted. Managed launches call this before anything else,
+   * including discovering or reusing a running server.
+   */
+  async assertTrusted(): Promise<void> {
     if (!(await this.options.trust.isTrusted(this.paths.root))) {
       throw new PolicyViolationError(
         'workspace_untrusted',
         'managed launch requires a trusted workspace; attach mode works without trust',
       );
     }
+  }
+
+  /** Validates a request and returns exactly what may be spawned (with `shell: false`). */
+  async prepare(request: CommandRequest): Promise<PreparedCommand> {
+    await this.assertTrusted();
     if (!PACKAGE_MANAGERS.includes(request.pm) || !VERBS.has(request.verb)) {
       throw new PolicyViolationError('invalid_command', 'command is not allowlisted');
     }
@@ -172,6 +185,7 @@ export class CommandPolicy {
 
     const launcher = await this.resolvePackageManager(request.pm);
     const spec = this.spawnSpec(launcher, tokens);
+    const env = launcher.kind === 'cmd-shim' ? this.shimEnvironment(launcher) : undefined;
     return {
       ...spec,
       cwd,
@@ -179,6 +193,44 @@ export class CommandPolicy {
       tokens,
       script,
       display: [spec.file, ...spec.args].map(quoteForDisplay).join(' '),
+      ...(env === undefined ? {} : { env }),
+    };
+  }
+
+  /**
+   * An opaque shim may run a bare `node`. cmd.exe would look for it in the project directory first
+   * (unless `NoDefaultCurrentDirectoryInExePath` is set) and then on PATH; the verified external
+   * interpreter is put first on a PATH without relative or workspace entries.
+   */
+  private shimEnvironment(launcher: Extract<ResolvedPackageManager, { kind: 'cmd-shim' }>): Record<
+    string,
+    string
+  > {
+    const interpreter = launcher.interpreter;
+    if (interpreter === undefined) {
+      throw new PolicyViolationError(
+        'package_manager_not_found',
+        'no verified node outside the workspace was found for the package manager shim',
+      );
+    }
+    const env = this.options.env ?? process.env;
+    let current = '';
+    for (const [key, value] of Object.entries(env)) {
+      if (key.toUpperCase() === 'PATH' && value !== undefined) current = value;
+    }
+    const root = this.paths.root.toLowerCase();
+    const kept = current
+      .split(';')
+      .map((entry) => entry.trim().replace(/^"(.*)"$/, '$1'))
+      .filter((entry) => {
+        if (!/^[A-Za-z]:\\/.test(entry)) return false;
+        const normal = path.win32.resolve(entry).toLowerCase();
+        return normal !== root && !normal.startsWith(root.endsWith('\\') ? root : `${root}\\`);
+      });
+    const first = path.win32.dirname(interpreter);
+    return {
+      NoDefaultCurrentDirectoryInExePath: '1',
+      PATH: [first, ...kept.filter((entry) => entry.toLowerCase() !== first.toLowerCase())].join(';'),
     };
   }
 
