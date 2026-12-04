@@ -1,8 +1,8 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { type ButtonHTMLAttributes, type ReactNode, forwardRef } from 'react';
 import { SpinnerIcon } from './icons';
 
-type Variant = 'primary' | 'secondary' | 'ghost';
-type Size = 'sm' | 'md';
+type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
+type Size = 'sm' | 'md' | 'lg';
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: Variant;
@@ -14,22 +14,26 @@ interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 }
 
 /** Button with press feedback and colour-only hover (see `.btn` in index.css). */
-export function Button({
-  variant = 'secondary',
-  size = 'md',
-  icon,
-  busy = false,
-  disabled,
-  className,
-  children,
-  type = 'button',
-  ...rest
-}: ButtonProps) {
-  const classes = ['btn', `btn-${variant}`, size === 'sm' ? 'btn-sm' : '', className ?? '']
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  {
+    variant = 'secondary',
+    size = 'md',
+    icon,
+    busy = false,
+    disabled,
+    className,
+    children,
+    type = 'button',
+    ...rest
+  },
+  ref,
+) {
+  const classes = ['btn', `btn-${variant}`, size === 'md' ? '' : `btn-${size}`, className ?? '']
     .filter(Boolean)
     .join(' ');
   return (
     <button
+      ref={ref}
       type={type}
       className={classes}
       disabled={disabled === true || busy}
@@ -44,4 +48,4 @@ export function Button({
       {children}
     </button>
   );
-}
+});
