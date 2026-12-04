@@ -9,6 +9,7 @@ pub mod caller;
 pub mod engine_call;
 pub mod ndjson;
 pub mod process;
+pub mod redact;
 pub mod rpc;
 pub mod shell_local;
 pub mod supervisor;
@@ -16,10 +17,11 @@ pub mod supervisor;
 #[cfg(test)]
 mod test_support;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
-use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::oneshot;
@@ -29,12 +31,61 @@ use crate::caller::{AllowedOrigins, MAIN_LABEL};
 use crate::engine_call::{Caller, Dispatcher, EngineCallError, ErrorCode, FolderPicker};
 use crate::rpc::Notification;
 use crate::shell_local::PickFolderParams;
-use crate::supervisor::{EngineStatus, Supervisor, SupervisorConfig, SupervisorEvents};
+use crate::supervisor::{
+    EngineStatus, SidecarPaths, Supervisor, SupervisorConfig, SupervisorEvents,
+};
 
 /// Engine notifications, forwarded unchanged as `{ method, params }`.
 pub const ENGINE_EVENT: &str = "engine://event";
 /// Sidecar lifecycle changes.
 pub const ENGINE_STATUS: &str = "engine://status";
+
+/// Extra Chromium arguments WebView2 reads from the environment. A debugging port in it would
+/// expose the privileged `main` renderer, so only the E2E build ever sets it.
+pub const WEBVIEW2_ARGUMENTS_VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+
+/// Environment variables that open a debugging channel into WebView2; removed at start-up.
+pub const WEBVIEW2_DEBUGGING_VARS: [&str; 2] =
+    [WEBVIEW2_ARGUMENTS_VAR, "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"];
+
+/// E2E build only: the WebView2 remote-debugging port.
+pub const E2E_CDP_PORT_VAR: &str = "VERDICT_E2E_CDP_PORT";
+/// E2E build only: overrides the app data directory handed to the engine.
+pub const E2E_DATA_DIR_VAR: &str = "VERDICT_E2E_DATA_DIR";
+
+/// Removes every inherited WebView2 debugging switch. In the E2E build, then enables remote
+/// debugging on the port in `VERDICT_E2E_CDP_PORT` (if it is a valid port number).
+///
+/// # Safety
+///
+/// Must be called at the start of `main`, before any other thread exists (it changes the
+/// process environment).
+pub unsafe fn sanitize_environment() {
+    for name in WEBVIEW2_DEBUGGING_VARS {
+        // SAFETY: the caller guarantees the process is still single-threaded.
+        unsafe { std::env::remove_var(name) };
+    }
+    if cfg!(feature = "e2e")
+        && let Some(arguments) = e2e_webview_arguments(std::env::var_os(E2E_CDP_PORT_VAR))
+    {
+        // SAFETY: as above.
+        unsafe { std::env::set_var(WEBVIEW2_ARGUMENTS_VAR, arguments) };
+    }
+}
+
+/// The WebView2 arguments of the E2E build for a requested debugging port.
+fn e2e_webview_arguments(port: Option<std::ffi::OsString>) -> Option<String> {
+    let port: u16 = port?.to_str()?.parse().ok()?;
+    (port != 0).then(|| format!("--remote-debugging-port={port}"))
+}
+
+/// The answer to every permission request from the webview (camera, microphone, geolocation,
+/// notifications and anything else): denied (SPEC §4.3).
+#[must_use]
+pub fn permission_response(kind: &PermissionKind) -> PermissionResponse {
+    eprintln!("[verdict-shell] denied a webview permission request ({kind:?})");
+    PermissionResponse::Deny
+}
 
 type ShellDispatcher = Dispatcher<Arc<Supervisor>, DialogPicker>;
 
@@ -112,12 +163,39 @@ fn allowed_origins(app: &AppHandle) -> AllowedOrigins {
     }
 }
 
+/// The app data directory handed to the engine, created if needed.
+fn data_dir(app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let mut dir = app.path().app_data_dir()?;
+    if cfg!(feature = "e2e")
+        && let Some(e2e) = std::env::var_os(E2E_DATA_DIR_VAR)
+    {
+        dir = PathBuf::from(e2e);
+    }
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn sidecar_paths(app: &AppHandle) -> Result<SidecarPaths, Box<dyn std::error::Error>> {
+    let exe = std::env::current_exe()?;
+    let exe_dir = exe
+        .parent()
+        .ok_or("the app executable has no directory")?
+        .to_path_buf();
+    Ok(SidecarPaths {
+        exe_dir,
+        resource_dir: app.path().resource_dir()?,
+        data_dir: data_dir(app)?,
+    })
+}
+
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let origins = allowed_origins(&handle);
 
+    // A release build without its bundled Node and engine does not start.
+    let config = SupervisorConfig::for_build(&sidecar_paths(&handle)?)?;
     let supervisor = Arc::new(Supervisor::start(
-        SupervisorConfig::development(),
+        config,
         Arc::new(TauriEvents(handle.clone())),
     ));
     app.manage(supervisor.clone());
@@ -137,6 +215,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .cloned()
         .ok_or("the main window is not configured")?;
     WebviewWindowBuilder::from_config(&handle, &window_config)?
+        // The E2E build never shows its window.
+        .visible(window_config.visible && !cfg!(feature = "e2e"))
+        // Installed at creation, before any content can ask.
+        .on_permission_request(|_, kind| permission_response(&kind))
         .on_navigation(move |url| {
             let allowed = origins.contains(url);
             if !allowed {
@@ -160,36 +242,115 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Builds and runs the desktop shell.
-///
-/// # Panics
-///
-/// Panics if the Tauri application fails to start.
+/// Builds and runs the desktop shell. Exits with status 1 if start-up fails (for example when a
+/// release build is missing its bundled Node or engine).
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![engine_call])
         .setup(setup)
-        .build(tauri::generate_context!())
-        .expect("failed to build the Verdict desktop shell")
-        .run(|app, event| {
-            if let RunEvent::Exit = event
-                && let Some(supervisor) = app.try_state::<Arc<Supervisor>>()
-            {
-                supervisor.shutdown();
-            }
-        });
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("[verdict-shell] the Verdict desktop shell failed to start: {error}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|app, event| {
+        if let RunEvent::Exit = event
+            && let Some(supervisor) = app.try_state::<Arc<Supervisor>>()
+        {
+            supervisor.shutdown();
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
+    use super::*;
+
     use tauri::utils::acl::ExecutionContext;
     use tauri::utils::acl::capability::Capability;
     use tauri::utils::acl::manifest::Manifest;
     use tauri::utils::acl::resolved::Resolved;
     use tauri::utils::platform::Target;
+
+    #[test]
+    fn every_permission_request_is_denied() {
+        for kind in [
+            PermissionKind::Camera,
+            PermissionKind::Microphone,
+            PermissionKind::Geolocation,
+            PermissionKind::Notifications,
+            PermissionKind::ClipboardRead,
+            PermissionKind::Other,
+        ] {
+            assert!(
+                matches!(permission_response(&kind), PermissionResponse::Deny),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_valid_e2e_port_becomes_a_debugging_argument() {
+        assert_eq!(
+            e2e_webview_arguments(Some("9333".into())).as_deref(),
+            Some("--remote-debugging-port=9333")
+        );
+        for invalid in ["", "0", "70000", "9333 --foo", "--remote-debugging-port=1"] {
+            assert_eq!(
+                e2e_webview_arguments(Some(invalid.into())),
+                None,
+                "{invalid}"
+            );
+        }
+        assert_eq!(e2e_webview_arguments(None), None);
+    }
+
+    const ENV_HELPER: &str = "VERDICT_SANITIZE_ENV_HELPER";
+
+    /// Runs `sanitize_environment` in a fresh single-threaded process; see
+    /// `an_inherited_webview2_debugging_port_is_removed_at_start_up`.
+    #[test]
+    #[ignore = "helper process for the environment test"]
+    fn sanitize_environment_helper() {
+        if std::env::var_os(ENV_HELPER).is_none() {
+            return;
+        }
+        // SAFETY: the helper runs this one test on its own.
+        unsafe { sanitize_environment() };
+        for name in WEBVIEW2_DEBUGGING_VARS {
+            assert!(std::env::var_os(name).is_none(), "{name} survived");
+        }
+    }
+
+    #[test]
+    fn an_inherited_webview2_debugging_port_is_removed_at_start_up() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "tests::sanitize_environment_helper",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(ENV_HELPER, "1")
+            .env(WEBVIEW2_ARGUMENTS_VAR, "--remote-debugging-port=9333")
+            .env("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "verdict-test")
+            // An E2E port request must not survive in a non-E2E build either.
+            .env(
+                E2E_CDP_PORT_VAR,
+                if cfg!(feature = "e2e") { "" } else { "9334" },
+            )
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the helper found a debugging variable");
+    }
 
     const ACL_MANIFESTS: &str = include_str!(concat!(env!("OUT_DIR"), "/acl-manifests.json"));
     const CAPABILITIES: &str = include_str!(concat!(env!("OUT_DIR"), "/capabilities.json"));
