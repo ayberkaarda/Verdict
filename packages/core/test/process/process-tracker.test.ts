@@ -3,6 +3,7 @@ import {
   ProcessTracker,
   type ListenerInfo,
   type ProcessInfo,
+  type ProcessScan,
   type ProcessSignaller,
   type ProcessTable,
 } from '../../src/process/index.js';
@@ -12,12 +13,23 @@ class FakeTable implements ProcessTable {
   processes: ProcessInfo[] = [];
   ports: ListenerInfo[] = [];
   failSnapshots = false;
+  /** PIDs that exist but whose identity cannot be read. */
+  unreadable = new Set<number>();
+  /** Runs at the start of every get(): lets a test change the OS state at the last moment. */
+  beforeGet: ((pid: number) => void) | undefined;
 
   snapshot(): Promise<ProcessInfo[]> {
     if (this.failSnapshots) return Promise.reject(new Error('access denied'));
     return Promise.resolve([...this.processes]);
   }
+  async scan(): Promise<ProcessScan> {
+    return { processes: await this.snapshot(), unreadable: new Set(this.unreadable) };
+  }
   get(pid: number): Promise<ProcessInfo | undefined> {
+    this.beforeGet?.(pid);
+    if (this.failSnapshots || this.unreadable.has(pid)) {
+      return Promise.reject(new Error('identity unreadable'));
+    }
     return Promise.resolve(this.processes.find((info) => info.pid === pid));
   }
   listeners(): Promise<ListenerInfo[]> {
@@ -75,6 +87,67 @@ describe('ProcessTracker', () => {
     expect(table.processes).toHaveLength(1);
   });
 
+  it.each(platforms)(
+    'never signals a PID or its group whose identity changes between sampling and signalling (%s)',
+    async (platform) => {
+      const table = new FakeTable();
+      // Every snapshot still shows the recorded process: the reuse happens after the last sample.
+      table.processes = [{ pid: 4242, ppid: 1, startTime: '100', pgid: 4242 }];
+      const { signaller, calls } = recordingSignaller(table);
+      const tracker = new ProcessTracker({ table, platform, signaller, verifyTimeoutMs: 0 });
+      tracker.adoptRecorded({ pid: 4242, startTime: '100', pgid: 4242 }, 'web');
+      table.beforeGet = (pid) => {
+        if (pid !== 4242) return;
+        table.processes = [{ pid: 4242, ppid: 1, startTime: '200', pgid: 4242 }];
+      };
+
+      const report = await tracker.teardown();
+      expect(calls.filter((call) => call.includes('4242'))).toEqual([]);
+      expect(report.signalled).toEqual([]);
+      expect(report.survivors).toEqual([]);
+      expect(table.processes).toEqual([{ pid: 4242, ppid: 1, startTime: '200', pgid: 4242 }]);
+    },
+  );
+
+  it.each(platforms)(
+    'reports a target whose identity cannot be re-read right before the signal (%s)',
+    async (platform) => {
+      const table = new FakeTable();
+      table.processes = [{ pid: 4242, ppid: 1, startTime: '100', pgid: 4242 }];
+      const { signaller, calls } = recordingSignaller(table);
+      const tracker = new ProcessTracker({ table, platform, signaller, verifyTimeoutMs: 0 });
+      tracker.adoptRecorded({ pid: 4242, startTime: '100', pgid: 4242 }, 'web');
+      // Snapshots still list it, but its identity can no longer be read.
+      table.beforeGet = (pid) => {
+        if (pid === 4242) table.unreadable.add(pid);
+      };
+
+      const report = await tracker.teardown();
+      expect(calls).toEqual([]);
+      expect(report.unverifiable.map((entry) => entry.pid)).toEqual([4242]);
+      expect(report.survivors).toEqual([]);
+    },
+  );
+
+  it.each(platforms)(
+    'keeps an owned process with unreadable identity as unverifiable instead of gone (%s)',
+    async (platform) => {
+      const table = new FakeTable();
+      table.processes = [{ pid: 4242, ppid: 1, startTime: '100', pgid: 4242 }];
+      const { signaller, calls } = recordingSignaller(table);
+      const tracker = new ProcessTracker({ table, platform, signaller, verifyTimeoutMs: 0 });
+      tracker.adoptRecorded({ pid: 4242, startTime: '100', pgid: 4242 }, 'web');
+      // The process is still there, but the table cannot read its start time any more.
+      table.processes = [];
+      table.unreadable.add(4242);
+
+      const report = await tracker.teardown();
+      expect(calls).toEqual([]);
+      expect(report.unverifiable.map((entry) => entry.pid)).toEqual([4242]);
+      expect(report.survivors).toEqual([]);
+    },
+  );
+
   it.each(platforms)('signals a recorded PID whose start time still matches (%s)', async (platform) => {
     const table = new FakeTable();
     table.processes = [{ pid: 4242, ppid: 1, startTime: '100', pgid: 4242 }];
@@ -126,6 +199,39 @@ describe('ProcessTracker', () => {
     ];
     await tracker.sample();
     expect(tracker.owned().map((owned) => owned.pid)).toEqual([10]);
+  });
+
+  it('does not admit a new process whose parent PID is no longer alive', async () => {
+    const table = new FakeTable();
+    table.processes = [{ pid: 10, ppid: 1, startTime: '100' }];
+    const { signaller, calls } = recordingSignaller(table);
+    const tracker = new ProcessTracker({ table, platform: 'win32', signaller, verifyTimeoutMs: 0 });
+    tracker.adoptRecorded({ pid: 10, startTime: '100' }, 'web');
+    await tracker.sample();
+    // PID 10 exits. An unrelated process reused PID 10, started PID 30 and exited too: PID 30 keeps
+    // the stale parent PID 10 although it never descended from the owned process.
+    table.processes = [{ pid: 30, ppid: 10, startTime: '400' }];
+    await tracker.sample();
+    expect(tracker.owned().map((owned) => owned.pid)).toEqual([10]);
+
+    await tracker.teardown();
+    expect(calls).toEqual([]);
+    expect(table.processes.map((info) => info.pid)).toEqual([30]);
+  });
+
+  it('keeps a descendant admitted while its parent was alive', async () => {
+    const table = new FakeTable();
+    table.processes = [
+      { pid: 10, ppid: 1, startTime: '100' },
+      { pid: 11, ppid: 10, startTime: '150' },
+    ];
+    const tracker = new ProcessTracker({ table, platform: 'win32', verifyTimeoutMs: 0 });
+    tracker.adoptRecorded({ pid: 10, startTime: '100' }, 'web');
+    await tracker.sample();
+    table.processes = [{ pid: 11, ppid: 10, startTime: '150' }];
+    await tracker.sample();
+    expect(tracker.isOwned(11, '150')).toBe(true);
+    expect(tracker.ownerOf(11, '150')?.service).toBe('web');
   });
 
   it('reports processes whose identity cannot be read instead of signalling them', async () => {
