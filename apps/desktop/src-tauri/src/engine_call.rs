@@ -15,7 +15,8 @@ use crate::caller::{AllowedOrigins, validate_caller};
 use crate::rpc::{CallError, RpcError};
 use crate::shell_local::{PICK_FOLDER, PickFolderParams};
 
-/// Maximum size of one renderer request (method name plus serialized params): 1 MiB.
+/// Maximum size of one renderer request, measured as its complete serialized form
+/// `{"method":…,"params":…}` (see [`request_size`]): 1 MiB.
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 /// Error categories returned to the renderer.
@@ -28,6 +29,10 @@ pub enum ErrorCode {
     InvalidParams,
     EngineUnavailable,
     EngineDisconnected,
+    /// Too many calls or request bytes are already waiting for the engine.
+    EngineBusy,
+    /// The engine did not answer before the call's deadline.
+    EngineTimeout,
     EngineError,
     ShellError,
 }
@@ -69,6 +74,11 @@ impl From<CallError> for EngineCallError {
             CallError::Disconnected(reason) => {
                 Self::new(ErrorCode::EngineDisconnected, reason.to_string())
             }
+            CallError::Busy(why) => Self::new(ErrorCode::EngineBusy, why),
+            CallError::TimedOut => Self::new(
+                ErrorCode::EngineTimeout,
+                "the engine did not answer in time",
+            ),
         }
     }
 }
@@ -190,9 +200,17 @@ fn log_rejection(method: &str, reason: &str) {
     eprintln!("[verdict-shell] engine_call {method:?} rejected: {reason}");
 }
 
-/// Size of the method name plus the serialized params, measured without allocating a copy.
+/// Size of the complete renderer request, serialized as compact JSON
+/// `{"method":<method>,"params":<params>}` (`params` omitted when absent), measured without
+/// allocating a copy.
 #[must_use]
 pub fn request_size(method: &str, params: Option<&Value>) -> usize {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        method: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        params: Option<&'a Value>,
+    }
     struct Counter(usize);
     impl Write for Counter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -203,10 +221,8 @@ pub fn request_size(method: &str, params: Option<&Value>) -> usize {
             Ok(())
         }
     }
-    let mut counter = Counter(method.len());
-    if let Some(params) = params {
-        serde_json::to_writer(&mut counter, params).expect("counting never fails");
-    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, &Request { method, params }).expect("counting never fails");
     counter.0
 }
 
@@ -307,19 +323,46 @@ mod tests {
         assert_eq!(forwarded(&dispatcher), 0);
     }
 
+    #[test]
+    fn the_request_size_counts_the_whole_serialized_request() {
+        // Expected lengths are measured on hand-written JSON text, not with `request_size`.
+        let cases: [(&str, Option<Value>, &str); 4] = [
+            ("engine.ping", None, r#"{"method":"engine.ping"}"#),
+            (
+                "engine.ping",
+                Some(json!({ "message": "hi" })),
+                r#"{"method":"engine.ping","params":{"message":"hi"}}"#,
+            ),
+            (
+                "engine.ping",
+                Some(json!({ "message": "a\"b\u{e9}\n" })),
+                "{\"method\":\"engine.ping\",\"params\":{\"message\":\"a\\\"b\u{e9}\\n\"}}",
+            ),
+            (
+                "m\"x",
+                Some(json!([1, null])),
+                r#"{"method":"m\"x","params":[1,null]}"#,
+            ),
+        ];
+        for (method, params, text) in cases {
+            assert_eq!(request_size(method, params.as_ref()), text.len(), "{text}");
+        }
+    }
+
     #[tokio::test]
     async fn a_request_over_1_mib_is_rejected_before_it_is_forwarded() {
         let dispatcher = dispatcher();
-        let overhead = request_size("engine.ping", Some(&json!({ "blob": "" })));
-        let at_cap = "x".repeat(MAX_REQUEST_BYTES - overhead);
-        assert_eq!(
-            request_size("engine.ping", Some(&json!({ "blob": at_cap }))),
-            MAX_REQUEST_BYTES
-        );
+        // `{"method":"engine.ping","params":{"blob":"` + blob + `"}}`, measured by hand.
+        let wrapper = r#"{"method":"engine.ping","params":{"blob":""}}"#.len();
+        assert_eq!(wrapper, 45);
+        let at_cap = "x".repeat(MAX_REQUEST_BYTES - wrapper);
+        let text = format!(r#"{{"method":"engine.ping","params":{{"blob":"{at_cap}"}}}}"#);
+        assert_eq!(text.len(), MAX_REQUEST_BYTES);
         assert!(
             call(&dispatcher, "engine.ping", Some(json!({ "blob": at_cap })))
                 .await
-                .is_ok()
+                .is_ok(),
+            "exactly 1 MiB is accepted"
         );
 
         let over = format!("{at_cap}x");
@@ -328,6 +371,13 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::RequestTooLarge);
         assert_eq!(forwarded(&dispatcher), 1, "only the request at the cap");
+
+        // Escapes count as they are serialized: 1 MiB of quotes is 2 MiB of JSON.
+        let quotes = "\"".repeat(MAX_REQUEST_BYTES / 2);
+        let error = call(&dispatcher, "engine.ping", Some(json!({ "blob": quotes })))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::RequestTooLarge);
 
         let error = call(
             &dispatcher,
@@ -379,12 +429,15 @@ mod tests {
         assert_eq!(forwarded(&dispatcher), 0);
 
         for invalid in [
-            json!({ "title": 1 }),
-            json!({ "path": "C:\\" }),
-            json!({ "title": "a\u{7}" }),
-            json!("x"),
+            Some(json!({ "title": 1 })),
+            Some(json!({ "path": "C:\\" })),
+            Some(json!({ "title": "a\u{7}" })),
+            Some(json!({ "title": null })),
+            Some(json!("x")),
+            Some(Value::Null),
+            None,
         ] {
-            let error = call(&dispatcher, "shell.pickFolder", Some(invalid))
+            let error = call(&dispatcher, "shell.pickFolder", invalid)
                 .await
                 .unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidParams);
@@ -394,6 +447,17 @@ mod tests {
             1,
             "the picker never opened for invalid params"
         );
+    }
+
+    #[test]
+    fn busy_and_timed_out_calls_have_their_own_codes() {
+        let busy = EngineCallError::from(CallError::Busy("too many calls"));
+        assert_eq!(
+            serde_json::to_value(busy).unwrap(),
+            json!({ "code": "engine_busy", "message": "too many calls" })
+        );
+        let timed_out = EngineCallError::from(CallError::TimedOut);
+        assert_eq!(timed_out.code, ErrorCode::EngineTimeout);
     }
 
     #[test]
