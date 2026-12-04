@@ -1,9 +1,9 @@
 import {
   AST_NODE_TYPES as A,
-  parse,
   simpleTraverse,
   type TSESTree,
 } from '@typescript-eslint/typescript-estree';
+import { callName, name, parseSource, property, text } from './ast-helpers.js';
 import type { RouteEntry } from './types.js';
 
 type Node = TSESTree.Node;
@@ -14,35 +14,6 @@ type AddRoute = (path: string, source: Source, line: number, method?: string) =>
 const httpMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD', 'ALL']);
 const servers: Server[] = ['express', 'fastify', 'hono'];
 const conventionalReceivers = /^(?:app|router|server|api|fastify|express|hono)$/i;
-
-function text(node: Node | null | undefined): string | undefined {
-  if (node?.type === A.Literal && typeof node.value === 'string') return node.value;
-  if (node?.type === A.TemplateLiteral && node.expressions.length === 0) {
-    return node.quasis[0]?.value.cooked ?? undefined;
-  }
-  if (node?.type === A.JSXExpressionContainer) return text(node.expression);
-  return undefined;
-}
-
-function name(node: Node | null | undefined): string | undefined {
-  if (node?.type === A.Identifier || node?.type === A.JSXIdentifier) return node.name;
-  return text(node);
-}
-
-function property(node: Node | undefined, key: string): TSESTree.Property | undefined {
-  if (node?.type !== A.ObjectExpression) return undefined;
-  for (const prop of node.properties) {
-    if (prop.type === A.Property && (!prop.computed || prop.key.type === A.Literal) && name(prop.key) === key) {
-      return prop;
-    }
-  }
-  return undefined;
-}
-
-function callName(node: TSESTree.CallExpression): string | undefined {
-  if (node.callee.type === A.MemberExpression) return name(node.callee.property);
-  return name(node.callee);
-}
 
 function pathJoin(parent: string, child: string): string {
   if (child.startsWith('/')) return child;
@@ -207,13 +178,8 @@ export function extractAstRoutes(
   frameworks: ReadonlySet<string>,
   add: AddRoute,
 ): void {
-  let ast: TSESTree.Program;
-  try {
-    ast = parse(content, { filePath: file, jsx: true, loc: true, loggerFn: false, jsDocParsingMode: 'none' });
-  } catch {
-    // One malformed or unsupported file should leave routes in other files available.
-    return;
-  }
+  const ast = parseSource(file, content);
+  if (!ast) return;
   const bindings = new Map<string, Node>();
   const serverBindings = new Map<string, Server>();
   const aliases = new Map<string, string>();
