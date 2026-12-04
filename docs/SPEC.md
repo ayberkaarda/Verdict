@@ -12,7 +12,7 @@ The developer selects a local project folder (or an already running URL) and pre
 
 Reference category: agentic end-to-end testing services (for example TestSprite), which run in the cloud. Verdict differs in five ways:
 
-- **Fully local.** Source code never leaves the machine by default. The default LLM runs locally (Ollama); any OpenAI-compatible server on a loopback address also works. A non-loopback provider is possible only after an explicit "remote provider" consent that states that redacted source excerpts will leave the machine (§4.8, §11.3).
+- **Local-first; cloud models optional with explicit consent.** Source code never leaves the machine by default. The default LLM runs locally (Ollama, or any OpenAI-compatible server on a loopback address such as LM Studio, llama.cpp or vLLM). Any other model is usable with its API key: Anthropic natively, and every OpenAI-compatible cloud endpoint (OpenAI, Google Gemini, Groq, OpenRouter, Mistral, …) (§3.5). A cloud provider is used only after an explicit consent, bound to its origin, that states which redacted data will leave the machine; the UI then shows a persistent "Cloud model" badge (§4.8, §11.3).
 - **Speed is a first-class requirement.** Quick mode delivers its first verdict in **≤ 5 minutes** (§3).
 - **The LLM writes specs, not code.** Tests are produced as `TestSpec` DSL documents and executed by a deterministic runner. LLM output is never `eval`ed, spawned or used as a path ([ADR-0003](adr/0003-testspec-dsl.md)).
 - **Regression memory.** Specs that passed before are kept and run first next time, so Verdict can answer "what worked yesterday and is broken today".
@@ -41,7 +41,8 @@ User story:
 
 - Managed launch: Node.js and the project's package manager (`npm`, `pnpm`, `yarn` or `bun`) installed on the host, outside the project folder (§4.5). Verdict does not bundle a package manager. When none is found, the user is told what is missing and attach mode remains available.
 - Browser: the packaged app does not ship a Playwright browser. On first run it downloads the Chromium build that matches its pinned Playwright version into the app data directory, with visible progress and a retry option (§11.3).
-- LLM: Ollama or an OpenAI-compatible server for LLM features; without one, Verdict runs LLM-free (Phase 1 behaviour).
+- LLM: a local server (Ollama, or an OpenAI-compatible server) or, after consent, a cloud provider API key for LLM features; without one, Verdict runs LLM-free (Phase 1 behaviour).
+- Desktop app: the engine runs on a Node runtime bundled with the app ([ADR-0005](adr/0005-tauri-shell-node-sidecar.md)), so attach mode needs no Node on the host. On Linux the app uses WebKitGTK 4.1 (for example Ubuntu 22.04 or later).
 
 ---
 
@@ -50,13 +51,15 @@ User story:
 | Layer | Choice | Notes |
 |---|---|---|
 | Workspace | pnpm workspaces monorepo | [ADR-0001](adr/0001-monorepo-core-package.md) |
-| Desktop | Electron + `electron-vite` | thin shell over `@verdict/core` |
-| Renderer | React 18, TypeScript strict, Tailwind v4, Zustand, TanStack Query over IPC | |
-| Core / main | TypeScript strict, `pino` logging | no Electron imports in `packages/core` |
+| Desktop shell | Tauri v2 (Rust, stable toolchain); Rust-side plugins: dialog, opener | thin proxy and sidecar supervisor ([ADR-0005](adr/0005-tauri-shell-node-sidecar.md)); system webview (WebView2 / WebKitGTK 4.1) |
+| Renderer | React 18, TypeScript strict, Vite, Tailwind v4, Zustand, TanStack Query over `engine_call` | no Node, no plugins; one command (§4.3) |
+| Engine IPC | JSON-RPC 2.0 as NDJSON over the sidecar's stdio (`verdict engine --stdio`) | method allowlist generated from `packages/shared` |
+| Core / engine | TypeScript strict, Node (bundled with the desktop app, host Node for the CLI), `pino` logging | no shell or UI imports in `packages/core` |
+| Secrets | `@napi-rs/keyring` (OS keyring: Windows Credential Manager, Linux Secret Service) | `SecretStore` in core, shared by desktop and CLI; session-only fallback ([ADR-0001](adr/0001-monorepo-core-package.md)) |
 | Browser automation | Playwright programmatic API (not the CLI) | one `Browser`, many `BrowserContext`s |
-| Database | SQLite + `drizzle-orm` + drizzle-kit migrations, WAL mode | driver chosen in [ADR-0002](adr/0002-sqlite-driver-abi.md) |
-| Validation | Zod v4 for every IPC message, tool I/O and LLM output | JSON Schema via built-in `z.toJSONSchema()` |
-| LLM | `AIProvider` interface: `OllamaProvider`, `OpenAICompatibleProvider` | structured output, streaming, abort |
+| Database | SQLite + `better-sqlite3` + `drizzle-orm` + drizzle-kit migrations, WAL mode | opened only from Node; [ADR-0002](adr/0002-sqlite-driver-abi.md) |
+| Validation | Zod v4 for every engine message, tool I/O and LLM output | JSON Schema via built-in `z.toJSONSchema()` |
+| LLM | `AIProvider` interface: `OllamaProvider`, `OpenAICompatibleProvider`, `AnthropicProvider` | SDK-less HTTP adapters over `SafeHttpClient`; structured output, streaming, abort (§3.5) |
 | Static analysis | `@typescript-eslint/typescript-estree` or `ts-morph` for route and form extraction | no semgrep (too heavy) |
 | Source maps | `@jridgewell/trace-mapping` | stack trace → `file:line:column`; maps fetched through `SafeHttpClient` |
 | Node-side HTTP | in-house `SafeHttpClient` (§4.4) | the only HTTP client in `packages/core`; per-hop origin and address checks, size and time caps |
@@ -65,15 +68,15 @@ User story:
 | Patch checks | `diff` (`parsePatch`, `applyPatch`) | in-memory only |
 | URL patterns | in-house linear-time matcher (§5.1) | small grammar, no regular expressions, no glob library |
 | OpenAPI | `@apidevtools/swagger-parser` + `ajv` | GET smoke; external `$ref` resolution disabled (§9.4) |
-| Tests | Vitest (unit), Playwright (Verdict's own E2E from Phase 7) | Electron tests under Xvfb on Ubuntu |
+| Tests | Vitest (unit), `cargo test` (shell), desktop E2E from Phase 7 | E2E: WebView2 over CDP with Playwright on Windows, `tauri-driver` under Xvfb on Ubuntu (ADR-0005) |
 
-Lint rules that are errors: `@typescript-eslint/no-explicit-any`, `import/no-cycle`, `no-restricted-imports` (`electron` inside `packages/core` and `packages/shared`), `no-restricted-globals` (`require`, `process` in the renderer).
+Lint rules that are errors: `@typescript-eslint/no-explicit-any`, `import/no-cycle`, `no-restricted-imports` (`@tauri-apps/*` inside `packages/core` and `packages/shared`; `@verdict/core` and Node built-ins inside the renderer), `no-restricted-globals` (`require`, `process` in the renderer). Rust: `cargo clippy -- -D warnings`.
 
 ---
 
 ## 3. Speed budget (non-negotiable)
 
-This is the most important section. Network latency is gone because everything is local, but a local LLM is slower than a cloud one. The architecture has to make up for that.
+This is the most important section. By default everything is local, so there is no network latency, but a local LLM is slower than a cloud one. The architecture has to make up for that. The budgets below are the same for every provider; a faster (for example cloud) model only raises the calibrated number of tests (§3.5).
 
 ### 3.1 Modes and deadlines
 
@@ -131,7 +134,7 @@ Deterministic work (no LLM):
 
 - Playwright: one `Browser`, N parallel `BrowserContext`s, with N = `max(1, min(os.cpus().length - 1, 4))` (configurable, never below 1). Each test gets its own context. If auth is needed, `storageState` is captured once and shared, so there is no login per test.
 - The crawler uses the same context pool.
-- LLM calls are sequential (one local model at a time), so there are few of them and they are large. Streaming lets the UI show the first token right away.
+- LLM calls are sequential (one model request at a time, for local and cloud providers alike), so there are few of them and they are large. Streaming lets the UI show the first token right away.
 - Concurrency limits use `p-limit` or a small in-house semaphore.
 
 ### 3.4 Cache and incremental work
@@ -144,22 +147,32 @@ Deterministic work (no LLM):
 
 ### 3.5 LLM optimisation
 
-- **Model routing.** `planner` and `generator` use a small, fast coder model; `analyzer` may use a larger one. Settings has two separate model pickers filled from the provider's model list (`/api/tags` for Ollama, `/v1/models` for OpenAI-compatible servers). No model name is hard-coded; the docs list a recommended class (7–8B instruct coder model, 4-bit quantised).
-- **Provider endpoint.** The provider base URL must be a loopback address by default (`localhost`, `127.0.0.1`, `[::1]`), checked on the resolved address. Provider requests go through `SafeHttpClient` (§4.4) with redirects to other origins refused. They do not use its default 10 s total timeout: the total timeout is the smaller of the remaining phase sub-budget and the remaining run deadline, plus a separate idle timeout (default 30 s without a received byte, which also covers model loading). A non-loopback base URL requires the "remote provider" consent (§4.8).
-- **Structured output.** The JSON Schema comes from `z.toJSONSchema()` applied to the LLM-facing schema. Complete request payloads:
+- **Provider adapters.** Three `AIProvider` adapters, each a plain HTTP client over `SafeHttpClient` (§4.4); no vendor SDK is used, so every request is visible to the redactor, the call counter and the network checks:
+  - `OllamaProvider`: Ollama's native API.
+  - `OpenAICompatibleProvider`: any server that implements the Chat Completions API. Cloud: OpenAI (GPT models, and Codex models where they are served on Chat Completions), Google Gemini through its OpenAI-compatible endpoint, Groq, OpenRouter, Mistral. Local: LM Studio, llama.cpp `llama-server`, vLLM. Models that are only available through another API (for example OpenAI's Responses API) are out of scope for this adapter.
+  - `AnthropicProvider`: Anthropic's native Messages API, for Claude models.
+- **Provider profiles.** A profile is `{ id, label, adapter, baseUrl, apiKeyRef?, local }`. Built-in profiles come with base URL and model-list endpoint pre-filled: "Ollama (local)" (`http://localhost:11434`), "LM Studio (local)" (`http://localhost:1234/v1`), "OpenAI" (`https://api.openai.com/v1`), "Anthropic" (`https://api.anthropic.com`), "Google Gemini" (`https://generativelanguage.googleapis.com/v1beta/openai`), "Groq" (`https://api.groq.com/openai/v1`), "OpenRouter" (`https://openrouter.ai/api/v1`) and "Custom OpenAI-compatible". Profiles (without keys) are stored in `settings` (§6).
+- **API keys.** A cloud profile needs a paid API key from the vendor's developer platform. Consumer chat subscriptions (ChatGPT Plus, Claude Pro and similar) are not API keys and cannot be used; Settings says so in one line (§10). Keys are kept only in the OS keyring through `SecretStore` (§11.1); `apiKeyRef` names the keyring entry. A key is never written to the DB, `settings`, logs, `run_events`, `ai_runs` or reports, and is added to the redactor's dynamic set as soon as it is loaded. The adapter attaches it (`Authorization: Bearer` for OpenAI-compatible servers, `x-api-key` for Anthropic) only to requests whose origin equals the profile's origin.
+- **Key binding.** Each key binding (the `apiKeyRef`, or the environment variable a profile names for the CLI) is stored with the canonical origin it was entered for, and a key is attached only when that bound origin equals the profile's current origin. Changing a profile's base URL to another origin clears the binding before any request, model listing and connection test included; the user enters a key for the new origin. A new cloud consent authorises sending prompts to an origin, never transferring a key that was entered for another one.
+- **Model routing.** Two roles, each with its own profile **and** model: `planner` (planning and generation) and `analyzer` (failure analysis, and scanner verification from Phase 5). They may use different providers, for example a small local coder model for planning and generation and a cloud model for analysis. Settings has a picker per role, filled from the selected profile's model list (`/api/tags` for Ollama, `<base>/models` for OpenAI-compatible servers, `GET /v1/models` for Anthropic, paginated). No model name is hard-coded; the docs list a recommended local class (7–8B instruct coder model, 4-bit quantised).
+- **Provider endpoint.** A profile is **local** if its base URL resolves to a loopback address (`localhost`, `127.0.0.1`, `[::1]`), checked on the connected address; such a profile may use `http:`. Every other profile is a **cloud provider**, including a server elsewhere on the LAN: it must use `https:` and needs the cloud provider consent for its exact origin (§4.8) before **any** request to that origin: model listing, connection test and calibration included, not only requests that carry project data. A loopback address does not make a *model* local: Ollama can serve cloud-backed models through the local server (names with a `-cloud` suffix, or models its API reports as remote). Such a model is classified **cloud**: selecting it needs a cloud consent that names Ollama's cloud service as the destination, and it shows the "Cloud model" badge. A custom loopback profile (a proxy or gateway the user runs) is a **user-trusted endpoint**: Verdict cannot see where it forwards requests, treats it as local because the user configured it, and Settings labels it so. Provider requests go through `SafeHttpClient` (§4.4) with redirects to other origins refused, so neither prompts nor the key can be redirected elsewhere. They do not use its default 10 s total timeout: the total timeout is the smaller of the remaining phase sub-budget and the remaining run deadline, plus a separate idle timeout (default 30 s without a received byte, which also covers model loading).
+- **Structured output.** The JSON Schema comes from `z.toJSONSchema()` applied to the LLM-facing schema. Complete request payloads (paths are relative to the profile's base URL):
   - Ollama `POST /api/chat`: `{ model, messages, stream, format: <schema>, options: { temperature: 0 }, keep_alive }`.
-  - OpenAI-compatible `POST /v1/chat/completions`: `{ model, messages, stream, temperature: 0, response_format: { type: 'json_schema', json_schema: { name: 'verdict_<purpose>', strict: true, schema: <schema> } }, stream_options: { include_usage: true } }`.
-  Servers differ in which schema keywords they honour, so the parsed output is always validated with Zod; constrained decoding is an optimisation, not the validation step. If a server rejects `json_schema` or `stream_options`, the adapter retries once without the rejected field (falling back to `response_format: { type: 'json_object' }` plus the schema in the system prompt); this retry is debited (§3.2) and the capability is cached per server and model. A parse failure gets **one** retry, then a deterministic fallback (for example, continue with smoke specs only if planning fails).
+  - OpenAI-compatible `POST <base>/chat/completions`: `{ model, messages, stream, temperature: 0, response_format: { type: 'json_schema', json_schema: { name: 'verdict_<purpose>', strict: true, schema: <schema> } }, stream_options: { include_usage: true } }`.
+  - Anthropic `POST /v1/messages` with header `anthropic-version: 2023-06-01`: `{ model, system, messages, max_tokens, stream, temperature: 0, tools: [{ name: 'verdict_<purpose>', description, input_schema: <schema> }], tool_choice: { type: 'tool', name: 'verdict_<purpose>' } }`. The forced tool call is the structured output, sent with fine-grained tool streaming enabled: the default tool stream may buffer a whole top-level property, and for `{ "specs": [...] }` that property is the entire batch. Its streamed `input_json_delta` fragments feed the incremental JSON parser exactly like a streamed text answer. Models that reject a forced `tool_choice`, or that support Anthropic's native JSON-schema output, use that output mode instead. `max_tokens` is set from the phase's output budget.
+  Servers differ in which schema keywords they honour, so the parsed output is always validated with Zod; constrained decoding is an optimisation, not the validation step. If a server rejects an optional field (`json_schema`, `stream_options`, or `temperature`, which some reasoning models refuse), the adapter retries once without the rejected field (for `json_schema`, falling back to `response_format: { type: 'json_object' }` plus the schema in the system prompt); it never drops `stream`, because streaming is what overlaps generation with execution. This retry is debited (§3.2) and the result is cached in the capability table. A parse failure gets **one** retry, then a deterministic fallback (for example, continue with smoke specs only if planning fails).
+- **Capability table.** Chat Completions compatibility does not imply that every feature combination works. Per profile and model, Verdict records: streaming together with strict `json_schema`; incremental streaming of tool input (Anthropic: verified to emit the first spec while later specs are still being generated); and no-completion `keep_alive` (Ollama adapter only). Built-in profiles ship known values: for example Groq does not accept streaming with strict schema, so Groq generation uses streaming JSON mode (`json_object` plus the schema in the system prompt) with local Zod validation. Unknown endpoints learn their values from the one debited fallback retry above. If no supported mode streams a batch incrementally, generation runs **non-overlapped**: the batch is validated when it is complete and then queued, which costs speed but not correctness.
 - **Hardware calibration.** During warm-up (below), if no fresh calibration is cached, the provider generates a fixed short completion; this request is debited from the call counter (§3.2). Throughput comes from the provider's own counters where available:
   - Ollama: `tokensPerSec = eval_count * 1e9 / eval_duration` (`eval_duration` is in nanoseconds); a missing or zero `eval_duration` falls back to wall time.
   - OpenAI-compatible: `usage.completion_tokens / (wall time from first to last streamed token)`. If the server reports no `usage`, completion tokens are estimated with `estimateTokens()` on the received text and the calibration is marked `estimated`.
-  The result is cached per provider, model and machine and refreshed every 7 days or on `[Recalibrate]`.
-  `calibratedMaxTests = clamp(floor(generateBudgetSec * tokensPerSec / AVG_SPEC_TOKENS), 1, budget.maxTests)` with `AVG_SPEC_TOKENS ≈ 250`. Estimates below 5 are allowed and shown as such. The mode picker shows the resulting estimate ("~18 tests on this machine"). The estimate predicts *generated* specs; *accepted* (passed validation) and *executed* specs are counted separately in `run_metrics`.
-- **Streaming spec generation.** The generator streams `{ "specs": [ ... ] }`. An incremental JSON parser emits each array element as soon as it closes; the element is validated (`TestSpecSchema` + `SpecValidator`) and pushed onto the runner queue right away. Test execution overlaps with generation instead of waiting for the full answer. If the stream fails midway for a recoverable reason (disconnect, server error, the generate phase's own sub-budget), specs that were already validated are kept and keep running; the incomplete tail is discarded. If the abort comes from the global deadline or from cancel, queued and active specs are cancelled as well; accepted specs are still persisted as records (`skipped`) and listed in the partial report. If a retry is debited, the generator receives the slugs of the specs already accepted, and duplicates (same slug, or same normalised step list) are dropped before queueing.
+  - Anthropic: `usage.output_tokens` from the final `message_delta` event, divided by the wall time from first to last streamed token.
+  The result is cached per profile, model and machine and refreshed every 7 days or on `[Recalibrate]`. Calibration measures the `planner` role's model, because generation is what it predicts. For a cloud provider the measurement includes network time, which is what matters for the budget.
+  `calibratedMaxTests = clamp(floor(generateBudgetSec * tokensPerSec / AVG_SPEC_TOKENS), 1, budget.maxTests)` with `AVG_SPEC_TOKENS ≈ 250`. Estimates below 5 are allowed and shown as such. A fast model (typically a cloud provider) simply reaches the mode's `maxTests` cap; the budgets themselves never change with the provider. The mode picker shows the resulting estimate ("~18 tests on this machine"). The estimate predicts *generated* specs; *accepted* (passed validation) and *executed* specs are counted separately in `run_metrics`.
+- **Streaming spec generation.** The generator streams `{ "specs": [ ... ] }`. An incremental JSON parser emits each array element as soon as it closes; the element is validated (`TestSpecSchema` + `SpecValidator`) and pushed onto the runner queue right away. Test execution overlaps with generation instead of waiting for the full answer (except in non-overlapped mode, see the capability table). If the stream fails midway for a recoverable reason (disconnect, server error, the generate phase's own sub-budget), specs that were already validated are kept and keep running; the incomplete tail is discarded. If the abort comes from the global deadline or from cancel, queued and active specs are cancelled as well; accepted specs are still persisted as records (`skipped`) and listed in the partial report. If a retry is debited, the generator receives the slugs of the specs already accepted, and duplicates (same slug, or same normalised step list) are dropped before queueing.
 - **Context budget.** Every payload is measured with `estimateTokens()`. When it exceeds `maxInputTokens` (default 6k), it is truncated: DOM → ARIA snapshot, console → last 20 lines, network → only 4xx/5xx.
-- **Warm-up.** When a run starts, a `keep_alive` request is sent in parallel with discovery so the model is in memory by the time it is needed. When calibration is due, the calibration completion rides on the same request and is debited as one call.
-- **Redaction.** Every payload passes through the redactor (§11.1) before it leaves the process, and streamed model output passes through it before it is emitted as `llm_token` events.
-- **Accounting.** Every call is written to `ai_runs`: purpose, model, prompt hash, input/output tokens, latency, parse success.
+- **Warm-up.** When a run starts with an Ollama profile, a `keep_alive` request without a completion is sent in parallel with discovery so the model is in memory by the time it is needed. `keep_alive` is an Ollama API feature, so other local profiles (LM Studio, llama.cpp, vLLM) get no such request: when calibration is due, the calibration completion serves as their warm-up, otherwise warm-up is skipped. Cloud providers need no warm-up; a due calibration is sent as its own request, after consent. When calibration is due, the calibration completion rides on the warm-up request and is debited as one call.
+- **Redaction.** Every payload passes through the redactor (§11.1) before it leaves the process, and streamed model output passes through it before it is emitted as `llm_token` events. Redaction is always on, for local and cloud providers alike.
+- **Accounting.** Every call is written to `ai_runs`: purpose, profile, model, prompt hash, input/output tokens, latency, parse success. API keys are never part of it.
 
 ### 3.6 Progressive results
 
@@ -179,7 +192,7 @@ type RunEvent =
   | { type: 'run_finished'; summary: RunSummary; partial: boolean };
 ```
 
-In the desktop app, events go main → preload → renderer over `run:event`. The CLI prints them as NDJSON with `--json`. The health score is recomputed after every finished test.
+In the desktop app, events go sidecar → Rust shell → renderer: the sidecar sends them as `run.event` JSON-RPC notifications and the shell re-emits them to the main window as the Tauri event `engine://event` (§4.3). The CLI prints them as NDJSON with `--json`. The health score is recomputed after every finished test.
 
 Every event is redacted (§11.1) before it is written to `run_events` or fanned out to any subscriber. `llm_token` events are not forwarded token by token: the stream is buffered and flushed through the redactor at line boundaries (or every 256 characters). A hold-back buffer keeps any tail that could still be the start of a pattern match until no pattern can match it any more; a PEM `-----BEGIN … PRIVATE KEY-----` opening is held until its `END` marker or a 16 KB cap, and the held block is then masked as a whole. The same rule applies to service stdout/stderr before lines enter the ring buffer (§4.5).
 
@@ -194,10 +207,12 @@ At the end of each run, `run_metrics` stores: total duration, per-phase duration
 ### 4.1 Repository layout
 
 ```
-apps/desktop/          Electron app (electron-vite): main, preload, renderer
-packages/shared/       Zod schemas and types: IPC contract, TestSpec, Finding, RunEvent, settings
-packages/core/         Engine: orchestrator, services, policies, db, ai, analysis (no Electron)
-packages/cli/          `verdict` CLI: `run` (Phase 1), `mcp` (Phase 4)
+apps/desktop/          Tauri v2 app (ADR-0005)
+  src/                 renderer: React, Vite
+  src-tauri/           Rust shell: engine_call proxy, method allowlist, sidecar supervisor, capabilities
+packages/shared/       Zod schemas and types: engine JSON-RPC contract, TestSpec, Finding, RunEvent, settings
+packages/core/         Engine: orchestrator, services, policies, db, ai, analysis, secrets (plain Node, no shell or UI code)
+packages/cli/          `verdict` CLI: `engine --stdio` (desktop sidecar, Phase 0), `run` (Phase 1), `mcp` (Phase 4)
 fixtures/              Demo apps with seeded, labelled bugs (used by eval and E2E)
 eval/                  Evaluation harness (`pnpm eval`)
 docs/                  SPEC, PHASES, STATUS, ADRs
@@ -213,23 +228,31 @@ interface VerdictEngine {
 function createVerdictEngine(deps: { dataDir: string; logger: Logger; settings: SettingsStore }): VerdictEngine;
 ```
 
-The desktop main process, the CLI and the MCP server are adapters over this engine.
+The desktop sidecar (`verdict engine --stdio`), the CLI and the MCP server are adapters over this engine. All three are the same `packages/cli` binary.
 
 ### 4.2 Process diagram (desktop)
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ Renderer (React)                                            │
+│ Renderer (React, Vite) in the system webview                 │
 │   pages/ Dashboard · RunView · TestDetail · History · Settings│
 │   stores/ runStore (events → state) · settingsStore          │
-│   window.verdict.* (typed, contextBridge)                    │
+│   engine client (typed from packages/shared contract)        │
 └───────────────┬─────────────────────────────────────────────┘
-                │ IPC (Zod-validated, typed channels)
+                │ invoke('engine_call', { method, params })
+                │ listen('engine://event' | 'engine://status')
 ┌───────────────▼─────────────────────────────────────────────┐
-│ Preload — contextBridge.exposeInMainWorld('verdict', api)    │
+│ Rust shell (Tauri v2) — src-tauri/                           │
+│   engine_call: window + origin check, method allowlist,      │
+│                size cap, JSON-RPC envelope + ids              │
+│   shell-local: shell.pickFolder (dialog), shell.openExternal │
+│   supervisor:  start/restart sidecar, Job Object (Windows),  │
+│                process group + PDEATHSIG (Linux)              │
 └───────────────┬─────────────────────────────────────────────┘
+                │ JSON-RPC 2.0, NDJSON over stdin/stdout
 ┌───────────────▼─────────────────────────────────────────────┐
-│ Main — ipc/ handlers → @verdict/core engine                  │
+│ Sidecar — `verdict engine --stdio` on the bundled Node       │
+│   Zod validation of every request → @verdict/core engine     │
 └───────────────┬─────────────────────────────────────────────┘
 ┌───────────────▼─────────────────────────────────────────────┐
 │ @verdict/core                                                │
@@ -241,7 +264,8 @@ The desktop main process, the CLI and the MCP server are adapters over this engi
 │     browser/      BrowserPool, Crawler, SpecRunner, Evidence,│
 │                   VitalsCollector, VisualDiff                 │
 │     ai/           AIProvider, OllamaProvider,                │
-│                   OpenAICompatibleProvider, PromptRegistry,  │
+│                   OpenAICompatibleProvider, AnthropicProvider,│
+│                   ProviderProfiles, PromptRegistry,          │
 │                   Calibrator, StreamingJsonParser            │
 │     testing/      Planner, SpecGenerator, SpecValidator,     │
 │                   SmokeSpecFactory, OpenApiSpecFactory       │
@@ -253,18 +277,24 @@ The desktop main process, the CLI and the MCP server are adapters over this engi
 │     db/           drizzle schema, migrations, repositories   │
 │   policy/         PathPolicy, CommandPolicy, NetworkPolicy,  │
 │                   OriginSet, SafeHttpClient, TrustStore      │
-│   security/       Redactor                                    │
+│   security/       Redactor, SecretStore (OS keyring)          │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-### 4.3 Electron security
+### 4.3 Shell security
 
-- `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`.
-- The renderer has **no** access to the filesystem, shell, child processes, network or DB. Everything goes through IPC.
-- Every IPC channel is a `{ request: ZodSchema, response: ZodSchema }` pair in `packages/shared/src/ipc-contract.ts`. Main, preload and renderer all derive their types from this contract, and main validates every request at runtime.
-- **Sender validation.** Payload validation says nothing about who sent it. Every handler is registered through one wrapper that, before parsing the payload, checks that `event.sender` is the app's own `webContents`, that `event.senderFrame` is its main frame (`senderFrame === sender.mainFrame`), and that the frame URL has the app's trusted origin (the `electron-vite` dev server origin in development, `app://verdict` in production). The packaged renderer is served from the custom scheme `app://verdict`, registered with `protocol.registerSchemesAsPrivileged` as standard and secure, whose handler serves only files from the app bundle; `file://` is never used, so the origin check identifies the app's own documents exactly. Anything else is rejected and logged.
-- **Navigation and windows.** `will-navigate` and `will-redirect` are cancelled unless the target is the app's own entry. `setWindowOpenHandler` returns `{ action: 'deny' }`; external links are opened with `shell.openExternal` only for `https:` URLs after a confirmation. `<webview>` is disabled (`will-attach-webview` prevented). Permission requests (`setPermissionRequestHandler`) are denied.
-- **CSP.** Production: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`, set by response header (with a matching `<meta>` fallback). `connect-src 'self'` keeps the renderer off the network; all data, including screenshots, arrives over IPC. Development relaxes only `script-src`/`connect-src` to the `electron-vite` dev server origin for hot reload.
+The desktop shell is Tauri v2 with the engine in a Node sidecar ([ADR-0005](adr/0005-tauri-shell-node-sidecar.md)). The renderer runs in the system webview without Node; its only way out is one command.
+
+- **One window, one command.** The app has a single window, `main`. The renderer can call exactly one Tauri command, `engine_call(method, params)`, and listen to `engine://event` and `engine://status`. No `shell`, `fs`, `http`, `process`, `dialog` or `opener` plugin is exposed to the renderer; `withGlobalTauri` is off and the asset protocol is disabled. The renderer has **no** access to the filesystem, processes, network or DB.
+- **Capabilities.** `engine_call` is registered through the app manifest, so it needs an explicit permission. One capability file grants `allow-engine-call`, `core:event:allow-listen` and `core:event:allow-unlisten` to the `main` window only, with no `remote` URLs; `core:default` is not granted. A Rust test asserts the resolved capability set.
+- **Caller validation.** Capabilities say what may be called, not by whom. Before forwarding, `engine_call` checks that the calling webview is `main` and that its current URL has the app's own origin (`http://tauri.localhost` on Windows, `tauri://localhost` on Linux; the Vite dev server origin in development). Anything else is rejected and logged.
+- **Method allowlist and envelope.** The shell forwards only methods from an allowlist generated at build time from the engine contract in `packages/shared`. The renderer sends `{ method, params }`; Rust builds the JSON-RPC 2.0 request itself, with an `id` allocated per sidecar instance, keeps a map from `id` to the pending invoke and resolves each invoke from its reply. A frame that cannot be correlated (unparseable, unknown `id`, or an oversized line whose `id` is lost), and the exit of the sidecar, reject **every** outstanding call of that instance. The shell checks only the method and size; it does not interpret engine params.
+- **Size caps.** A renderer request over 1 MiB is rejected before it is forwarded to the sidecar. Tauri has already received the invoke body by then, so this cap bounds what reaches the engine, not what the webview can hand to the shell. Sidecar output is read with a bounded NDJSON line reader that stops buffering a line at 8 MiB and discards the rest, so an oversized sidecar message is never buffered whole.
+- **Contract and validation.** Every engine method is defined with `defineMethod` in `packages/shared` as `{ params: ZodSchema, result: ZodSchema, exposure }`, where `exposure` is `renderer`, `internal` (engine-only, for example `engine.shutdown` and health checks) or `shell-local` (handled in Rust). Renderer exposure is opt-in: only `renderer` and `shell-local` methods enter the generated allowlist, and a test adds an `internal` method and checks that the allowlist is unchanged. The renderer client and the engine derive their types from this contract, and the engine validates every request with Zod at the core boundary, the same code path the CLI and MCP front ends use.
+- **Shell-local methods.** `shell.pickFolder` opens the native folder picker (dialog plugin, Rust side) and returns the chosen path; `shell.openExternal` opens `https:` URLs only, after a confirmation (opener plugin, Rust side). Both are handled by the shell, never by the sidecar. Their params never reach the Zod validator, so Rust validates them itself (serde with unknown fields denied, plus explicit checks such as scheme and length for `shell.openExternal`) before a plugin is invoked.
+- **Navigation and windows.** The webview's navigation handler refuses every URL outside the app's own origin; new-window requests are denied; no remote URL is ever loaded. Permission requests from the webview (camera, microphone, geolocation, notifications) are denied.
+- **CSP.** Set in `tauri.conf.json` (`app.security.csp`); Tauri adds hashes for its own scripts. Production: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`. `connect-src` allows only Tauri's IPC endpoint, which keeps the renderer off the network; all data, including screenshots, arrives through `engine_call`. Development relaxes only `script-src`/`connect-src` to the Vite dev server origin for hot reload. `dangerousDisableAssetCspModification` stays off.
+- **Release builds.** Devtools are disabled. Release builds pass no debugging flag to the webview and remove `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` from their environment before the webview is created; only the E2E build enables a remote-debugging port (ADR-0005). WebView2 also reads additional arguments from administrator-set registry policy; that is a machine-administrator boundary outside the app's control, and an administrator who sets it can open a debugging port. The shell makes no network connections of its own (no updater).
 - `dangerouslySetInnerHTML` is forbidden; ARIA/DOM snapshots are shown in `<pre>` with escaping.
 
 ### 4.4 Policy layer (the agent's own safety)
@@ -292,8 +322,8 @@ These policies govern what **Verdict itself** reads, spawns and connects to. The
   - WebSockets are governed with `context.routeWebSocket('**/*', …)`: connections to an origin in `OriginSet` (with `ws`/`wss` mapped to `http`/`https`) are passed through with `connectToServer()`, all others are closed.
   - Credentials (`storageState`, filled passwords) are used only on origins in `OriginSet`. Cookies are not port-scoped, so in a context loaded with `storageState` an allowlisted origin outside `OriginSet` is never contacted by the browser: the route handler fetches it through a separate credential-free request context and fulfils the request with that response.
 - **`SafeHttpClient`** is the only HTTP client in `packages/core` (source maps §8.3, OpenAPI §9.4, health checks §4.5, LLM provider §3.5). For every hop, including each redirect (redirects are followed manually, at most 3):
-  - the URL's origin must be in the caller's allowed set (`OriginSet`, or the provider endpoint);
-  - the host is resolved once and the **connected** address is checked (loopback-only callers refuse a non-loopback address, which also defeats DNS rebinding of `*.localhost`-style names);
+  - the URL's origin must be in the caller's allowed set (`OriginSet`, or the provider profile's origin; a cloud provider's origin only with its consent, §4.8);
+  - the host is resolved once and the **connected** address is checked (loopback-only callers, including local provider profiles, refuse a non-loopback address, which also defeats DNS rebinding of `*.localhost`-style names);
   - response size (default 10 MB; source maps 20 MB), total time (default 10 s; provider calls use the deadline-derived timeouts in §3.5) and decompressed size are capped; bodies are streamed and aborted at the cap.
   An ESLint rule forbids `fetch`, `http.request`, `https.request` and `undici` imports elsewhere in `packages/core`.
 - **Out of scope.** The project's own processes (dev servers, the user's backend, scripts they spawn) make whatever network connections they like. Verdict does not restrict their egress, and does not claim to.
@@ -308,12 +338,20 @@ These policies govern what **Verdict itself** reads, spawns and connects to. The
   - `inner` joins tokens with single spaces: the shim path in double quotes, then the fixed verb (`install`, `run`, `start`, `audit --json`) and, for `run`, the script name. Only the shim path may contain spaces; it may not contain `"`, `%`, `!`, `^`, `&`, `|`, `<`, `>`, `(`, `)` or control characters, otherwise the launch is refused with a clear message. The verb and script name match the `CommandPolicy` patterns, which exclude every `cmd.exe` metacharacter, so they are never quoted or escaped.
   - Required unit tests: a shim path with spaces (`C:\Program Files\nodejs\npm.cmd`), a shim path containing `&` and `%` (refused), script names `-v`, `--prefix=x`, `a&b`, `a|b`, `a%PATH%b`, `a^b` (all refused), and a workspace containing `node_modules\.bin\npm.cmd` and a project-local `npm.cmd` on `PATH` (never chosen).
 - Launch environment: `BROWSER=none` (stops tools such as create-react-app from opening a browser), `FORCE_COLOR=0`, and `NODE_OPTIONS=--enable-source-maps` appended to any existing value (so server stack traces point to source files when maps exist, §8.3).
-- **Process supervision** ([ADR-0004](adr/0004-process-supervision.md)). The guarantee is scoped to processes Verdict started and the descendants it observed; Node has no built-in Windows Job Object or cgroup API, and Verdict does not promise more than it can check.
+- **Process supervision** ([ADR-0004](adr/0004-process-supervision.md)). The engine's guarantee, in every front end, is scoped to processes Verdict started and the descendants it observed; Node has no built-in Windows Job Object or cgroup API, and Verdict does not promise more than it can check. In the desktop app, sidecar supervision (below) adds OS-level containment on top.
   - Ownership starts at creation: every spawned PID is recorded with its start time. While the run is active, a `ProcessTracker` samples the descendant tree every 500 ms (Windows: `Win32_Process` parent links via a single long-lived PowerShell/CIM query; Linux: `/proc/<pid>/stat` parent and process group) and adds every new descendant with its start time to the owned set. A descendant stays owned after its parent exits. Ports that owned PIDs listen on are recorded as owned ports.
   - Cancel and teardown: Windows `taskkill /pid <pid> /T /F` for each owned root, then `taskkill /F` for every still-alive owned PID (re-parented descendants are not reached by `/T`). Linux: children start with `detached: true` in their own process group; cancel sends `SIGTERM` to every owned process group, then `SIGKILL` to the groups and to every remaining owned PID after 1.5 s. PID reuse: direct children are signalled through their `ChildProcess` handle; any other PID or process group is signalled only if its start time (for a group, the leader's) is re-read immediately before signalling and matches the recorded one. A PID whose identity cannot be established is never signalled and is reported as a possible survivor.
   - Verification: after teardown, each owned PID is checked independently (alive **and** same start time, so a reused PID is not mistaken for a survivor) and each owned port must be free. Survivors are reported as a `warn` event with PID and command line, never silently ignored.
   - Attached services and reused listeners (§3.4) are never owned and never killed.
-  - Limits: a descendant that starts and detaches between two samples can be missed. If such leaks are observed, Job Objects (Windows) and an owned cgroup (Linux) are the follow-up (ADR-0004).
+  - Limits: a descendant that starts and detaches between two samples can be missed by the tracker. In the desktop app on Windows the sidecar's Job Object catches it when the engine or the app exits; on Linux the shell catches it only if it stayed in the sidecar's process group (see the Linux limits below). For CLI and MCP runs, an owned cgroup (Linux) and a Job Object helper (Windows) are the follow-up (ADR-0004).
+- **Sidecar supervision (desktop)** ([ADR-0005](adr/0005-tauri-shell-node-sidecar.md)). The Rust shell owns the sidecar process (the CLI's `engine --stdio` command on the bundled Node) and contains what it starts, as far as each OS allows:
+  - Start and restart: the sidecar starts with the app. If it exits unexpectedly, the active run is marked failed, the renderer receives `engine://status`, and the shell restarts it with back-off; after 3 crashes within 60 s it stops and shows the error with the sidecar's stderr tail.
+  - Shutdown: on app close the shell sends `engine.shutdown` (the engine cancels runs and tears down owned processes as above), waits up to 5 s, then applies the containment below.
+  - Launch: the shell runs `<bundled-node> <absolute-cli-entry> engine --stdio` with piped stdio, both paths resolved from the app's install and resource directories; it never relies on a `verdict` command on the host `PATH` (ADR-0005).
+  - Windows: each sidecar instance runs in its own Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and no breakaway. The job is unnamed and its handle is non-inheritable and held only by the shell; the sidecar is created suspended with an explicit handle-inheritance list that contains only its three stdio pipe ends, so no process in the job holds a copy of the job handle and the job closes when the shell's handle does. The suspended sidecar is assigned to the job and then resumed, so every descendant (package manager, dev servers, bundler workers, Playwright's Chromium) is in the job; if assignment fails, the suspended process is terminated and start-up reports the error. If the app exits or is killed, the OS terminates the whole job; if the sidecar crashes, the shell terminates its job before starting the next instance.
+  - Linux: the sidecar is spawned from a supervisor thread that lives as long as the app (`PR_SET_PDEATHSIG` fires when the parent *thread* exits). The shell records its PID before spawning; in the child, before `exec`, it moves into a new process group, sets `prctl(PR_SET_PDEATHSIG, SIGKILL)`, and then exits if `getppid()` no longer matches the recorded PID (the shell died before the signal was armed). When the sidecar exits or the shutdown wait expires, the shell observes the exit without reaping it (`waitid` with `WNOWAIT`), kills the sidecar's process group, then reaps it, so the group ID cannot have been reused. The shell kills only that group: it is not a subreaper and never sweeps other descendants, so webview helpers and applications opened through `shell.openExternal` are never touched.
+  - Linux limits: processes that left the sidecar's process group (project services run in their own groups, as above) are stopped by the engine's teardown while the engine is alive, not by the shell; after a sidecar crash they can survive. If the shell exits without cleanup (`SIGKILL`, crash), `PR_SET_PDEATHSIG` kills only the sidecar, so any descendant, even one in its group, can survive. A delegated per-instance cgroup is the follow-up (ADR-0004).
+  - Attached services, and reused listeners that the sidecar did not start, are not its descendants and are never affected.
 - Port detection: stdout regex (`localhost:\d+`, `Local:`, `listening on`), then confirmation that an **owned** PID listens on that port. Health check through `SafeHttpClient`: GET on the service's `healthUrl` (default `/`) returns any status below 500 within the timeout. A listener that is not owned goes through the reuse rules in §3.4.
 - Each service has an stdout/stderr ring buffer of the last 200 lines; lines are redacted (§11.1) before they enter the buffer.
 
@@ -366,7 +404,13 @@ IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING
 - `get_findings`, `get_failure_bundle` and run listings are scoped by root **and** origin: a managed run is visible only if its project is inside a granted root; an attach run only if its attach origins are granted, and its source evidence (source excerpts, mapped file locations, patches) only if its project folder is also inside a granted root. An attach run without such a folder exposes browser-side evidence only. An unknown or foreign run ID returns "not found", the same answer as for a missing run.
 - Managed launch, dependency install and active probes require host-mediated approval through the MCP elicitation mechanism (the user confirms in the client). If the client offers no approval channel, these operations are refused (fail closed); attach-mode runs against granted origins remain possible.
 
-**Remote provider consent.** A non-loopback LLM base URL is accepted only after the user enables "remote provider" in Settings (or passes `--allow-remote-provider` to the CLI) and acknowledges: "Prompts, including redacted source excerpts, page text and logs, will be sent to <host>." The consent is stored with the exact origin; changing the URL asks again. The provider status in the UI shows "remote" in a warning colour.
+**Cloud provider consent.** Local profiles (loopback base URL and a model that runs locally, §3.5) need no consent; custom loopback endpoints are user-trusted (§3.5). A cloud provider (any other base URL, or a cloud-backed model served through a local Ollama) is used only after a one-time explicit consent, asked the first time a profile with that origin is selected, tested or asked for its model list. One rule applies throughout: **no request of any kind** (model listing, connection test, calibration, generation, analysis) reaches a cloud origin before a stored consent for that exact origin.
+
+- The dialog names the provider origin and states what leaves the machine: "Prompts sent to <origin> contain redacted excerpts of your source code, ARIA snapshots and text of your app's pages, console and server logs, and a summary of the project. Redaction is best effort (§11.1). Your API key is sent only to this origin."
+- The consent is stored with the exact origin (`scheme://host:port`); changing the base URL, or a profile that resolves to another origin, asks again and clears the profile's key binding (§3.5). Consents can be revoked in Settings; revoking one stops all use of that origin.
+- While any role uses a cloud provider, the Dashboard and RunView show a persistent "Cloud model" badge with the provider name, in a warning colour, and the run record stores which profiles were used.
+- Redaction is always on and cannot be disabled for cloud providers.
+- CLI: a cloud profile is refused unless `--allow-cloud-provider <origin>` names its exact origin (in a TTY it asks). MCP: cloud profiles are used only if allowed in the server's launch configuration; tool arguments cannot grant it.
 
 ---
 
@@ -492,10 +536,10 @@ findings        id, run_id, result_id?, page_id?, source('runner'|'catalog'|'llm
                 severity, confidence, category, title, observations_json, hypothesis, recommendation,
                 reproduction_steps_json, patch_diff?, patch_status, files_json, critic_json, group_key,
                 rule_id?, target?                                        (required for scanner and probe findings)
-ai_runs         id, run_id, purpose, model, prompt_hash, input_tokens, output_tokens, usage_reported, latency_ms,
-                tokens_per_sec, parse_ok, retry_of?
-calibration     id, provider, model, machine_id, tokens_per_sec, estimated, measured_at
-settings        key, value_json
+ai_runs         id, run_id, purpose, profile_id, provider_origin, model, prompt_hash, input_tokens, output_tokens,
+                usage_reported, latency_ms, tokens_per_sec, parse_ok, retry_of?                  (never API keys)
+calibration     id, profile_id, model, machine_id, tokens_per_sec, estimated, measured_at
+settings        key, value_json      (provider profiles and cloud consents without keys; keys live in the OS keyring, §11.1)
 ```
 
 - **Shared enums.** Every enum column (spec origin, spec status, result status, evidence kind, finding source, severity, category, patch status) is defined once as a Zod enum in `packages/shared` and used by both the drizzle schema and the API schemas. Each persisted domain type has an explicit row mapper (`toRow` / `fromRow`) in `db/mappers/`, and a round-trip test per type (domain → row → domain is identity).
@@ -715,9 +759,9 @@ Simple, dark theme by default, one accent colour. Pages:
   - workspace trust prompt the first time a folder is used for managed launch (§4.8)
   - mode picker (Quick / Standard / Deep) with calibrated time and test estimates
   - `[Run Verdict]`
-  - provider status (green or red dot + model name)
+  - provider status per role (green or red dot + profile and model name), and the "Cloud model" badge when a role uses a cloud provider (§4.8)
 - **RunView:**
-  - phase progress bar with elapsed time and budget on top
+  - phase progress bar with elapsed time and budget on top; the "Cloud model" badge while a cloud provider is in use
   - service status chips
   - live log (`RunEvent` stream) on the left, live test table in the middle
   - health score ring and finding counters on the right
@@ -725,9 +769,12 @@ Simple, dark theme by default, one accent colour. Pages:
 - **TestDetail:** failure bundle (§8.6). Passed tests show the step timeline and duration. Pending heals and visual baseline changes are approved here.
 - **History:** run list; select two runs to see a diff (new failures / fixed / still failing / newly flaky).
 - **Settings:**
-  - provider (Ollama / OpenAI-compatible), base URL (loopback by default; "remote provider" consent for anything else, §4.8), planner model, analyzer model, `[Test connection]`, `[Recalibrate]`
+  - provider profiles (§3.5): the built-in profiles (Ollama, LM Studio, OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, Custom OpenAI-compatible) with pre-filled base URL; custom profiles can be added. Each profile shows "local", "cloud" or, for a custom loopback endpoint, "user-trusted endpoint"; an Ollama cloud-backed model is shown as "cloud"
+  - API key entry for cloud profiles: a password field that writes to the OS keyring and never displays the stored key again (only "key stored" and `[Replace]`/`[Remove]`), with one line under it: "Needs an API key from the provider's developer platform. ChatGPT Plus, Claude Pro and similar subscriptions are not API keys." If no keyring is available, the key is kept for the session only and the UI says so
+  - per role: `planner` profile + model and `analyzer` profile + model, each picker filled from the profile's model list; selecting a cloud profile for the first time shows the cloud provider consent (§4.8); `[Test connection]`, `[Recalibrate]`
+  - cloud consents (list by origin, revoke)
   - worker count, network allowlist
-  - test credentials (email/password, encrypted with Electron `safeStorage`). If `safeStorage` is unavailable, or on Linux `safeStorage.getSelectedStorageBackend()` returns `basic_text` (no keyring), credentials are kept in memory for the session only and the UI says so; they are never written to disk
+  - test credentials (email/password), stored in the OS keyring through `SecretStore`. If no keyring is available (on Linux, no running Secret Service), credentials are kept in memory for the session only and the UI says so; they are never written to disk
   - trusted workspaces (list, revoke) and dependency audit opt-in (§11.3)
   - launch plan editor for the current project
 
@@ -767,18 +814,23 @@ Dynamic set:
 
 - every value of length ≥ 8 found in the project's `.env*` files (except `.env.example`)
 - the stored test credentials
+- every provider API key, added as soon as it is loaded from the keyring or the environment
 
 These values are masked literally. Redaction runs before truncation, so partial secrets are never left behind. Unit tests cover each pattern, the dynamic set, each sink above, a secret split across two stream chunks, and a multiline PEM key streamed in small chunks.
 
 Redaction is defence in depth, not a guarantee. The README says so.
 
-**Credential storage.** Test credentials are stored with Electron `safeStorage` only when a protected backend is available. On Linux with the `basic_text` backend, or when encryption is unavailable, they are session-only (§10). The CLI never stores credentials; it reads them from environment variables for the current run.
+**Secret storage.** Test credentials and provider API keys are stored only through `SecretStore` in core, implemented with `@napi-rs/keyring` over the OS keyring (Windows Credential Manager, Linux Secret Service) ([ADR-0001](adr/0001-monorepo-core-package.md)). On Linux, `SecretStore` selects the Secret Service backend explicitly, so the addon cannot silently fall back to kernel keyutils; when the Secret Service is unavailable, secrets are kept in Verdict's own in-memory store for the session only and the UI says so (§10). A test runs on Linux with the Secret Service absent and keyutils available and asserts the session-only state. Secrets are never written to the DB, `settings`, logs, `run_events`, `ai_runs`, evidence or reports, and never cross the engine protocol back to the renderer: the renderer can store, replace or remove a secret, and only learns whether one exists.
+
+CLI: it never stores test credentials; it reads them from environment variables for the current run. For API keys it reads the keyring entries the desktop app wrote, or an environment variable named in the profile (for example `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`), each bound to its canonical origin (§3.5); keys are never accepted as command-line arguments, which other processes can read.
 
 ### 11.2 Invariants (enforced by tests)
 
 - Nothing produced by the LLM is `eval`ed, spawned or used as a filesystem path or navigation target without passing a policy.
-- The renderer has no `require`, `process` or `fs` access, and every IPC handler rejects senders other than the app's main frame (§4.3).
-- `packages/core` does not import `electron`, and uses no HTTP client other than `SafeHttpClient`.
+- The renderer has no `require`, `process` or `fs` access and no Tauri capability except `engine_call` and event listening; `engine_call` rejects callers other than the `main` window on the app's own origin, methods outside the allowlist and oversized messages (§4.3).
+- `packages/core` does not import `@tauri-apps/*`, and uses no HTTP client other than `SafeHttpClient`.
+- No API key or test credential appears in the DB, logs, `run_events`, `ai_runs`, evidence, reports or any engine response to the renderer; an API key is sent only to its own provider origin.
+- No request of any kind (model listing, connection test, calibration included) reaches a cloud provider origin without a stored consent for that exact origin, and a key is sent only to the origin it is bound to (§3.5, §4.8).
 - Nothing is installed or launched from an untrusted workspace (§4.8).
 - No request from Verdict's browser or HTTP clients reaches a destination not permitted for that caller: `OriginSet` and the allowlist for the browser and app-facing HTTP, the provider endpoint for LLM calls, and the destinations in §11.3 for the browser download and the consented audit.
 - No unredacted seeded secret appears in `run_events`, evidence files, NDJSON output or provider requests.
@@ -790,11 +842,11 @@ Verdict itself opens only these connections outside the run's `OriginSet`:
 
 | Connection | When | Destination | Data sent | Control |
 |---|---|---|---|---|
-| LLM provider | LLM features enabled | configured base URL, loopback by default | redacted prompts (project summary, page text, logs, source excerpts) | non-loopback needs "remote provider" consent (§4.8) |
+| LLM provider | LLM features enabled | the base URL of the profile selected for each role; local (loopback) by default | redacted prompts (project summary, source code excerpts, ARIA snapshots and page text, console and server logs); for a cloud provider also its API key, only to that origin | a cloud provider (any non-loopback origin, `https:` only) needs the cloud provider consent for its exact origin (§4.8); "Cloud model" badge while in use |
 | Browser download | first run, or after a Playwright upgrade | Playwright's browser CDN | standard download request | shown with progress; can be replaced by a pre-provisioned `PLAYWRIGHT_BROWSERS_PATH` |
 | Dependency audit | Standard/Deep mode, **opt-in** per project | the package registry configured for the project | the dependency names and versions from the lockfile (this is what `npm audit` / `pnpm audit` submit) | off by default; the consent dialog names the registry origin and the payload, and the consent is stored with that exact origin, resolved from the project's configuration before each audit and asked again if it changed; runs as the fixed `CommandPolicy` command `<pm> audit --json` in a trusted workspace |
 
-Without audit consent, dependency audit is skipped and reported as "not run"; it never lowers the score by its absence. The project's own processes are outside this table (§4.8).
+Without audit consent, dependency audit is skipped and reported as "not run"; it never lowers the score by its absence. The project's own processes are outside this table (§4.8). The desktop shell itself opens no network connections (§4.3).
 
 ---
 
@@ -817,6 +869,8 @@ The first version of this specification was a single prompt. This table records 
 | Launch | one process | multi-service launch plan, attach to URL | the Vite + Express fixture needs two processes |
 | LLM budget | fixed 25 tests | calibrated by measured tokens/s, streamed generation | a 7B model on CPU cannot emit 25 specs in 60 s |
 | Providers | Ollama | Ollama + OpenAI-compatible | LM Studio, llama.cpp, vLLM |
+| Cloud models | loopback providers only; a non-loopback URL behind a generic "remote provider" consent | any LLM with an API key: `AnthropicProvider` (native Messages API) and OpenAI-compatible cloud endpoints, built-in profiles, a provider per role, keys in the OS keyring, consent bound to the provider origin, "Cloud model" badge (§3.5, §4.8) | users want Claude, GPT, Gemini and others; local-first stays the default |
+| Desktop shell | Electron + `electron-vite`, engine in the main process, `safeStorage` for secrets | Tauri v2 shell, engine as a Node sidecar over NDJSON JSON-RPC, secrets in the OS keyring via `@napi-rs/keyring` ([ADR-0005](adr/0005-tauri-shell-node-sidecar.md)) | smaller footprint and faster start-up, deny-by-default shell, kill-on-close supervision of everything the engine starts; run time is unchanged |
 | Flakiness | `flaky` category without a mechanism | one retry in a fresh context | |
 | Self-heal | silently rewrote specs | fingerprint-based heal, unique compatible match only, approval required for kept specs | heals can hide regressions or pick the wrong control |
 | Failure analysis | LLM only | catalog → stack mapping → LLM → deterministic critic | fewer LLM calls, evidence-backed findings |
