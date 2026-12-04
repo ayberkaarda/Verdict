@@ -1,10 +1,11 @@
 //! Starting the sidecar inside OS-level containment.
 //!
-//! - Windows: a kill-on-close Job Object (unnamed, non-inheritable handle held only by the shell);
-//!   the sidecar is created suspended with an explicit handle-inheritance list that contains only
-//!   its stdio pipe ends, assigned to the job and then resumed.
+//! - Windows: a kill-on-close Job Object (unnamed, non-inheritable handle held only by the shell).
+//!   `CreateProcessW` itself puts the sidecar into the job (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), with
+//!   an explicit handle-inheritance list that contains only its stdio pipe ends.
 //! - Linux: the sidecar runs in its own process group with `PR_SET_PDEATHSIG`, armed before
-//!   `exec` and followed by a parent-PID recheck. The shell kills only that group.
+//!   `exec` and followed by a parent-PID recheck. The shell kills only that group, and never once
+//!   the child was reaped by anyone else (`ECHILD`).
 
 use std::ffi::OsString;
 use std::path::PathBuf;

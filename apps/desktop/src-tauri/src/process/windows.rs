@@ -14,17 +14,16 @@ use windows_sys::Win32::Foundation::{
     HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::SidecarCommand;
@@ -112,27 +111,17 @@ impl ContainedChild {
     }
 }
 
-/// Starts `command` suspended, assigns it to a new kill-on-close job and resumes it.
+/// Starts `command` inside a new kill-on-close job.
+///
+/// The job is assigned by `CreateProcessW` itself (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), so there is
+/// no moment in which the child exists outside the job: if the shell dies at any point, closing
+/// its job handle kills the child. Inheritance is restricted to the three stdio pipe ends
+/// (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`).
 ///
 /// # Errors
 ///
-/// Returns the OS error of any step. If the process cannot be assigned to the job, it is
-/// terminated before it ever runs.
+/// Returns the OS error of any step; no process exists afterwards in that case.
 pub fn spawn_contained(command: &SidecarCommand) -> io::Result<ContainedChild> {
-    spawn_contained_with(command, |job, process| {
-        // SAFETY: both handles are valid for the duration of the call.
-        if unsafe { AssignProcessToJobObject(job, process) } == 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
-    })
-}
-
-fn spawn_contained_with(
-    command: &SidecarCommand,
-    assign: impl FnOnce(HANDLE, HANDLE) -> io::Result<()>,
-) -> io::Result<ContainedChild> {
     let job = create_kill_on_close_job()?;
 
     // Parent ends stay non-inheritable; only the child ends are marked inheritable, and the
@@ -147,8 +136,9 @@ fn spawn_contained_with(
             return Err(io::Error::last_os_error());
         }
     }
+    let jobs = [raw(&job)];
 
-    let attributes = HandleListAttribute::new(&inherited)?;
+    let attributes = ProcThreadAttributes::new(&inherited, &jobs)?;
     // SAFETY: an all-zero STARTUPINFOEXW is a valid starting value.
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).expect("small struct");
@@ -164,7 +154,7 @@ fn spawn_contained_with(
     // SAFETY: an all-zero PROCESS_INFORMATION is a valid out value.
     let mut info: PROCESS_INFORMATION = unsafe { zeroed() };
 
-    // SAFETY: every pointer is valid for the call; the attribute list and the handle array it
+    // SAFETY: every pointer is valid for the call; the attribute list and the handle arrays it
     // references outlive it.
     let created = unsafe {
         CreateProcessW(
@@ -173,10 +163,7 @@ fn spawn_contained_with(
             null(),
             null(),
             1,
-            CREATE_SUSPENDED
-                | EXTENDED_STARTUPINFO_PRESENT
-                | CREATE_UNICODE_ENVIRONMENT
-                | CREATE_NO_WINDOW,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
             null(),
             cwd.as_ref().map_or(null(), |cwd| cwd.as_ptr()),
             (&raw const startup).cast(),
@@ -190,31 +177,12 @@ fn spawn_contained_with(
     if created == 0 {
         return Err(error);
     }
-    // SAFETY: CreateProcessW returned fresh handles that this function now owns.
-    let (process, thread) = unsafe {
-        (
-            OwnedHandle::from_raw_handle(info.hProcess as RawHandle),
-            OwnedHandle::from_raw_handle(info.hThread as RawHandle),
-        )
+    // SAFETY: CreateProcessW returned fresh handles that this function now owns. The thread
+    // handle is not needed: the process was never suspended.
+    let process = unsafe {
+        drop(OwnedHandle::from_raw_handle(info.hThread as RawHandle));
+        OwnedHandle::from_raw_handle(info.hProcess as RawHandle)
     };
-
-    if let Err(error) = assign(raw(&job), raw(&process)) {
-        // The process never ran: terminate it while it is still suspended.
-        // SAFETY: `process` is a valid handle with terminate access.
-        unsafe {
-            TerminateProcess(raw(&process), TERMINATED_EXIT_CODE);
-            WaitForSingleObject(raw(&process), 5_000);
-        }
-        return Err(error);
-    }
-
-    // SAFETY: `thread` is the primary thread handle returned by CreateProcessW.
-    if unsafe { ResumeThread(raw(&thread)) } == u32::MAX {
-        let error = io::Error::last_os_error();
-        // SAFETY: the job handle is valid.
-        unsafe { TerminateJobObject(raw(&job), TERMINATED_EXIT_CODE) };
-        return Err(error);
-    }
 
     Ok(ContainedChild {
         pid: info.dwProcessId,
@@ -277,46 +245,55 @@ fn pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
     }
 }
 
-/// A `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` attribute list.
-struct HandleListAttribute<'a> {
+/// A process/thread attribute list with `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` and
+/// `PROC_THREAD_ATTRIBUTE_JOB_LIST`.
+struct ProcThreadAttributes<'a> {
     list: LPPROC_THREAD_ATTRIBUTE_LIST,
     _buffer: Vec<usize>,
     _handles: &'a [HANDLE],
+    _jobs: &'a [HANDLE],
 }
 
-impl<'a> HandleListAttribute<'a> {
-    fn new(handles: &'a [HANDLE]) -> io::Result<Self> {
+impl<'a> ProcThreadAttributes<'a> {
+    fn new(handles: &'a [HANDLE], jobs: &'a [HANDLE]) -> io::Result<Self> {
+        const COUNT: u32 = 2;
         let mut size = 0usize;
         // SAFETY: the first call only queries the required size (it fails by design).
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &raw mut size) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), COUNT, 0, &raw mut size) };
         let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
         let list: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
         // SAFETY: `buffer` is at least `size` bytes and suitably aligned; its heap allocation
         // does not move while `Self` owns it.
-        if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &raw mut size) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(list, COUNT, 0, &raw mut size) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let attribute = Self {
+        let attributes = Self {
             list,
             _buffer: buffer,
             _handles: handles,
+            _jobs: jobs,
         };
-        // SAFETY: the list is initialised; `handles` outlives the attribute list (lifetime 'a).
-        let ok = unsafe {
-            UpdateProcThreadAttribute(
-                list,
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                handles.as_ptr().cast(),
-                size_of_val(handles),
-                null_mut(),
-                null(),
-            )
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
+        for (attribute, values) in [
+            (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles),
+            (PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs),
+        ] {
+            // SAFETY: the list is initialised; `values` outlives the attribute list ('a).
+            let ok = unsafe {
+                UpdateProcThreadAttribute(
+                    list,
+                    0,
+                    attribute as usize,
+                    values.as_ptr().cast(),
+                    size_of_val(values),
+                    null_mut(),
+                    null(),
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
         }
-        Ok(attribute)
+        Ok(attributes)
     }
 
     fn as_ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
@@ -324,7 +301,7 @@ impl<'a> HandleListAttribute<'a> {
     }
 }
 
-impl Drop for HandleListAttribute<'_> {
+impl Drop for ProcThreadAttributes<'_> {
     fn drop(&mut self) {
         // SAFETY: the list was initialised in `new`.
         unsafe { DeleteProcThreadAttributeList(self.list) };
@@ -387,10 +364,12 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
-    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::JobObjects::{
+        IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JobObjectBasicAccountingInformation, QueryInformationJobObject,
+    };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
 
     use crate::test_support::{fixture, node};
@@ -456,57 +435,39 @@ mod tests {
         assert_eq!(child.wait_exit().unwrap(), Some(0));
     }
 
+    /// Job accounting: every process that was ever part of `job`.
+    fn processes_ever_in(job: &OwnedHandle) -> u32 {
+        // SAFETY: an all-zero accounting structure is a valid out value.
+        let mut info: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { zeroed() };
+        // SAFETY: `info` matches the information class and outlives the call.
+        let ok = unsafe {
+            QueryInformationJobObject(
+                raw(job),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast::<c_void>(),
+                u32::try_from(size_of_val(&info)).unwrap(),
+                null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+        info.TotalProcesses
+    }
+
     #[test]
-    fn a_job_assignment_failure_terminates_the_suspended_child() {
-        let marker = std::env::temp_dir().join(format!("verdict-assign-{}", std::process::id()));
-        let _ = std::fs::remove_file(&marker);
-        let mut observed: HANDLE = null_mut();
-
-        let result = spawn_contained_with(
-            &SidecarCommand {
-                program: cmd_exe(),
-                args: vec![
-                    "/d".into(),
-                    "/c".into(),
-                    format!("echo ran> \"{}\"", marker.display()).into(),
-                ],
-                cwd: None,
-            },
-            |_, process| {
-                // Keep a handle so the test can observe the process after the failure.
-                // SAFETY: duplicating a valid process handle into this process.
-                unsafe {
-                    DuplicateHandle(
-                        GetCurrentProcess(),
-                        process,
-                        GetCurrentProcess(),
-                        &raw mut observed,
-                        0,
-                        0,
-                        DUPLICATE_SAME_ACCESS,
-                    );
-                }
-                Err(io::Error::other("simulated assignment failure"))
-            },
+    fn the_job_is_assigned_by_process_creation_itself() {
+        // A child that exits at once: a job assigned after creation could miss it entirely.
+        let child = spawn_contained(&SidecarCommand {
+            program: cmd_exe(),
+            args: vec!["/d".into(), "/c".into(), "exit 3".into()],
+            cwd: None,
+        })
+        .unwrap();
+        assert_eq!(child.wait_exit().unwrap(), Some(3));
+        // cmd.exe and its console host: both were in the job, although cmd exited at once.
+        assert!(
+            processes_ever_in(&child.job) >= 1,
+            "the child ran inside its job from its first instruction"
         );
-
-        assert_eq!(
-            result.err().map(|error| error.to_string()),
-            Some("simulated assignment failure".into())
-        );
-        assert!(!observed.is_null());
-        // SAFETY: `observed` is a handle duplicated above and owned by the test.
-        let observed = unsafe { OwnedHandle::from_raw_handle(observed as RawHandle) };
-        // SAFETY: valid handle; waits at most 5 s.
-        assert_eq!(
-            unsafe { WaitForSingleObject(raw(&observed), 5_000) },
-            WAIT_OBJECT_0
-        );
-        let mut code = 0u32;
-        // SAFETY: valid handle and out pointer.
-        unsafe { GetExitCodeProcess(raw(&observed), &raw mut code) };
-        assert_eq!(code, TERMINATED_EXIT_CODE);
-        assert!(!marker.exists(), "the suspended child never ran");
     }
 
     const HELPER_ENV: &str = "VERDICT_JOB_TEST_PIDS";
@@ -520,9 +481,13 @@ mod tests {
         let Some(out) = std::env::var_os(HELPER_ENV) else {
             return;
         };
+        // The fixture ignores the end of its stdin, so only the job can stop it.
         let child = spawn_contained(&SidecarCommand {
             program: node(),
-            args: vec![fixture("sidecar.mjs").into_os_string()],
+            args: vec![
+                fixture("sidecar.mjs").into_os_string(),
+                "--survive-stdin-eof".into(),
+            ],
             cwd: None,
         })
         .unwrap();
