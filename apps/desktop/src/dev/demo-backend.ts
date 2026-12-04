@@ -28,6 +28,8 @@ export interface DemoBackendOptions {
   speed?: number;
   /** Id of the first run started through the backend. */
   firstRunId?: number;
+  /** Whether a planner model is configured when a run starts (Plan and Generate then run). */
+  planner?: () => boolean;
 }
 
 export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend {
@@ -73,11 +75,14 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       const runId = String(nextRun);
       nextRun += 1;
       const startedAt = Date.now();
-      const pending = demoRunEvents({ startedAt, target: displayTarget(params.target) }).map(
-        ({ atMs, event }) =>
-          setTimeout(() => {
-            emit({ runId, event });
-          }, atMs / speed),
+      const pending = demoRunEvents({
+        startedAt,
+        target: displayTarget(params.target),
+        planner: options.planner?.() ?? false,
+      }).map(({ atMs, event }) =>
+        setTimeout(() => {
+          emit({ runId, event });
+        }, atMs / speed),
       );
       timers.set(runId, pending);
       started.set(runId, startedAt);
@@ -132,7 +137,7 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
 export function playDemoRunFrom(
   store: StoreApi<RunStoreState>,
   offsetMs: number,
-  events?: readonly TimedEvent[],
+  variant: { planner?: boolean; events?: readonly TimedEvent[] } = {},
 ): () => void {
   const startedAt = Date.now() - offsetMs;
   const runId = '42';
@@ -143,7 +148,8 @@ export function playDemoRunFrom(
     startedAt,
   });
   const timers: ReturnType<typeof setTimeout>[] = [];
-  for (const { atMs, event } of events ?? demoRunEvents({ startedAt })) {
+  const events = variant.events ?? demoRunEvents({ startedAt, planner: variant.planner ?? false });
+  for (const { atMs, event } of events) {
     if (atMs <= offsetMs) {
       store.getState().receive({ runId, event }, startedAt + atMs);
     } else {

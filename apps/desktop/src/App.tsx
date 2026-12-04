@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { AppShell } from './app/AppShell';
 import { BackendContext } from './app/backend';
 import { type ViewName, useNav } from './app/nav';
+import { ConsentHost } from './components/ConsentHost';
 import { EngineFailurePanel } from './components/EngineFailurePanel';
 import { engineCall, onEngineStatus } from './engine/client';
+import { providersStore } from './engine/providers-store';
 import type { RunBackend } from './engine/run-backend';
 import { folderName } from './engine/run-state';
 import { runStore, useRunStore } from './engine/run-store';
@@ -108,6 +110,14 @@ export function App({ backend }: { backend: RunBackend }) {
   );
   const runLive = useRunStore((state) => state.current?.status === 'running');
 
+  // Provider settings feed the top bar on every screen; the preview may have loaded them already.
+  useEffect(() => {
+    const providers = providersStore().getState();
+    if (providers.status === 'idle') {
+      void providers.load();
+    }
+  }, []);
+
   // Every run event goes to the store; it routes events to their run.
   useEffect(
     () =>
@@ -145,6 +155,7 @@ export function App({ backend }: { backend: RunBackend }) {
           <Screen view={view} onPingReply={engine.setLastPingOk} />
         </ViewTransition>
       </AppShell>
+      <ConsentHost />
     </BackendContext.Provider>
   );
 }

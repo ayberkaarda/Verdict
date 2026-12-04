@@ -1,6 +1,7 @@
 /**
- * Development fixture: a recorded Phase 1 Quick run (managed launch of a web + api project, no
- * model) as a timed RunEvent stream. It drives the headless preview and the unit tests; it is
+ * Development fixture: a recorded Quick run (managed launch of a web + api project) as a timed
+ * RunEvent stream, without a model (Phase 1) or with a local planner that plans after the first
+ * crawled pages and streams generated specs into the runner (Phase 2). It drives the headless preview and the unit tests; it is
  * never part of the desktop build's runtime path (see `main.tsx`).
  */
 import type {
@@ -66,7 +67,34 @@ export interface DemoVariant {
   startedAt?: number;
   /** The summary's display target; the demo project by default. */
   target?: RunTarget;
+  /** A planner model is configured: Plan and Generate run, generated specs join the smoke tests. */
+  planner?: boolean;
 }
+
+interface GeneratedSpec {
+  title: string;
+  priority: TestPriority;
+  durationMs: number;
+  error?: string;
+}
+
+/** Specs the demo planner streams, in arrival order. */
+const GENERATED: readonly GeneratedSpec[] = [
+  { title: 'Cart › add item to cart', priority: 'p0', durationMs: 2400 },
+  { title: 'Product › open product detail', priority: 'p0', durationMs: 1800 },
+  {
+    title: 'Checkout › place order as guest',
+    priority: 'p0',
+    durationMs: 8400,
+    error: 'expect_response: POST /api/orders returned 500',
+  },
+  { title: 'Search › empty results message', priority: 'p2', durationMs: 1300 },
+  { title: 'Auth › sign in with email', priority: 'p0', durationMs: 3200 },
+  { title: 'Account › order history list', priority: 'p1', durationMs: 2000 },
+];
+
+/** Plan after this many crawled pages (SPEC §4.7 overlaps planning with the crawl). */
+const PLAN_AFTER_PAGES = 5;
 
 /** Score as SPEC §7 defines it, over what has finished so far (fixture only). */
 function demoScore(
@@ -156,10 +184,20 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   at(2300, { type: 'log', level: 'info', message: 'routes: 15 from React Router, 9 from Express' });
   at(4200, { type: 'phase', phase: 'discovering', status: 'done', elapsedMs: 4200 });
   at(4200, { type: 'phase', phase: 'starting_app', status: 'started', elapsedMs: 4200 });
-  for (const phase of ['planning', 'generating', 'analyzing', 'scanning'] as const) {
+  const planner = variant.planner === true;
+  const skipped = planner
+    ? (['analyzing', 'scanning'] as const)
+    : (['planning', 'generating', 'analyzing', 'scanning'] as const);
+  for (const phase of skipped) {
     at(4250, { type: 'phase', phase, status: 'skipped', elapsedMs: 4250 });
   }
-  at(4300, { type: 'log', level: 'info', message: 'no model configured · smoke tests only' });
+  at(4300, {
+    type: 'log',
+    level: 'info',
+    message: planner
+      ? 'planner: Ollama · qwen2.5-coder:14b · warm-up sent · 41 tok/s cached'
+      : 'no model configured · smoke tests only',
+  });
   at(4400, { type: 'service_status', service: 'web', status: 'starting', url: WEB });
   at(4400, { type: 'service_status', service: 'api', status: 'starting', url: API });
 
@@ -200,9 +238,14 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   at(12_700, { type: 'phase', phase: 'crawling', status: 'started', elapsedMs: 12_700 });
   at(12_750, { type: 'phase', phase: 'running', status: 'started', elapsedMs: 12_750 });
 
-  const finished: { priority: TestPriority; status: TestResultSummary['status'] }[] = [];
+  const finished: {
+    priority: TestPriority;
+    status: TestResultSummary['status'];
+    endMs: number;
+  }[] = [];
   const findings: { atMs: number; finding: FindingSummary }[] = [];
   const pages: RunSummary['pages'] = [];
+  const pageStats: { foundMs: number; errors: number; axe: number }[] = [];
   let pageErrors = 0;
   let axeSerious = 0;
   let lastEnd = 0;
@@ -219,6 +262,7 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       pageErrors += 1;
     }
     axeSerious += page.axeSerious ?? 0;
+    pageStats.push({ foundMs: found, errors, axe: page.axeSerious ?? 0 });
 
     const testId = `smoke-${String(index + 1)}`;
     const start = found + 250;
@@ -269,10 +313,76 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       });
     }
     at(end, { type: 'test_finished', testId, result });
-    finished.push({ priority: page.priority, status: result.status });
-    at(end + 1, {
+    finished.push({ priority: page.priority, status: result.status, endMs: end });
+  });
+
+  if (planner) {
+    const planAt = 13_000 + PLAN_AFTER_PAGES * 2600;
+    const planDone = planAt + 9000;
+    at(planAt, {
+      type: 'log',
+      level: 'info',
+      message: `plan requested after ${String(PLAN_AFTER_PAGES)} pages`,
+    });
+    at(planAt, { type: 'phase', phase: 'planning', status: 'started', elapsedMs: planAt });
+    at(planDone, {
+      type: 'log',
+      level: 'info',
+      message: `plan: ${String(GENERATED.length)} tests (4 p0 · 1 p1 · 1 p2)`,
+    });
+    at(planDone, { type: 'phase', phase: 'planning', status: 'done', elapsedMs: planDone });
+    at(planDone, { type: 'phase', phase: 'generating', status: 'started', elapsedMs: planDone });
+    at(planDone + 400, {
+      type: 'log',
+      level: 'info',
+      message: 'generate: streaming specs · each one runs as soon as it validates',
+    });
+    let accepted = planDone;
+    GENERATED.forEach((spec, index) => {
+      accepted = planDone + 2200 + index * 2500;
+      const testId = `gen-${String(index + 1)}`;
+      at(accepted, { type: 'test_started', testId, title: spec.title });
+      const end = accepted + spec.durationMs;
+      lastEnd = Math.max(lastEnd, end);
+      at(end, {
+        type: 'test_finished',
+        testId,
+        result: {
+          slug: spec.title.toLowerCase().replace(/\W+/g, '-'),
+          status: spec.error === undefined ? 'passed' : 'failed',
+          priority: spec.priority,
+          durationMs: spec.durationMs,
+          failedStepIndex: spec.error === undefined ? null : 3,
+          errorMessage: spec.error ?? null,
+        },
+      });
+      finished.push({
+        priority: spec.priority,
+        status: spec.error === undefined ? 'passed' : 'failed',
+        endMs: end,
+      });
+    });
+    const generateDone = accepted + 300;
+    at(generateDone, {
+      type: 'phase',
+      phase: 'generating',
+      status: 'done',
+      elapsedMs: generateDone,
+    });
+  }
+
+  // The provisional score after every finished test, over the pages crawled by then.
+  const byEnd = [...finished].sort((a, b) => a.endMs - b.endMs);
+  byEnd.forEach((test, index) => {
+    const seen = pageStats.filter((page) => page.foundMs <= test.endMs);
+    at(test.endMs + 1, {
       type: 'score_updated',
-      score: demoScore(finished, index + 1, pageErrors, axeSerious),
+      score: demoScore(
+        byEnd.slice(0, index + 1),
+        seen.length,
+        seen.filter((page) => page.errors > 0).length,
+        seen.reduce((sum, page) => sum + page.axe, 0),
+      ),
     });
   });
 

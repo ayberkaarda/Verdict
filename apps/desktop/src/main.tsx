@@ -2,6 +2,8 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { type RunBackend, createEngineBackend, inDesktopShell } from './engine/run-backend';
+import { createEngineProvidersBackend } from './engine/providers-backend';
+import { createProvidersStore, installProvidersStore } from './engine/providers-store';
 import { createRunStore, installRunStore } from './engine/run-store';
 import './index.css';
 
@@ -13,6 +15,7 @@ async function boot(): Promise<RunBackend> {
     return startPreview(new URLSearchParams(window.location.search));
   }
   installRunStore(createRunStore({ storage: window.localStorage }));
+  installProvidersStore(createProvidersStore(createEngineProvidersBackend()));
   return createEngineBackend();
 }
 
