@@ -1,6 +1,7 @@
 import { useStore } from 'zustand';
 import { type StoreApi, createStore } from 'zustand/vanilla';
 import { consentOriginFor, hasConsent, originOf } from '../ui/providers';
+import { requiredConsentOrigins, resolveModel } from './provider-consent';
 import { EngineCallError } from './client';
 import {
   type CalibrationResult,
@@ -64,11 +65,16 @@ export interface ProvidersState {
   assignRole: (role: LlmRole, profileId: string | null, model?: string) => Promise<void>;
   testConnection: (profileId: string) => Promise<void>;
   recalibrate: (profileId: string, model: string) => Promise<void>;
-  setKey: (profileId: string, key: string) => Promise<boolean>;
+  /** `origin`: the endpoint origin the key form showed; the engine refuses a stale one. */
+  setKey: (profileId: string, key: string, origin?: string) => Promise<boolean>;
   removeKey: (profileId: string) => Promise<void>;
   saveProfile: (draft: ProfileDraft) => Promise<ProviderProfile | null>;
   setDefaultModel: (profileId: string, model: string) => Promise<void>;
-  reviewConsent: (profileId: string) => void;
+  /**
+   * Opens the consent dialog for a profile's origin: `review` when a consent is stored, `ask`
+   * otherwise. `origin` picks another origin the profile uses (Ollama's cloud).
+   */
+  reviewConsent: (profileId: string, origin?: string) => void;
   grantConsent: () => Promise<void>;
   revokeConsent: (origin: string) => Promise<void>;
   closeConsent: () => void;
@@ -98,11 +104,14 @@ function without<T>(record: Record<string, T>, keys: readonly string[]): Record<
 export function createProvidersStore(backend: ProvidersBackend): StoreApi<ProvidersState> {
   const store = createStore<ProvidersState>()((set, get) => {
     const profile = (id: string) => get().profiles.find((entry) => entry.id === id);
+    /** The model as listed or, when the list lacks it, as classified by its name. */
     const modelInfo = (profileId: string, model: string | undefined) => {
+      const entry = profile(profileId);
+      if (entry === undefined) {
+        return undefined;
+      }
       const models = get().models[profileId];
-      return model === undefined || models?.status !== 'ready'
-        ? undefined
-        : models.value.find((entry) => entry.id === model);
+      return resolveModel(entry, models?.status === 'ready' ? models.value : undefined, model);
     };
     const replaceProfile = (next: ProviderProfile) => {
       set((state) => ({
@@ -136,8 +145,12 @@ export function createProvidersStore(backend: ProvidersBackend): StoreApi<Provid
       if (entry === undefined) {
         return null;
       }
-      const origin = consentOriginFor(entry, modelInfo(profileId, model));
-      return hasConsent(get().consents, origin) ? null : origin;
+      const consents = get().consents;
+      return (
+        requiredConsentOrigins(entry, modelInfo(profileId, model)).find(
+          (origin) => !hasConsent(consents, origin),
+        ) ?? null
+      );
     };
 
     const fetchModels = async (profileId: string): Promise<ProviderModel[] | null> => {
@@ -412,9 +425,9 @@ export function createProvidersStore(backend: ProvidersBackend): StoreApi<Provid
         await gated({ kind: 'recalibrate', profileId, model });
       },
 
-      async setKey(profileId, key) {
+      async setKey(profileId, key, origin) {
         try {
-          replaceProfile(await backend.setKey(profileId, key));
+          replaceProfile(await backend.setKey(profileId, key, origin));
           notice(profileId, null);
           set((state) => ({ tests: without(state.tests, [profileId]) }));
           return true;
@@ -487,13 +500,20 @@ export function createProvidersStore(backend: ProvidersBackend): StoreApi<Provid
         }
       },
 
-      reviewConsent(profileId) {
+      reviewConsent(profileId, requested) {
         const entry = profile(profileId);
-        const origin = entry === undefined ? null : consentOriginFor(entry);
-        if (origin === null) {
+        const origin = requested ?? (entry === undefined ? null : consentOriginFor(entry));
+        if (entry === undefined || origin === null) {
           return;
         }
-        set({ consentPrompt: { origin, profileId, mode: 'review', viaOllamaCloud: false } });
+        set({
+          consentPrompt: {
+            origin,
+            profileId,
+            mode: hasConsent(get().consents, origin) ? 'review' : 'ask',
+            viaOllamaCloud: origin === OLLAMA_CLOUD_ORIGIN && entry.locality !== 'cloud',
+          },
+        });
       },
 
       async grantConsent() {
@@ -510,7 +530,9 @@ export function createProvidersStore(backend: ProvidersBackend): StoreApi<Provid
             granting: false,
           }));
           if (consent.granted && prompt.then !== undefined) {
-            await run(prompt.then);
+            // Checked again: the action may need a second origin (a cloud model on a cloud
+            // endpoint), which is asked for next instead of being skipped.
+            await gated(prompt.then, prompt.role);
           }
         } catch (error) {
           set({ granting: false, consentPrompt: null });

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createDemoProvidersBackend } from '../src/dev/demo-providers';
-import { OLLAMA_CLOUD_ORIGIN } from '../src/engine/provider-types';
+import {
+  OLLAMA_CLOUD_ORIGIN,
+  type ProviderProfile,
+  type RoleBindings,
+} from '../src/engine/provider-types';
+import type { ProvidersBackend } from '../src/engine/providers-backend';
 import { createProvidersStore } from '../src/engine/providers-store';
 
 const OPENAI = 'https://api.openai.com';
@@ -155,5 +160,156 @@ describe('providers store: keys and profiles', () => {
     await store.getState().load();
     expect(store.getState().status).toBe('error');
     expect(store.getState().error).toContain('not available');
+  });
+});
+
+// A recording backend with no consent logic of its own, so these tests see only what the store
+// decides to send.
+function recordingBackend(profiles: ProviderProfile[], roles: RoleBindings) {
+  const calls: { method: string; args: unknown[] }[] = [];
+  const granted = new Set<string>();
+  const record = (method: string, ...args: unknown[]) => {
+    calls.push({ method, args });
+  };
+  const backend: ProvidersBackend = {
+    list: () => (record('list'), Promise.resolve(profiles)),
+    save: () => Promise.reject(new Error('not used')),
+    setKey: (profileId, key, origin) => {
+      record('setKey', profileId, key === '' ? '' : '<key>', origin);
+      const entry = profiles.find((item) => item.id === profileId);
+      return entry === undefined
+        ? Promise.reject(new Error('unknown'))
+        : Promise.resolve({ ...entry, keyStored: true });
+    },
+    removeKey: () => Promise.reject(new Error('not used')),
+    models: (profileId) => {
+      record('models', profileId);
+      return Promise.reject(new Error('Ollama is not running'));
+    },
+    test: (profileId) => {
+      record('test', profileId);
+      return Promise.resolve({ ok: false, message: 'not running' });
+    },
+    getRoles: () => Promise.resolve(roles),
+    setRoles: (next) => (record('setRoles', next), Promise.resolve(next)),
+    consentStatus: (origin) => Promise.resolve({ origin, granted: granted.has(origin) }),
+    grantConsent: (origin) => {
+      record('grant', origin);
+      granted.add(origin);
+      return Promise.resolve({ origin, granted: true, grantedAt: 1 });
+    },
+    revokeConsent: (origin) => {
+      granted.delete(origin);
+      return Promise.resolve({ origin, granted: false });
+    },
+    recalibrate: (profileId, model) => {
+      record('recalibrate', profileId, model);
+      return Promise.resolve({
+        tokensPerSec: 40,
+        estimatedTests: { quick: 9 },
+        measuredAt: 1,
+        estimated: false,
+      });
+    },
+    calibration: (profileId, model) => (record('calibration', profileId, model), Promise.resolve(null)),
+  };
+  return { backend, calls };
+}
+
+const localOllama: ProviderProfile = {
+  id: 'ollama',
+  label: 'Ollama (local)',
+  adapter: 'ollama',
+  baseUrl: 'http://localhost:11434',
+  locality: 'local',
+  keyStored: false,
+  builtIn: true,
+};
+
+describe('providers store: cloud-backed model names', () => {
+  it('classifies a saved -cloud model by its name when the model list is unavailable', async () => {
+    const { backend, calls } = recordingBackend([localOllama], {
+      planner: { profileId: 'ollama', model: 'gpt-oss:120b-cloud' },
+      analyzer: null,
+    });
+    const store = createProvidersStore(backend);
+    await store.getState().load();
+    expect(store.getState().models['ollama']?.status).toBe('error');
+    expect(store.getState().mayContact('ollama', 'gpt-oss:120b-cloud')).toBe(false);
+    expect(store.getState().mayContact('ollama', 'qwen2.5-coder:7b')).toBe(true);
+
+    await store.getState().recalibrate('ollama', 'gpt-oss:120b-cloud');
+    expect(calls.filter((call) => call.method === 'recalibrate')).toEqual([]);
+    expect(calls.filter((call) => call.method === 'calibration')).toEqual([]);
+    expect(store.getState().consentPrompt).toMatchObject({
+      origin: OLLAMA_CLOUD_ORIGIN,
+      viaOllamaCloud: true,
+    });
+    await store.getState().grantConsent();
+    expect(calls.filter((call) => call.method === 'recalibrate')).toHaveLength(1);
+  });
+
+  it('asks for both origins, one after the other, for a cloud model on a cloud Ollama endpoint', async () => {
+    const remote: ProviderProfile = {
+      ...localOllama,
+      id: 'remote-ollama',
+      label: 'Remote Ollama',
+      baseUrl: 'https://ollama.internal.example',
+      locality: 'cloud',
+      builtIn: false,
+    };
+    const { backend, calls } = recordingBackend([remote], { planner: null, analyzer: null });
+    const store = createProvidersStore(backend);
+    await store.getState().load();
+    await store.getState().recalibrate('remote-ollama', 'gpt-oss:120b-cloud');
+    expect(store.getState().consentPrompt?.origin).toBe('https://ollama.internal.example');
+    await store.getState().grantConsent();
+    // The endpoint is allowed now; the model still needs Ollama's cloud.
+    expect(calls.filter((call) => call.method === 'recalibrate')).toEqual([]);
+    expect(store.getState().consentPrompt?.origin).toBe(OLLAMA_CLOUD_ORIGIN);
+    await store.getState().grantConsent();
+    expect(calls.filter((call) => call.method === 'recalibrate')).toHaveLength(1);
+    expect(calls.filter((call) => call.method === 'grant').map((call) => call.args[0])).toEqual([
+      'https://ollama.internal.example',
+      OLLAMA_CLOUD_ORIGIN,
+    ]);
+  });
+
+  it('opens the Ollama cloud consent for review from the local profile', async () => {
+    const { backend } = recordingBackend([localOllama], { planner: null, analyzer: null });
+    const store = createProvidersStore(backend);
+    await store.getState().load();
+    store.getState().reviewConsent('ollama', OLLAMA_CLOUD_ORIGIN);
+    expect(store.getState().consentPrompt).toMatchObject({
+      origin: OLLAMA_CLOUD_ORIGIN,
+      mode: 'ask',
+      viaOllamaCloud: true,
+    });
+    await store.getState().grantConsent();
+    store.getState().reviewConsent('ollama', OLLAMA_CLOUD_ORIGIN);
+    expect(store.getState().consentPrompt).toMatchObject({ mode: 'review' });
+    await store.getState().revokeConsent(OLLAMA_CLOUD_ORIGIN);
+    expect(store.getState().consents[OLLAMA_CLOUD_ORIGIN]?.granted).toBe(false);
+  });
+
+  it('sends the origin the key form showed along with the key', async () => {
+    const cloud: ProviderProfile = {
+      id: 'vendor',
+      label: 'Vendor',
+      adapter: 'openai-compatible',
+      baseUrl: 'https://llm.vendor.example/v1',
+      locality: 'cloud',
+      keyStored: false,
+      builtIn: false,
+    };
+    const { backend, calls } = recordingBackend([cloud], { planner: null, analyzer: null });
+    const store = createProvidersStore(backend);
+    await store.getState().load();
+    await store.getState().setKey('vendor', 'sk-vendor-0123456789', 'https://llm.vendor.example');
+    expect(calls.find((call) => call.method === 'setKey')?.args).toEqual([
+      'vendor',
+      '<key>',
+      'https://llm.vendor.example',
+    ]);
   });
 });

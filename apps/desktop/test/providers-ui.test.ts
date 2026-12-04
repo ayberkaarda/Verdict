@@ -170,7 +170,9 @@ describe('calibrated estimates', () => {
 });
 
 describe('engine result readers', () => {
-  it('reads profiles and never carries unknown fields such as a key', () => {
+  // Field filtering only. That the engine never puts a key in a response at all is asserted on
+  // the serialized JSON-RPC responses in packages/core/test/engine/providers-handlers.test.ts.
+  it('drops fields it does not know from a profile', () => {
     const value = readProfile({
       id: 'openai',
       label: 'OpenAI',
