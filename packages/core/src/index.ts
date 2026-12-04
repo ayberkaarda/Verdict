@@ -46,3 +46,8 @@ export function getEngineInfo(): EngineInfo {
 }
 
 export * from './network/index.js';
+export * from './policy/index.js';
+export * from './process/index.js';
+export * from './project/index.js';
+export * from './security/index.js';
+export * from './analysis/index.js';
