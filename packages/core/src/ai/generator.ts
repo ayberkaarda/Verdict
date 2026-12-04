@@ -7,6 +7,7 @@
 // validator before queueing. An abort from the global deadline or cancel stops queueing at once.
 import { z } from 'zod';
 import { LlmTestSpecSchema, type TestSpec } from '@verdict/shared';
+import type { SpecIdentity } from '../memory/types.js';
 import type { Redactor } from '../security/redactor.js';
 import { SpecRejectionReason, type SpecValidator } from '../testing/spec-validator.js';
 import { AVG_SPEC_TOKENS } from './calibrator.js';
@@ -54,6 +55,11 @@ export interface GenerateOptions extends LlmCallContext {
   readonly fatal: AbortSignal;
   /** Allow the one debited retry after a recoverable failure. Default true. */
   readonly retry?: boolean;
+  /**
+   * Kept specs of the project (SPEC §3.4): their slugs and titles join the prompt's existing
+   * specs, after the ones accepted in this call, so new specs do not duplicate them.
+   */
+  readonly existing?: readonly SpecIdentity[];
 }
 
 export interface GenerateResult {
@@ -104,7 +110,8 @@ export class SpecGenerator {
 
   /**
    * The redacted messages of a generate call. The input budget covers the whole rendered prompt
-   * (SPEC §3.5): the inventory is cut first, then the accepted titles, and only then the plan.
+   * (SPEC §3.5): the inventory is cut first, then the existing titles (kept specs are dropped
+   * before this call's accepted ones), and only then the plan.
    */
   messages(
     options: Pick<GenerateOptions, 'context' | 'plan' | 'maxInputTokens'>,
@@ -195,7 +202,7 @@ export class SpecGenerator {
         purpose: 'generate',
         schemaName: 'verdict_generate',
         schema: SpecBatchSchema,
-        messages: this.messages(options, options.redactor, accepted),
+        messages: this.messages(options, options.redactor, existingSpecs(accepted, options)),
         promptHash: this.promptHash,
         maxOutputTokens: generateMaxOutputTokens(maxTests - accepted.length),
         retryOf,
@@ -223,6 +230,21 @@ export class SpecGenerator {
     }
     return { generated, accepted: accepted.length, rejected, calls, failure };
   }
+}
+
+/** Slugs and titles to avoid: this call's accepted specs first, then the kept ones not among them. */
+function existingSpecs(
+  accepted: readonly GeneratedSpec[],
+  options: Pick<GenerateOptions, 'existing'>,
+): { readonly slug: string; readonly title: string }[] {
+  const out = accepted.map(({ slug, title }) => ({ slug, title }));
+  const seen = new Set(out.map((entry) => entry.slug));
+  for (const { slug, title } of options.existing ?? []) {
+    if (seen.has(slug)) continue;
+    seen.add(slug);
+    out.push({ slug, title });
+  }
+  return out;
 }
 
 /** The longest prefix of `items` that `fits` accepts (fewer items always fit better). */

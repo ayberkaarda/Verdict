@@ -523,10 +523,11 @@ export class LlmRun {
       AbortSignal.timeout(Math.max(1, this.host.budgets.generateMs)),
     ]);
     const { routes, pageUrls } = input.validatorInput();
+    const existing = input.existingSpecs?.() ?? [];
     const validator = new SpecValidator({
       routes: routes.map((path) => ({ path })),
       pages: pageUrls.map((requestedUrl) => ({ requestedUrl })),
-      existingSpecs: input.existingSpecs?.() ?? [],
+      existingSpecs: existing,
     });
     let queued = 0;
     const result: GenerateResult = await this.generator.generate({
@@ -534,6 +535,7 @@ export class LlmRun {
       context: { ...input.context(maxTests), maxTests },
       plan: plan.plan,
       validator,
+      existing,
       overlap: planner.overlap,
       fatal: this.host.work,
       onSpec: (spec, deferred) => {
