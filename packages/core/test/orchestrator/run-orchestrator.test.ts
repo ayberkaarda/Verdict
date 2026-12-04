@@ -1,12 +1,16 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { RunEvent, RunSummary } from '@verdict/shared';
 import type { DatabaseService } from '../../src/db/database.js';
 import { pages, runEvents, runs, testResults } from '../../src/db/schema.js';
+import type { BrowserPoolOptions } from '../../src/browser/index.js';
 import { RunOrchestrator, RunRefusedError } from '../../src/orchestrator/index.js';
 import { WorkspaceTrustStore } from '../../src/trust/index.js';
 import {
   collect,
+  demoPlan,
   fakeBrowser,
   fakePage,
   fakeResult,
@@ -212,6 +216,162 @@ describe('RunOrchestrator: budgets and partial reports', () => {
   });
 });
 
+describe('RunOrchestrator: score and partial reasons', () => {
+  it('recomputes the score for a page whose axe scan failed after the test cap', async () => {
+    await trusted();
+    const many = Array.from({ length: 26 }, (_, index) =>
+      fakePage(`http://localhost:3000/p-${String(index)}`, { index }),
+    );
+    // The last page arrives after every test has finished, has no test (cap of 25) and its axe
+    // scan failed, but its page error still lowers stability.
+    many[25] = fakePage('http://localhost:3000/p-25', {
+      index: 25,
+      pageErrors: [{ t: 1, message: 'boom', stack: null }],
+      axe: {
+        status: 'failed',
+        scanSucceeded: false,
+        violations: [],
+        byImpact: { minor: 0, moderate: 0, serious: 0, critical: 0 },
+      },
+    });
+    const browser = fakeBrowser({ pages: many, pageDelayMs: 20, specDelayMs: 1 });
+    const { stages } = fakeStages(browser.stage);
+    const orchestrator = new RunOrchestrator({ db, dataDir: data.dir, stages, workers: 4 });
+    const { events, listener } = collect();
+    const summary = await (
+      await orchestrator.start({ target: { kind: 'managed', projectPath: project.root } }, listener)
+    ).done;
+    expect(summary.tests.total).toBe(25);
+    expect(summary.score?.stability).toBeLessThan(1);
+    const last = events.filter((event) => event.type === 'score_updated').at(-1);
+    expect(last).toMatchObject({ score: { stability: summary.score?.stability } });
+  });
+
+  it('marks a run partial when the crawl stops at its budget or fails', async () => {
+    await trusted();
+    const slow = Array.from({ length: 20 }, (_, index) =>
+      fakePage(`http://localhost:3000/s-${String(index)}`, { index }),
+    );
+    const budgeted = fakeBrowser({ pages: slow, pageDelayMs: 50, specDelayMs: 1 });
+    const cut = await (
+      await new RunOrchestrator({
+        db,
+        dataDir: data.dir,
+        stages: fakeStages(budgeted.stage).stages,
+        phaseBudgets: { crawlMs: 300 },
+      }).start({ target: { kind: 'managed', projectPath: project.root } })
+    ).done;
+    expect(cut).toMatchObject({ status: 'completed', partial: true });
+    expect(cut.diagnosis.join(' ')).toMatch(/crawl stopped at its .* budget/);
+
+    const failing = fakeBrowser({ pages: site });
+    const broken = {
+      ...failing.stage,
+      crawl: () => Promise.reject(new Error('browser crashed')),
+    };
+    const { stages } = fakeStages(broken);
+    const crashed = await (
+      await new RunOrchestrator({ db, dataDir: data.dir, stages }).start({
+        target: { kind: 'managed', projectPath: project.root },
+      })
+    ).done;
+    expect(crashed).toMatchObject({ status: 'completed', partial: true });
+    expect(crashed.diagnosis.join(' ')).toMatch(/crawl failed: browser crashed/);
+    const row = db.db.select().from(runs).where(eq(runs.id, crashed.runId)).get();
+    expect(row?.partial).toBe(true);
+  });
+
+  it('marks a run partial when accepted tests are skipped at the run budget', async () => {
+    await trusted();
+    const browser = fakeBrowser({ pages: site, specDelayMs: 2_000 });
+    const { stages } = fakeStages(browser.stage);
+    const summary = await (
+      await new RunOrchestrator({
+        db,
+        dataDir: data.dir,
+        stages,
+        workers: 1,
+        phaseBudgets: { runMs: 400 },
+      }).start({ target: { kind: 'managed', projectPath: project.root } })
+    ).done;
+    expect(summary.tests.skipped).toBeGreaterThan(0);
+    expect(summary.partial).toBe(true);
+    expect(summary.diagnosis.join(' ')).toMatch(/run budget/);
+  });
+});
+
+describe('RunOrchestrator: per-service startup', () => {
+  it('crawls the ready HTML service when a backend is still starting at the cutoff', async () => {
+    await trusted();
+    const browser = fakeBrowser({ pages: site });
+    const { stages } = fakeStages(browser.stage);
+    const twoServices = {
+      ...stages,
+      createApp: (input: Parameters<typeof stages.createApp>[0]) => ({
+        launch: () => {
+          input.onStatus({ service: 'web', status: 'starting' });
+          input.onStatus({ service: 'api', status: 'starting' });
+          input.onStatus({ service: 'web', status: 'up', url: 'http://localhost:3000' });
+          return new Promise<never>(() => undefined);
+        },
+        teardown: () => Promise.resolve({ survivors: [], busyPorts: [], unverifiable: 0 }),
+        services: () => [
+          {
+            name: 'web',
+            status: 'up' as const,
+            origin: 'http://localhost:3000',
+            servesHtml: true,
+            error: undefined,
+            stderrTail: [],
+          },
+          {
+            name: 'api',
+            status: 'starting' as const,
+            origin: undefined,
+            servesHtml: false,
+            error: undefined,
+            stderrTail: ['compiling...', 'still waiting for the database'],
+          },
+        ],
+      }),
+    };
+    const plan = {
+      ...demoPlan,
+      kind: 'multi' as const,
+      services: [
+        ...demoPlan.services,
+        {
+          name: 'api',
+          cwd: 'api',
+          command: { pm: 'pnpm' as const, verb: 'run' as const, script: 'dev' },
+          expectedPort: 4000,
+          healthPath: '/',
+          servesHtml: false,
+        },
+      ],
+    };
+    const orchestrator = new RunOrchestrator({
+      db,
+      dataDir: data.dir,
+      stages: {
+        ...twoServices,
+        discover: async (input) => ({ ...(await stages.discover(input)), launchPlan: plan }),
+      },
+      phaseBudgets: { startMs: 300 },
+    });
+    const { events, listener } = collect();
+    const summary = await (
+      await orchestrator.start({ target: { kind: 'managed', projectPath: project.root } }, listener)
+    ).done;
+    expect(phases(events)).toContain('crawling:started');
+    expect(summary.pages.length).toBe(site.length);
+    expect(summary.partial).toBe(true);
+    const api = summary.services.find((service) => service.name === 'api');
+    expect(api?.stderrTail).toEqual(['compiling...', 'still waiting for the database']);
+    expect(summary.diagnosis.join(' ')).toMatch(/api: .*did not become ready/);
+  });
+});
+
 describe('RunOrchestrator: cancel', () => {
   it('stops within 2 s even when a stage ignores the signal, and tears down owned processes', async () => {
     await trusted();
@@ -242,6 +402,89 @@ describe('RunOrchestrator: cancel', () => {
     const row = db.db.select().from(runs).where(eq(runs.id, handle.runId)).get();
     expect(row).toMatchObject({ status: 'cancelled', phase: 'cancelled' });
   });
+
+  it('ends as cancelled when the cancel arrives while the report waits for teardown', async () => {
+    await trusted();
+    const browser = fakeBrowser({ pages: site });
+    const { stages } = fakeStages(browser.stage, { teardownMs: 500 });
+    const orchestrator = new RunOrchestrator({ db, dataDir: data.dir, stages });
+    let accepted: boolean | undefined;
+    let handle: Awaited<ReturnType<typeof orchestrator.start>> | undefined = undefined;
+    handle = await orchestrator.start(
+      { target: { kind: 'managed', projectPath: project.root } },
+      (event) => {
+        if (event.type === 'phase' && event.phase === 'reporting' && event.status === 'started') {
+          setTimeout(() => {
+            if (handle !== undefined) accepted = orchestrator.cancel(handle.runId);
+          }, 50);
+        }
+      },
+    );
+    const summary = await handle.done;
+    expect(accepted).toBe(true);
+    expect(summary).toMatchObject({ status: 'cancelled', partialReason: 'cancelled' });
+    const row = db.db.select().from(runs).where(eq(runs.id, handle.runId)).get();
+    expect(row).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('reports by the global deadline even when teardown stalls', async () => {
+    await trusted();
+    const browser = fakeBrowser({ pages: site });
+    const { stages } = fakeStages(browser.stage, { teardownMs: 60_000 });
+    const orchestrator = new RunOrchestrator({
+      db,
+      dataDir: data.dir,
+      stages,
+      totalMs: 1_500,
+      phaseBudgets: { reportMs: 500 },
+    });
+    const started = Date.now();
+    const summary = await (
+      await orchestrator.start({ target: { kind: 'managed', projectPath: project.root } })
+    ).done;
+    expect(Date.now() - started).toBeLessThan(2_500);
+    expect(summary.partial).toBe(true);
+    expect(summary.diagnosis.join(' ')).toMatch(/teardown did not finish/);
+  });
+
+  it('waits for a slow teardown after cancel before it reports the run finished', async () => {
+    await trusted();
+    const browser = fakeBrowser({ pages: site, hangCrawl: true });
+    let tornDown = false;
+    const { stages } = fakeStages(browser.stage, { teardownMs: 2_500 });
+    const tracked = {
+      ...stages,
+      createApp: (input: Parameters<typeof stages.createApp>[0]) => {
+        const app = stages.createApp(input);
+        return {
+          ...app,
+          launch: (signal: AbortSignal) => app.launch(signal),
+          teardown: async () => {
+            const report = await app.teardown();
+            tornDown = true;
+            return report;
+          },
+        };
+      },
+    };
+    const orchestrator = new RunOrchestrator({ db, dataDir: data.dir, stages: tracked });
+    const { events, listener } = collect();
+    const handle = await orchestrator.start(
+      { target: { kind: 'managed', projectPath: project.root } },
+      (event) => {
+        if (event.type === 'run_finished') expect(tornDown).toBe(true);
+        listener(event);
+      },
+    );
+    while (!events.some((event) => event.type === 'page_discovered')) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    handle.cancel();
+    const summary = await handle.done;
+    expect(summary.status).toBe('cancelled');
+    expect(tornDown).toBe(true);
+    expect(summary.diagnosis.join(' ')).not.toMatch(/teardown did not finish/);
+  }, 10_000);
 
   it('never tears anything down in attach mode', async () => {
     const browser = fakeBrowser({ pages: site, hangCrawl: true });
@@ -314,6 +557,110 @@ describe('RunOrchestrator: redaction', () => {
     expect(JSON.stringify(db.db.select().from(pages).all())).not.toContain(SEEDED_SECRET);
     expect(JSON.stringify(db.db.select().from(testResults).all())).not.toContain(SEEDED_SECRET);
     expect(JSON.stringify(db.db.select().from(runs).all())).not.toContain(SEEDED_SECRET);
+  });
+});
+
+describe('RunOrchestrator: structural values', () => {
+  it('never redacts discriminators or enum values that equal a secret', async () => {
+    // `.env` values that equal protocol words must not break the event stream.
+    writeFileSync(
+      join(project.root, '.env'),
+      ['STATUS=completed', 'PHASE=discovering', 'KIND=page_discovered', ''].join('\n'),
+    );
+    await trusted();
+    const browser = fakeBrowser({
+      pages: [fakePage('http://localhost:3000/', { title: 'state completed' })],
+    });
+    const { stages } = fakeStages(browser.stage);
+    const orchestrator = new RunOrchestrator({ db, dataDir: data.dir, stages });
+    const { events, listener } = collect();
+    const handle = await orchestrator.start(
+      { target: { kind: 'managed', projectPath: project.root } },
+      listener,
+    );
+    const summary = await handle.done;
+    expect(summary.status).toBe('completed');
+    expect(events.at(-1)?.type).toBe('run_finished');
+    expect(phases(events)).toContain('discovering:started');
+    expect(events.some((event) => event.type === 'page_discovered')).toBe(true);
+    const row = db.db.select().from(runs).where(eq(runs.id, handle.runId)).get();
+    expect(row).toMatchObject({ status: 'completed', phase: 'done' });
+    // Content-bearing strings are still redacted.
+    const log = events.find(
+      (event) => event.type === 'log' && event.message.includes('[REDACTED:'),
+    );
+    expect(JSON.stringify(events)).not.toMatch(/"message":"[^"]*discovering[^"]*"/);
+    expect(log ?? events.find((event) => event.type === 'phase')).toBeDefined();
+  });
+});
+
+describe('RunOrchestrator: attach target redaction', () => {
+  it('persists and reports the attach target without query, fragment or credentials', async () => {
+    const browser = fakeBrowser({ pages: [fakePage('http://localhost:3000/app')] });
+    const { stages } = fakeStages(browser.stage);
+    const orchestrator = new RunOrchestrator({ db, dataDir: data.dir, stages });
+    const url = `http://localhost:3000/app?token=${SEEDED_SECRET}&session=opaque-session-id#frag-${SEEDED_SECRET}`;
+    const { events, listener } = collect();
+    const handle = await orchestrator.start({ target: { kind: 'attach', url } }, listener);
+    const summary = await handle.done;
+    expect(summary.target).toEqual({ kind: 'attach', url: 'http://localhost:3000/app' });
+    const row = db.db.select().from(runs).where(eq(runs.id, handle.runId)).get();
+    expect(JSON.parse(row?.targetJson ?? '{}')).toEqual({
+      kind: 'attach',
+      url: 'http://localhost:3000/app',
+    });
+    for (const text of [
+      JSON.stringify(row),
+      JSON.stringify(events),
+      JSON.stringify(storedEvents(handle.runId)),
+    ]) {
+      expect(text).not.toContain(SEEDED_SECRET);
+      expect(text).not.toContain('opaque-session-id');
+    }
+  });
+});
+
+describe('RunOrchestrator: workspace package secrets', () => {
+  it('masks a secret from a workspace package .env in events and stored events', async () => {
+    const packageSecret = 'pkg-local-Secret-Value-71d0c3e5';
+    writeFileSync(
+      join(project.root, 'package.json'),
+      JSON.stringify({
+        name: 'demo',
+        private: true,
+        workspaces: ['packages/*'],
+        scripts: { dev: 'node server.js' },
+      }),
+    );
+    writeFileSync(join(project.root, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+    mkdirSync(join(project.root, 'packages', 'api'), { recursive: true });
+    writeFileSync(
+      join(project.root, 'packages', 'api', 'package.json'),
+      JSON.stringify({ name: 'api', scripts: { dev: 'node index.js' } }),
+    );
+    writeFileSync(join(project.root, 'packages', 'api', '.env'), `API_KEY=${packageSecret}\n`);
+    await trusted();
+    const browser = fakeBrowser({
+      pages: [
+        fakePage('http://localhost:3000/', {
+          title: `Hello ${packageSecret}`,
+          pageErrors: [{ t: 1, message: `boom ${packageSecret}`, stack: null }],
+        }),
+      ],
+      specResult: (slug) => fakeResult(slug, 'failed', `failed with ${packageSecret}`),
+    });
+    const { stages } = fakeStages(browser.stage);
+    const orchestrator = new RunOrchestrator({ db, dataDir: data.dir, stages });
+    const { events, listener } = collect();
+    const handle = await orchestrator.start(
+      { target: { kind: 'managed', projectPath: project.root }, trustWorkspace: true },
+      listener,
+    );
+    await handle.done;
+    expect(JSON.stringify(events)).toContain('[REDACTED:');
+    expect(JSON.stringify(events)).not.toContain(packageSecret);
+    expect(JSON.stringify(storedEvents(handle.runId))).not.toContain(packageSecret);
+    expect(JSON.stringify(db.db.select().from(testResults).all())).not.toContain(packageSecret);
   });
 });
 
@@ -407,6 +754,59 @@ describe('RunOrchestrator: trust and attach rules', () => {
     await expect(
       orchestrator.start({ target: { kind: 'attach', url: 'http://user:pw@localhost:3000/' } }),
     ).rejects.toMatchObject({ code: 'invalid_target' });
+  });
+
+  it('pins a loopback attach host name to its verified address for the browser', async () => {
+    const browser = fakeBrowser({ pages: [fakePage('http://app.localhost:3000/')] });
+    const pools: BrowserPoolOptions[] = [];
+    const lookups: string[] = [];
+    const { stages } = fakeStages({
+      ...browser.stage,
+      createBrowserPool: (options) => {
+        pools.push(options);
+        return browser.stage.createBrowserPool(options);
+      },
+    });
+    // The second answer is a DNS change after the check: the browser must never see it.
+    const answers = [['127.0.0.1'], ['203.0.113.7']];
+    const orchestrator = new RunOrchestrator({
+      db,
+      dataDir: data.dir,
+      stages: {
+        ...stages,
+        resolveHost: (host) => {
+          lookups.push(host);
+          return Promise.resolve(answers.shift() ?? []);
+        },
+      },
+    });
+    const summary = await (
+      await orchestrator.start({ target: { kind: 'attach', url: 'http://app.localhost:3000/' } })
+    ).done;
+    expect(summary.status).toBe('completed');
+    expect(summary.partial).toBe(false);
+    expect(lookups).toEqual(['app.localhost']);
+    expect(pools[0]?.hostPins).toEqual({ 'app.localhost': '127.0.0.1' });
+  });
+
+  it('refuses to crawl a loopback host name that resolves to a non-loopback address', async () => {
+    const browser = fakeBrowser({ pages: [fakePage('http://app.localhost:3000/')] });
+    const { stages } = fakeStages(browser.stage);
+    const orchestrator = new RunOrchestrator({
+      db,
+      dataDir: data.dir,
+      stages: { ...stages, resolveHost: () => Promise.resolve(['127.0.0.1', '203.0.113.7']) },
+    });
+    const { events, listener } = collect();
+    const summary = await (
+      await orchestrator.start(
+        { target: { kind: 'attach', url: 'http://app.localhost:3000/' } },
+        listener,
+      )
+    ).done;
+    expect(summary).toMatchObject({ partial: true, partialReason: 'startup' });
+    expect(summary.diagnosis.join(' ')).toMatch(/non-loopback address/);
+    expect(phases(events)).not.toContain('crawling:started');
   });
 
   it('reports an unreachable attached app as a startup diagnosis', async () => {

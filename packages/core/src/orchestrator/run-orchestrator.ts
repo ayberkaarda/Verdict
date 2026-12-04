@@ -5,12 +5,12 @@
 // started, and redacts every event before it is persisted or fanned out (SPEC §11.1).
 
 import { randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import {
   RunEventSchema,
   RunOptionsSchema,
+  TestSpecSchema,
   isDiagnosticEvent,
   type AxeImpact,
   type Finding,
@@ -45,7 +45,9 @@ import { PathPolicy } from '../policy/path-policy.js';
 import type { LaunchPlan } from '../project/types.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
 import { toStatus, WorkspaceTrustStore } from '../trust/trust-store.js';
+import { readWorkspaceSecrets } from '../trust/workspace-secrets.js';
 import {
+  EvidenceWriter,
   SMOKE_ACTION_TIMEOUT_MS,
   SMOKE_TEST_TIMEOUT_MS,
   pageErrorCount,
@@ -55,7 +57,7 @@ import {
 } from './browser-stage.js';
 import {
   BUDGETS,
-  CANCEL_BUDGET_MS,
+  CANCEL_TEARDOWN_LIMIT_MS,
   CRAWL_MAX_DEPTH,
   CRAWL_MAX_PAGES,
   PHASE_BUDGETS,
@@ -64,9 +66,12 @@ import {
 import {
   AttachUrlError,
   diagnoseService,
+  displayTarget,
+  lookupHost,
   parseAttachUrl,
+  pinLoopbackHost,
   raceAbort,
-  readDotEnvSecrets,
+  redactBySchema,
   redactDeep,
   type AttachTarget,
 } from './run-helpers.js';
@@ -172,10 +177,15 @@ export class RunOrchestrator {
     const runId = randomUUID();
     const startedAt = now();
     const projectId = this.projectFor(options.target, preflight, startedAt);
+    // Only a redacted target is stored or reported; the navigation URL stays in `preflight`.
+    const target = displayTarget(
+      options.target,
+      createRedactor({ dynamicSecrets: [...preflight.secrets] }),
+    );
     this.store.createRun({
       id: runId,
       projectId,
-      target: options.target,
+      target,
       mode: options.mode,
       startedAt,
     });
@@ -188,7 +198,7 @@ export class RunOrchestrator {
       projectId,
       startedAt,
       mode: options.mode,
-      target: options.target,
+      target,
       preflight,
       prompts: runPrompts,
       store: this.store,
@@ -237,7 +247,8 @@ export class RunOrchestrator {
     }
     const secrets = [
       ...(this.options.extraSecrets ?? []),
-      ...(paths === undefined ? [] : await readDotEnvSecrets(paths)),
+      // The root's and every workspace package's `.env*` values (SPEC §11.1).
+      ...(paths === undefined ? [] : await readWorkspaceSecrets(paths)),
     ];
 
     let attach: AttachTarget | undefined;
@@ -300,7 +311,7 @@ export class RunOrchestrator {
       const root = preflight.paths.root;
       return this.store.ensureProject(root, basename(root) || root, now).id;
     }
-    const origin = preflight.attach?.origin ?? (target.kind === 'attach' ? target.url : 'unknown');
+    const origin = preflight.attach?.origin ?? 'unknown';
     return this.store.ensureProject(`attach:${origin}`, origin, now).id;
   }
 }
@@ -377,8 +388,6 @@ class RunExecution {
   private readonly work: AbortSignal;
   private deadlineTimer: NodeJS.Timeout | undefined;
   private cancelledAt: number | undefined;
-  /** Set once the final report is being written; a cancel then has nothing to stop. */
-  private reported = false;
 
   private redactor: Redactor;
   private secrets: string[];
@@ -407,9 +416,15 @@ class RunExecution {
   private cacheMisses = 0;
   private runningEntered = false;
   private partialReason: PartialReason | null = null;
+  /** Work was cut short (crawl failure, a sub-budget, a service not ready); see `diagnosis`. */
+  private incomplete = false;
+  /** Set when the terminal outcome is committed; a cancel after this has nothing to stop. */
+  private committed = false;
   private readonly diagnosis: string[] = [];
   private score: HealthScore | null = null;
   private launchPlan: LaunchPlan | null = null;
+  /** Loopback attach host names pinned to their verified address for the browser. */
+  private hostPins: Readonly<Record<string, string>> | undefined;
 
   constructor(init: ExecutionInit) {
     this.init = init;
@@ -427,7 +442,8 @@ class RunExecution {
 
   /** Returns `false` when the run has already finished or was already cancelled. */
   cancel(): boolean {
-    if (this.reported || this.cancelController.signal.aborted) return false;
+    // Decided now: until the outcome is committed, a cancel always ends the run as cancelled.
+    if (this.committed || this.cancelController.signal.aborted) return false;
     this.cancelledAt = this.init.now();
     this.cancelController.abort(new RunCancelled('cancelled'));
     return true;
@@ -448,9 +464,51 @@ class RunExecution {
     }
     try {
       return await this.finish(error);
+    } catch (finishError) {
+      return this.finishFallback(finishError);
     } finally {
       this.resolveFinished();
     }
+  }
+
+  /**
+   * The report itself failed (for example an event that did not validate). The run row must not
+   * stay active: it is closed as failed and a minimal summary is returned.
+   */
+  private finishFallback(error: unknown): RunSummary {
+    this.committed = true;
+    const finishedAt = this.init.now();
+    const summary: RunSummary = {
+      runId: this.init.runId,
+      status: 'failed',
+      partial: true,
+      partialReason: this.partialReason,
+      mode: this.init.mode,
+      target: this.init.target,
+      origins: [...this.origins.list()],
+      lastPhase: this.phase,
+      startedAt: this.init.startedAt,
+      finishedAt,
+      services: [],
+      pages: [],
+      tests: this.testCounts(),
+      score: null,
+      diagnosis: [],
+      error: this.redactor.redact(`the report could not be written: ${message(error)}`),
+      metrics: this.metrics(finishedAt),
+    };
+    this.safely(() => {
+      this.init.store.setPhase(this.init.runId, 'failed');
+      this.init.store.finishRun(this.init.runId, {
+        status: 'failed',
+        phase: 'failed',
+        finishedAt,
+        partial: true,
+        score: null,
+        metrics: summary.metrics,
+      });
+    });
+    return summary;
   }
 
   // ---------------------------------------------------------------- pipeline
@@ -545,9 +603,9 @@ class RunExecution {
     });
     this.app = app;
 
-    let started: readonly StartedService[] = [];
+    let launched: readonly StartedService[] | undefined;
     try {
-      started = await raceAbort(app.launch(signal), signal);
+      launched = await raceAbort(app.launch(signal), signal);
     } catch (error) {
       if (this.work.aborted) throw error;
       this.diagnosis.push(
@@ -556,10 +614,17 @@ class RunExecution {
           : `startup failed: ${message(error)}`,
       );
     }
+    // Each service settles on its own: at a cutoff, the ready ones are used and the pending
+    // ones keep the stderr they wrote so far.
+    const started = launched ?? this.pendingServices(app, plan);
     for (const service of started) {
       const summary = this.services.get(service.name);
-      const error =
-        service.status === 'failed' ? reuse.reason(service.name, service.error) : service.error;
+      const pending = service.status === 'starting';
+      const error = pending
+        ? `did not become ready within ${seconds(this.budgets.startMs)}`
+        : service.status === 'failed'
+          ? reuse.reason(service.name, service.error)
+          : service.error;
       this.services.set(service.name, {
         name: service.name,
         status: service.status,
@@ -567,7 +632,8 @@ class RunExecution {
         detail: error === undefined ? (summary?.detail ?? null) : this.redactor.redact(error),
         stderrTail: service.stderrTail.map((line) => this.redactor.redact(line)),
       });
-      if (service.status === 'failed') {
+      if (service.status === 'failed' || pending) {
+        if (pending) this.incomplete = true;
         this.diagnosis.push(
           this.redactor.redact(diagnoseService(service.name, error, service.stderrTail)),
         );
@@ -591,11 +657,50 @@ class RunExecution {
     return new URL('/', entry.origin).href;
   }
 
+  /** The services as they stand at a startup cutoff (from the stage, else from their events). */
+  private pendingServices(app: AppStage, plan: LaunchPlan): readonly StartedService[] {
+    if (app.services !== undefined) return app.services();
+    return plan.services.map((planned) => {
+      const known = this.services.get(planned.name);
+      const status = known?.status ?? 'starting';
+      return {
+        name: planned.name,
+        status,
+        origin: status === 'up' || status === 'reused' ? (known?.url ?? undefined) : undefined,
+        servesHtml: planned.servesHtml,
+        error: status === 'failed' ? (known?.detail ?? undefined) : undefined,
+        stderrTail: known?.stderrTail ?? [],
+      };
+    });
+  }
+
   /** Attach mode: the app must answer before it is crawled. */
   private async checkAttach(): Promise<string | undefined> {
     const attach = this.init.preflight.attach;
     if (attach === undefined) return undefined;
     this.origins.add(attach.origin);
+    if (attach.loopback) {
+      const hostname = new URL(attach.origin).hostname;
+      const { stages } = this.init.orchestrator;
+      const resolve = (host: string): Promise<readonly string[]> =>
+        stages.resolveHost === undefined ? lookupHost(host) : stages.resolveHost(host);
+      const pin = await raceAbort(pinLoopbackHost(hostname, resolve), this.work);
+      if (pin.kind === 'refused') {
+        const detail = `${hostname} resolves to a non-loopback address (${pin.addresses.join(', ')})`;
+        this.recordService('app', 'failed', attach.origin, detail);
+        this.emit({
+          type: 'service_status',
+          service: 'app',
+          status: 'failed',
+          url: attach.origin,
+          detail,
+        });
+        this.partialReason = 'startup';
+        this.diagnosis.push(`the attached app at ${attach.origin} was not crawled: ${detail}`);
+        return undefined;
+      }
+      if (pin.kind === 'pinned') this.hostPins = { [pin.host]: pin.address };
+    }
     const signal = this.phaseSignal(this.budgets.startMs);
     const reach = await raceAbort(
       this.init.orchestrator.stages.checkReachable(
@@ -633,14 +738,21 @@ class RunExecution {
 
   private async crawlAndRun(entryUrl: string): Promise<void> {
     const { browser } = this.init.orchestrator.stages;
-    const evidenceDir = join(this.init.orchestrator.dataDir, 'runs', this.init.runId);
-    await mkdir(evidenceDir, { recursive: true });
+    const evidence = (await EvidenceWriter.open(this.init.orchestrator.dataDir)).scope(
+      'runs',
+      this.init.runId,
+    );
     this.enterPhase('crawling');
     const runSignal = this.phaseSignal(this.budgets.runMs);
     const crawlSignal = AbortSignal.any([runSignal, AbortSignal.timeout(this.budgets.crawlMs)]);
     const pool = await raceAbort(
       Promise.resolve(
-        browser.createBrowserPool({ workers: this.workers, headless: true, signal: this.work }),
+        browser.createBrowserPool({
+          workers: this.workers,
+          headless: true,
+          signal: this.work,
+          ...(this.hostPins === undefined ? {} : { hostPins: this.hostPins }),
+        }),
       ),
       this.work,
     );
@@ -658,7 +770,7 @@ class RunExecution {
         const item = this.queue.shift();
         if (item === undefined) break;
         this.inFlight.add(item);
-        void this.executeSpec(pool, item, baseUrl, evidenceDir, runSignal).finally(() => {
+        void this.executeSpec(pool, item, baseUrl, evidence, runSignal).finally(() => {
           this.inFlight.delete(item);
           pump();
           notify();
@@ -704,7 +816,7 @@ class RunExecution {
           originSet: this.origins,
           maxDepth: CRAWL_MAX_DEPTH,
           maxPages: CRAWL_MAX_PAGES,
-          evidenceDir,
+          evidence,
           redactor: this.redactor,
           signal: crawlSignal,
           onPage,
@@ -712,17 +824,20 @@ class RunExecution {
         crawlSignal,
       );
       for (const page of result.pages) onPage(page);
+      if (result.cancelled && !this.work.aborted) this.crawlCutOff(runSignal);
     } catch (error) {
       if (this.work.aborted) {
         this.skipQueued('run stopped');
         throw error;
       }
-      this.log(
-        'warn',
-        crawlSignal.aborted
-          ? `crawl stopped at its budget after ${String(this.pages.length)} page(s)`
-          : `crawl failed: ${message(error)}`,
-      );
+      if (crawlSignal.aborted) {
+        this.crawlCutOff(runSignal);
+      } else {
+        const text = this.redactor.redact(`crawl failed: ${message(error)}`);
+        this.incomplete = true;
+        this.diagnosis.push(text);
+        this.log('warn', text);
+      }
     }
     this.donePhase('crawling');
 
@@ -747,9 +862,12 @@ class RunExecution {
       wake = undefined;
     }
     if (runSignal.aborted) {
-      this.skipQueued(this.work.aborted ? 'run stopped' : 'run budget exhausted');
+      const skipped = this.skipQueued(this.work.aborted ? 'run stopped' : 'run budget exhausted');
       if (!this.work.aborted) {
-        this.log('warn', `smoke tests stopped at the ${seconds(this.budgets.runMs)} run budget`);
+        const text = `smoke tests stopped at the ${seconds(this.budgets.runMs)} run budget; ${String(skipped)} accepted test(s) skipped`;
+        this.incomplete = true;
+        this.diagnosis.push(text);
+        this.log('warn', text);
       }
     }
     if (this.runningEntered) this.donePhase('running');
@@ -760,7 +878,7 @@ class RunExecution {
     pool: BrowserPool,
     item: QueuedSpec,
     baseUrl: string,
-    evidenceDir: string,
+    evidence: EvidenceWriter,
     signal: AbortSignal,
   ): Promise<void> {
     const { spec } = item;
@@ -768,7 +886,7 @@ class RunExecution {
       this.runningEntered = true;
       this.enterPhase('running');
     }
-    const safeSpec = redactDeep(spec, this.redactor);
+    const safeSpec = redactBySchema(TestSpecSchema, spec, this.redactor);
     const revisionId = this.init.store.recordSpec(
       this.init.projectId,
       safeSpec,
@@ -783,7 +901,7 @@ class RunExecution {
         this.init.orchestrator.stages.browser.runSpec(pool, spec, {
           baseUrl,
           originSet: this.origins,
-          evidenceDir,
+          evidence,
           redactor: this.redactor,
           signal,
           actionTimeoutMs: SMOKE_ACTION_TIMEOUT_MS,
@@ -819,20 +937,35 @@ class RunExecution {
     );
   }
 
-  /** Queued and in-flight specs that will not finish are recorded as skipped (SPEC §3.5). */
-  private skipQueued(reason: string): void {
+  /** The crawl stopped at its own sub-budget or at the run budget: the report is partial. */
+  private crawlCutOff(runSignal: AbortSignal): void {
+    const budget = runSignal.aborted ? this.budgets.runMs : this.budgets.crawlMs;
+    const text = `crawl stopped at its ${seconds(budget)} budget after ${String(this.pages.length)} page(s)`;
+    this.incomplete = true;
+    this.diagnosis.push(text);
+    this.log('warn', text);
+  }
+
+  /**
+   * Queued and in-flight specs that will not finish are recorded as skipped (SPEC §3.5).
+   * Returns how many were skipped.
+   */
+  private skipQueued(reason: string): number {
     const pending = [...this.queue.splice(0), ...this.inFlight];
+    let skipped = 0;
     for (const item of pending) {
       if (item.settled) continue;
+      skipped += 1;
       item.settled = true;
       const revisionId = this.init.store.recordSpec(
         this.init.projectId,
-        redactDeep(item.spec, this.redactor),
+        redactBySchema(TestSpecSchema, item.spec, this.redactor),
         this.init.runId,
         this.init.now(),
       );
       this.recordResult(item.spec, revisionId, emptyResult('skipped', reason), []);
     }
+    return skipped;
   }
 
   private recordResult(
@@ -904,19 +1037,21 @@ class RunExecution {
         critical: byImpact.critical,
       },
     });
-    if (page.axeStatus !== 'ok') return;
-    const screenshot = evidenceIds[rows.findIndex((row) => row.kind === 'screenshot')];
-    const finding = a11yFinding(this.init.runId, id, page, screenshot);
-    if (finding !== null) {
-      const event = this.emit({ type: 'finding', finding });
-      if (event.type === 'finding') {
-        const emitted = event.finding;
-        this.safely(() => {
-          this.init.store.insertFinding(emitted);
-        });
+    if (page.axeStatus === 'ok') {
+      const screenshot = evidenceIds[rows.findIndex((row) => row.kind === 'screenshot')];
+      const finding = a11yFinding(this.init.runId, id, page, screenshot);
+      if (finding !== null) {
+        const event = this.emit({ type: 'finding', finding });
+        if (event.type === 'finding') {
+          const emitted = event.finding;
+          this.safely(() => {
+            this.init.store.insertFinding(emitted);
+          });
+        }
       }
     }
-    // axe violations count toward the a11y score as soon as the page is scanned (SPEC §7).
+    // Every page changes the stability denominator and may add a page error; a scanned one
+    // also counts toward the a11y score (SPEC §7). Scanned or not, the score is recomputed.
     this.score = this.computeScore();
     this.emit({ type: 'score_updated', score: this.score });
   }
@@ -951,6 +1086,23 @@ class RunExecution {
   // ---------------------------------------------------------------- finish
 
   private async finish(error: unknown): Promise<RunSummary> {
+    const lastPhase = this.phase;
+    if (!this.cancelController.signal.aborted) {
+      const deadline = this.deadlineController.signal.aborted;
+      if (deadline) {
+        this.log('warn', 'the run deadline was reached; reporting what was gathered so far');
+      }
+      if (deadline || error === undefined) this.enterPhase('reporting');
+    }
+
+    // Owned processes are stopped before the run is reported finished: a front end may exit as
+    // soon as it sees `run_finished`. The wait is bounded, so a stalled teardown never blocks
+    // the report past the run deadline (or past the cancel limit once a cancel was requested).
+    await this.teardown();
+
+    // The terminal outcome is decided here, at the moment it is committed: a cancel requested
+    // while teardown ran still ends the run as cancelled.
+    this.committed = true;
     const cancelled = this.cancelController.signal.aborted;
     const deadline = !cancelled && this.deadlineController.signal.aborted;
     const failed = !cancelled && !deadline && error !== undefined;
@@ -959,22 +1111,15 @@ class RunExecution {
     else if (failed) outcome = 'failed';
     if (deadline) this.partialReason = 'deadline';
     if (cancelled) this.partialReason = 'cancelled';
-
-    const lastPhase = this.phase;
     const errorText = failed ? this.redactor.redact(message(error)) : null;
     if (failed) this.log('error', `run failed: ${errorText ?? ''}`);
-    if (deadline)
-      this.log('warn', 'the run deadline was reached; reporting what was gathered so far');
-    if (outcome === 'completed') this.enterPhase('reporting');
 
-    await this.teardown(cancelled);
-
-    // Anything the crawl recorded counts, even when the run ended early.
-    if (this.score === null && this.pages.length > 0) this.score = this.computeScore();
+    // The final score covers every recorded page and result, whatever ended the run.
+    if (this.pages.length > 0 || this.results.length > 0) this.score = this.computeScore();
     const finishedAt = this.init.now();
-    const partial = this.partialReason !== null || outcome !== 'completed';
+    const partial = this.partialReason !== null || this.incomplete || outcome !== 'completed';
+    if (this.phase === 'reporting') this.donePhase('reporting');
     const metrics = this.metrics(finishedAt);
-    if (outcome === 'completed') this.donePhase('reporting');
     const terminal: RunPhase = outcome === 'completed' ? 'done' : outcome;
     const summary: RunSummary = {
       runId: this.init.runId,
@@ -999,7 +1144,6 @@ class RunExecution {
       error: errorText,
       metrics: { ...metrics, totalMs: finishedAt - this.init.startedAt },
     };
-    this.reported = true;
     this.setPhase(terminal);
     this.emit({ type: 'phase', phase: terminal, status: 'done', elapsedMs: this.elapsed() });
     const event = this.emit({ type: 'run_finished', summary, partial });
@@ -1017,8 +1161,18 @@ class RunExecution {
     return finalSummary;
   }
 
+  /**
+   * When the wait for teardown ends: the run's hard deadline, or (once a cancel was requested)
+   * the cancel's own teardown limit, whichever is earlier.
+   */
+  private teardownLimit(): number {
+    const hard = this.init.startedAt + this.totalMs;
+    if (this.cancelledAt === undefined) return hard;
+    return Math.min(hard, this.cancelledAt + CANCEL_TEARDOWN_LIMIT_MS);
+  }
+
   /** Stops what this run started: the browser pool and owned processes, never attached apps. */
-  private async teardown(cancelled: boolean): Promise<void> {
+  private async teardown(): Promise<void> {
     const tasks: Promise<unknown>[] = [];
     const pool = this.pool;
     const app = this.app;
@@ -1051,25 +1205,38 @@ class RunExecution {
       tasks.push(teardown);
     }
     if (tasks.length === 0) return;
-    const all = Promise.allSettled(tasks);
-    if (!cancelled) {
-      await all;
-      return;
+    const progress = { settled: false };
+    const all = Promise.allSettled(tasks).then(() => {
+      progress.settled = true;
+    });
+    // A cancel requested during the wait shortens it to the cancel's limit.
+    while (!progress.settled) {
+      const remaining = this.teardownLimit() - this.init.now();
+      if (remaining <= 0) break;
+      let timer: NodeJS.Timeout | undefined;
+      let onCancel: (() => void) | undefined;
+      const cancelSignal = this.cancelController.signal;
+      const wasCancelled = cancelSignal.aborted;
+      await Promise.race([
+        all,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, remaining);
+          if (!wasCancelled) {
+            onCancel = resolve;
+            cancelSignal.addEventListener('abort', onCancel, { once: true });
+          }
+        }),
+      ]);
+      clearTimeout(timer);
+      if (onCancel !== undefined) cancelSignal.removeEventListener('abort', onCancel);
     }
-    // Cancel must complete within 2 s; teardown keeps going in the background if it is slower.
-    const spent = this.init.now() - (this.cancelledAt ?? this.init.now());
-    const remaining = Math.max(0, CANCEL_BUDGET_MS - 150 - spent);
-    let timer: NodeJS.Timeout | undefined;
-    const timedOut = await Promise.race([
-      all.then(() => false),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => {
-          resolve(true);
-        }, remaining);
-      }),
-    ]);
-    clearTimeout(timer);
-    if (timedOut) this.log('warn', 'teardown is still in progress after cancel');
+    if (!progress.settled) {
+      const text =
+        'teardown did not finish in time; processes this run started may still be running';
+      this.incomplete = true;
+      this.diagnosis.push(text);
+      this.log('warn', text);
+    }
   }
 
   private metrics(finishedAt: number): RunMetrics {
@@ -1103,7 +1270,8 @@ class RunExecution {
 
   /** Redacts, validates, persists and fans out one event. Returns the event as emitted. */
   private emit(raw: RunEvent): RunEvent {
-    const event = RunEventSchema.parse(redactDeep(raw, this.redactor));
+    // Only content-bearing strings are redacted; discriminators and enum values stay intact.
+    const event = RunEventSchema.parse(redactBySchema(RunEventSchema, raw, this.redactor));
     this.seq += 1;
     const seq = this.seq;
     const ts = this.init.now();

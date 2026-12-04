@@ -236,12 +236,18 @@ export function fakeStages(
       }),
     createApp(input): AppStage {
       state.appInput = input;
+      let settled = false;
       return {
+        services: () =>
+          settled
+            ? services
+            : services.map((service) => ({ ...service, status: 'starting', origin: undefined })),
         async launch() {
           state.launched = true;
           for (const service of services)
             input.onStatus({ service: service.name, status: 'starting' });
           if (app.hangLaunch === true) await new Promise<never>(() => undefined);
+          settled = true;
           for (const service of services) {
             input.onStatus({
               service: service.name,
