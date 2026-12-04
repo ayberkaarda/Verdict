@@ -1,0 +1,13 @@
+{
+  "name": "verdict-fixture-vite-express",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -k -n api,web \"pnpm --dir api dev\" \"pnpm --dir web dev\"",
+    "build": "pnpm --dir api build && pnpm --dir web build",
+    "start": "concurrently -k -n api,web \"pnpm --dir api start\" \"pnpm --dir web preview\""
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0"
+  }
+}

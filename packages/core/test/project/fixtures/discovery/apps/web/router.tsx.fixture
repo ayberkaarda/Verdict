@@ -1,0 +1,15 @@
+import { createBrowserRouter, Route, Routes } from 'react-router-dom';
+
+const routes = [{ path: '/account', children: [{ path: 'settings' }, { index: true }] }];
+export const router = createBrowserRouter(routes);
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/store">
+        <Route path={'products/:id'} />
+      </Route>
+      <Route path="/login" element={<form><input type="password" /></form>} />
+    </Routes>
+  );
+}

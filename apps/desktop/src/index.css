@@ -221,6 +221,143 @@
   }
 }
 
+@layer components {
+  .btn-lg {
+    height: 48px;
+    padding-inline: 22px;
+    gap: 10px;
+    font-size: 15px;
+  }
+  .btn-danger {
+    background-color: transparent;
+    border-color: color-mix(in srgb, var(--color-failed) 50%, transparent);
+    color: var(--color-failed);
+  }
+
+  /* Rail items, list rows and cards that act as buttons: colour-only hover, press scale on small targets. */
+  .nav-item {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-control);
+    color: var(--color-text-3);
+    cursor: pointer;
+    transition:
+      transform var(--duration-press) var(--ease-out),
+      background-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .nav-item:active {
+    transform: scale(var(--motion-press-scale));
+  }
+  .nav-item[aria-current='page'] {
+    background-color: var(--color-bg-3);
+    color: var(--color-accent);
+  }
+  .row-action {
+    cursor: pointer;
+    transition: background-color var(--duration-hover) ease;
+  }
+  .choice-card {
+    cursor: pointer;
+    transition:
+      transform var(--duration-press) var(--ease-out),
+      background-color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease;
+  }
+  .choice-card:active:not([aria-disabled='true']) {
+    transform: scale(0.99);
+  }
+  .filter-chip {
+    cursor: pointer;
+    transition:
+      transform var(--duration-press) var(--ease-out),
+      background-color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .filter-chip:active {
+    transform: scale(var(--motion-press-scale));
+  }
+  .link {
+    color: var(--color-link);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+    cursor: pointer;
+    border-radius: 2px;
+    transition: color var(--duration-hover) ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .btn-danger:hover:not(:disabled) {
+      background-color: color-mix(in srgb, var(--color-failed) 10%, transparent);
+    }
+    .nav-item:hover:not([aria-current='page']):not(:disabled) {
+      background-color: var(--color-bg-2);
+      color: var(--color-text);
+    }
+    .row-action:hover {
+      background-color: var(--color-bg-2);
+    }
+    .choice-card:hover:not([aria-disabled='true']):not([aria-checked='true']) {
+      border-color: var(--color-line-2);
+    }
+    .filter-chip:hover:not([aria-pressed='true']) {
+      color: var(--color-text);
+    }
+    .link:hover {
+      color: #c2e9fa;
+    }
+  }
+
+  .field {
+    height: 34px;
+    width: 100%;
+    padding-inline: 12px;
+    border: 1px solid var(--color-line-2);
+    border-radius: var(--radius-control);
+    background-color: var(--color-bg-0);
+    color: var(--color-text);
+    font-family: var(--font-mono);
+    font-size: var(--text-mono);
+    font-variant-ligatures: none;
+    transition: border-color var(--duration-hover) ease;
+  }
+  .field::placeholder {
+    color: var(--color-text-3);
+  }
+  .field:focus-visible {
+    outline-offset: 0;
+    border-color: var(--color-accent);
+  }
+  .field[aria-invalid='true'] {
+    border-color: color-mix(in srgb, var(--color-failed) 60%, transparent);
+  }
+
+  /* Bars that change with data: transform only. Sub-scores settle like a state change; the
+     active phase fill is constant progress, so it moves linearly between clock ticks. */
+  .bar-fill {
+    transform-origin: left center;
+    transition:
+      transform var(--duration-state) var(--ease-out),
+      background-color var(--duration-state) ease;
+  }
+  .phase-fill {
+    transform-origin: left center;
+    transition: transform 500ms linear;
+  }
+  .status-colour {
+    transition:
+      color var(--duration-state) ease,
+      background-color var(--duration-state) ease;
+  }
+
+  .scrim {
+    background-color: rgb(4 5 7 / 0.72);
+  }
+}
+
 @keyframes spinner-reveal {
   from {
     opacity: 0;
@@ -250,5 +387,29 @@
   }
   .disclosure-chevron {
     transition: none;
+  }
+  .nav-item,
+  .choice-card,
+  .filter-chip {
+    transition:
+      opacity var(--duration-press) ease,
+      background-color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .nav-item:active,
+  .filter-chip:active,
+  .choice-card:active:not([aria-disabled='true']) {
+    transform: none;
+    opacity: 0.85;
+  }
+  .bar-fill {
+    transition: background-color var(--duration-state) ease;
+  }
+  .phase-fill {
+    transition: none;
+  }
+  .animate-spin {
+    animation: pulse-soft 1.6s ease-in-out infinite;
   }
 }

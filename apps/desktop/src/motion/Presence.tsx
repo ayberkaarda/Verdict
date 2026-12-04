@@ -8,13 +8,15 @@ interface PresenceProps {
   show: boolean;
   children: ReactNode;
   className?: string;
+  /** Opacity only, for layers that must not move (a full-screen scrim). */
+  fade?: boolean;
 }
 
 /**
  * Mounts its content with an enter animation and keeps it mounted until the exit animation has
  * finished. Toggling `show` mid-animation reverses smoothly from the current state.
  */
-export function Presence({ show, children, className }: PresenceProps) {
+export function Presence({ show, children, className, fade = false }: PresenceProps) {
   const [mounted, setMounted] = useState(show);
   const [lastShown, setLastShown] = useState<ReactNode>(children);
   if (show && !mounted) {
@@ -30,7 +32,7 @@ export function Presence({ show, children, className }: PresenceProps) {
     if (element === null || !mounted) {
       return undefined;
     }
-    const reduced = prefersReducedMotion();
+    const reduced = fade || prefersReducedMotion();
     if (show) {
       runMotion(element, panelMotion('enter', reduced));
       return undefined;
@@ -43,7 +45,7 @@ export function Presence({ show, children, className }: PresenceProps) {
     return () => {
       exit.removeEventListener('finish', unmount);
     };
-  }, [show, mounted]);
+  }, [show, mounted, fade]);
 
   if (!mounted) {
     return null;

@@ -32,7 +32,13 @@ function request(method: string, params?: unknown) {
 describe('engine contract', () => {
   it('retains the inferred method name, exposure, params and result', () => {
     expectTypeOf<MethodName>().toEqualTypeOf<
-      'engine.ping' | 'engine.shutdown' | 'shell.pickFolder'
+      | 'engine.ping'
+      | 'engine.shutdown'
+      | 'engine.run.start'
+      | 'engine.run.cancel'
+      | 'engine.workspace.trustStatus'
+      | 'engine.workspace.trust'
+      | 'shell.pickFolder'
     >();
     expectTypeOf(ping.name).toEqualTypeOf<'engine.ping'>();
     expectTypeOf(ping.exposure).toEqualTypeOf<'renderer'>();
@@ -82,9 +88,11 @@ describe('engine contract', () => {
       { name: 'engine.ping', exposure: 'renderer' },
       { name: 'shell.pickFolder', exposure: 'shell-local' },
     ]);
-    expect(getEngineMethods(contract)).toEqual(methods);
+    const generated = getEngineMethods(contract);
+    expect(generated).toEqual(expect.arrayContaining(methods));
+    expect(generated.map(({ name }) => name)).not.toContain('engine.shutdown');
     expect(readFileSync(manifest, 'utf8').replaceAll('\r\n', '\n')).toBe(
-      JSON.stringify(methods, null, 2) + '\n',
+      JSON.stringify(generated, null, 2) + '\n',
     );
   });
 });

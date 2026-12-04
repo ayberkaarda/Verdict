@@ -1,0 +1,177 @@
+import { useId } from 'react';
+import type { FindingSummary, HealthScore, Severity } from '../engine/run-events';
+import type { RunState } from '../engine/run-state';
+import { ViewTransition } from '../motion/ViewTransition';
+import { scoreText } from '../ui/format';
+import {
+  BAND_FILL,
+  SEVERITY_LABEL,
+  SEVERITY_ORDER,
+  SEVERITY_TEXT,
+  scoreBand,
+} from '../ui/status-style';
+import { CrossIcon, WarningIcon } from './icons';
+import { Panel, SectionLabel } from './primitives';
+import { ScoreRing } from './ScoreRing';
+
+function SubScore({
+  label,
+  value,
+  note,
+  noteTone = 'neutral',
+}: {
+  label: string;
+  value: number | null;
+  note?: string | undefined;
+  noteTone?: 'neutral' | 'warn';
+}) {
+  const band = scoreBand(value);
+  return (
+    <div className="py-2.5">
+      <div className="flex items-baseline justify-between">
+        <span className="text-text">{label}</span>
+        <span
+          className={`tabular-nums ${value === null ? 'text-text-3' : 'font-semibold text-text'}`}
+        >
+          {scoreText(value)}
+        </span>
+      </div>
+      {value === null ? null : (
+        <div aria-hidden className="mt-2 h-1 overflow-hidden rounded-full bg-bg-3">
+          <div
+            className={`bar-fill h-full rounded-full ${BAND_FILL[band]}`}
+            style={{ transform: `scaleX(${String(value)})` }}
+          />
+        </div>
+      )}
+      {note === undefined ? null : (
+        <p
+          className={`mt-1.5 flex items-center gap-1.5 text-small ${noteTone === 'warn' ? 'text-text-2' : 'text-text-3'}`}
+        >
+          {noteTone === 'warn' ? <WarningIcon className="size-3.5 shrink-0 text-warn" /> : null}
+          {note}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function countBySeverity(findings: readonly FindingSummary[]): Record<Severity, number> {
+  const counts: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  for (const finding of findings) {
+    counts[finding.severity] += 1;
+  }
+  return counts;
+}
+
+/** Score ring, sub-scores with their n/a states, finding counters and the latest finding. */
+export function HealthPanel({ run, className }: { run: RunState; className?: string }) {
+  const titleId = useId();
+  const score: HealthScore | null = run.score;
+  const live = run.status === 'running';
+  const counts = countBySeverity(run.findings);
+  const latest = run.findings.at(-1);
+  // The scorer explains a p0 cap in its notes; that note belongs under Functional.
+  const notes = score?.notes ?? [];
+  const capNote = notes.find((note) => note.toLowerCase().includes('p0'));
+  const otherNotes = notes.filter((note) => note !== capNote);
+  const caption = live ? 'provisional' : run.partial ? 'partial' : 'final';
+
+  return (
+    <Panel title="Health" titleId={titleId} className={className} bodyClassName="overflow-y-auto">
+      <div className="px-5 pt-5 pb-5">
+        <div className="flex flex-col items-center">
+          <ScoreRing score={score?.overall ?? null} size={120} caption={caption} />
+          <p className="mt-3 text-center text-small text-text-3">
+            {score === null
+              ? 'Appears after three finished tests'
+              : live
+                ? 'Updates after every finished test'
+                : run.partial
+                  ? 'From what the run gathered before it ended'
+                  : 'Final score of this run'}
+          </p>
+        </div>
+
+        <div className="mt-4">
+          <SubScore
+            label="Functional"
+            value={score?.functional ?? null}
+            note={
+              capNote ??
+              ((score?.functional ?? null) === null ? 'Needs three executed tests' : undefined)
+            }
+            noteTone={capNote === undefined ? 'neutral' : 'warn'}
+          />
+          <SubScore
+            label="Stability"
+            value={score?.stability ?? null}
+            note={(score?.stability ?? null) === null ? 'No pages or tests yet' : undefined}
+          />
+          <SubScore
+            label="Accessibility"
+            value={score?.a11y ?? null}
+            note={(score?.a11y ?? null) === null ? 'No accessibility scan finished' : undefined}
+          />
+          <SubScore
+            label="Security"
+            value={score?.security ?? null}
+            note={run.mode === 'quick' ? 'Not part of Quick mode' : 'Scanner did not complete'}
+          />
+          {otherNotes.map((note) => (
+            <p key={note} className="mt-1 flex items-start gap-1.5 text-small text-text-2">
+              <WarningIcon className="mt-px size-3.5 shrink-0 text-warn" />
+              {note}
+            </p>
+          ))}
+        </div>
+
+        <div className="mt-4 border-t border-line pt-5">
+          <SectionLabel>Findings</SectionLabel>
+          <dl className="mt-3 grid grid-cols-2 gap-2">
+            {SEVERITY_ORDER.map((severity) => (
+              <div
+                key={severity}
+                className="flex flex-col-reverse rounded-card bg-bg-2 px-3 py-2.5"
+              >
+                <dt className="text-small text-text-2">{SEVERITY_LABEL[severity]}</dt>
+                <dd
+                  className={`text-[22px] leading-7 font-semibold tabular-nums ${
+                    counts[severity] > 0 ? SEVERITY_TEXT[severity] : 'text-text-3'
+                  }`}
+                >
+                  {String(counts[severity])}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {latest === undefined ? null : (
+            <ViewTransition viewKey={latest.id} className="mt-3">
+              <LatestFinding finding={latest} />
+            </ViewTransition>
+          )}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+function LatestFinding({ finding }: { finding: FindingSummary }) {
+  const tone = SEVERITY_TEXT[finding.severity];
+  const Glyph =
+    finding.severity === 'critical' || finding.severity === 'high' ? CrossIcon : WarningIcon;
+  return (
+    <div className="rounded-card border border-line-2 p-3.5">
+      <p
+        className={`flex items-center gap-2 text-label font-semibold tracking-[0.06em] uppercase ${tone}`}
+      >
+        <Glyph aria-hidden className="size-3.5" strokeWidth={2.2} />
+        {SEVERITY_LABEL[finding.severity]} · Latest
+      </p>
+      <p className="mt-1.5 pl-5.5 text-text">{finding.title}</p>
+      {finding.target === null ? null : (
+        <p className="mt-0.5 truncate pl-5.5 font-mono text-mono text-text-3">{finding.target}</p>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,3 @@
+# Dated result files stay local; latest-<fixture>.json is the committed baseline.
+*.json
+!latest-*.json

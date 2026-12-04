@@ -1,0 +1,6 @@
+{
+  "name": "web",
+  "scripts": { "dev": "vite" },
+  "dependencies": { "react-router-dom": "*" },
+  "devDependencies": { "vite": "*" }
+}

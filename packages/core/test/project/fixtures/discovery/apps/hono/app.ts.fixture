@@ -1,0 +1,4 @@
+import { Hono } from 'hono';
+
+const service = new Hono();
+service.get('/hono', (context) => context.text('ok'));

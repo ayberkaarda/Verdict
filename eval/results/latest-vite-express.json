@@ -1,0 +1,33 @@
+{
+  "fixture": "vite-express",
+  "date": "2026-12-04",
+  "ok": true,
+  "error": null,
+  "runStatus": "completed",
+  "partial": false,
+  "score": {
+    "seeded": 5,
+    "detected": [
+      "vx-server-error-report",
+      "vx-server-error-stats",
+      "vx-page-error-profile",
+      "vx-broken-link-archive",
+      "vx-a11y-profile"
+    ],
+    "missed": [],
+    "falsePositives": []
+  },
+  "times": {
+    "totalMs": 9743,
+    "firstDiagnosticMs": 29,
+    "phaseMs": {
+      "discovering": 26,
+      "starting_app": 1851,
+      "crawling": 5381,
+      "running": 6016,
+      "reporting": 289
+    },
+    "wallMs": 11039
+  },
+  "eventTail": []
+}

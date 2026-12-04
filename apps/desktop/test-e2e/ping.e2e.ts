@@ -53,6 +53,14 @@ test('ping round trip through the shell, the sidecar and core', async () => {
     60_000,
   );
 
+  // The engine ping lives on the Settings screen.
+  await driver.click('[data-testid="nav-settings"]');
+  await waitFor(
+    'the ping button',
+    () => driver.text('[data-testid="ping-button"]'),
+    (text) => text !== null,
+    10_000,
+  );
   await driver.click('[data-testid="ping-button"]');
   const result = await waitFor(
     'the ping reply',

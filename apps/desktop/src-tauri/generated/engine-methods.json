@@ -4,6 +4,22 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.run.cancel",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.run.start",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.workspace.trust",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.workspace.trustStatus",
+    "exposure": "renderer"
+  },
+  {
     "name": "shell.pickFolder",
     "exposure": "shell-local"
   }

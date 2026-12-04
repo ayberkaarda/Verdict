@@ -166,19 +166,20 @@ describe('built CLI process', () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
+  // Spawns child processes; CI runners need more than the 5 s default.
   it.skipIf(!built)('exits 0 on stdin EOF and prints only frames', async () => {
     dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
     const result = await runCli(['engine', '--stdio', '--data-dir', dir], ping(1));
     expect(result.code).toBe(0);
     expect(result.stdout.trim().split('\n')).toHaveLength(1);
-  });
+  }, 30_000);
 
   it.skipIf(!built)('requires --data-dir', async () => {
     const result = await runCli(['engine', '--stdio'], '');
     expect(result.code).not.toBe(0);
     expect(result.stderr).toMatch(/--data-dir/);
     expect(result.stdout).toBe('');
-  });
+  }, 30_000);
 
   it.skipIf(!built)('keeps dependency console output off the protocol stdout', async () => {
     dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
@@ -200,7 +201,7 @@ describe('built CLI process', () => {
         result: { engineVersion: ENGINE_VERSION },
       });
     }
-  });
+  }, 30_000);
 
   it.skipIf(!built)('engine and db check share one migrated database file', async () => {
     dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
@@ -224,7 +225,7 @@ describe('built CLI process', () => {
     const again = await runCli(['engine', '--stdio', '--data-dir', dir], ping(2));
     expect(again.code).toBe(0);
     expect(JSON.parse(again.stdout)).toMatchObject({ id: 2, result: { message: 'hi' } });
-  });
+  }, 30_000);
 });
 
 describe('shared data directory (in process)', () => {

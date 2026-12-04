@@ -1,0 +1,38 @@
+# @verdict/eval - evaluation harness v0
+
+Runs the built Verdict CLI (`packages/cli/dist/main.js run <fixture> --mode quick --json --trust-workspace --yes`) against `fixtures/next-app` and `fixtures/vite-express`, reads the NDJSON `RunEvent` stream and scores it against each fixture's `bugs.json`. No LLM is involved.
+
+```
+pnpm build                 # the CLI must be built
+pnpm eval:smoke            # both fixtures; exit 1 only if a run errors
+pnpm eval -- --fixture next-app --skip-prepare
+```
+
+Flags: `--fixture <name>` (repeatable), `--skip-prepare` (do not install/build fixtures), `--smoke` (alias, same behaviour).
+
+## Preparation
+
+For each fixture, unless `node_modules` and the build output exist, the harness runs `pnpm install --ignore-workspace --frozen-lockfile` and `pnpm build` inside it. Pass `--skip-prepare` to skip this.
+
+Ports come from the fixtures' environment overrides (`PORT`, `WEB_PORT`, `API_PORT`), inherited from the environment.
+
+## Matching rules
+
+Signals are extracted from the stream and attributed to a page path:
+
+- failed or timed-out `test_finished` results are attributed to the path in the `test_started` title (`Smoke: /orders`) and classified by their error message: "page error" -> `page_error`; "server error" or a 5xx status -> `server_error`; a 4xx document status -> `broken_link`; axe or accessibility wording -> `a11y`; anything else is `other`;
+- `page_discovered` with status >= 500 -> `server_error`, 4xx -> `broken_link`, at that URL's path;
+- `finding` events map by category (`a11y`, `backend` -> `server_error`, `frontend` -> `page_error`) and are placed by their `target` URL or a path in the title.
+
+A seeded bug is detected when a signal has its kind and its expected path:
+
+- `page_error`, `server_error`, `a11y`: the bug's `path`. A `server_error` bug whose detail names an `/api/...` route also requires that route when the signal lists API URLs.
+- `broken_link`: the link target named in the detail ("Link to /deals/spring-sale ..."), because the broken page is the link target, not the page containing the link.
+
+A false positive is a distinct (kind, path) failure signal with no seeded bug of that kind at that path; an `other` signal is a false positive only if no seeded bug sits at its path.
+
+A run counts as an error (exit 1) when the CLI does not finish `completed`, times out (8 min), or a service was `reused`: a foreign listener on the expected port would score some other app. Detection below 100% prints a warning and never fails the run.
+
+## Output
+
+`eval/results/<YYYY-MM-DD>-<fixture>.json` (gitignored) and `eval/results/latest-<fixture>.json` (committed baseline, overwritten on every run), plus a combined table: seeded, detected, missed ids, false positives, total time, first diagnostic time and per-phase times. Run times come from the run's own metrics.
