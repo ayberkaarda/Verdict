@@ -2,25 +2,25 @@
 
 ## Current phase
 
-Phase 0 — not started.
+Phase 1 — not started.
 
 ## Open pull request
 
-None.
+none.
 
 ## Last CI result
 
-No CI yet; introduced in Phase 0.
+green on Windows and Ubuntu (Phase 0).
 
 ## Next step
 
-Phase 0: monorepo skeleton, IPC contract, database, lint/test, CI.
+Phase 1 (discovery, multi-service launch, crawler, smoke tests, redaction, CLI run, evaluation harness v0).
 
 ## Phase log
 
 | Phase | Status | PR | Notes |
 |---|---|---|---|
-| 0 | planned | — | — |
+| 0 | done | #3 and #4 | workspace, engine contract, database, secret store, CLI engine, Tauri shell with supervised sidecar, hidden-window E2E |
 | 1 | planned | — | — |
 | 2 | planned | — | — |
 | 3 | planned | — | — |
