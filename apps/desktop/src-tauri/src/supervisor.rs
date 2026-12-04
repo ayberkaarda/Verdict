@@ -33,6 +33,15 @@ pub const SHUTDOWN_METHOD: &str = "engine.shutdown";
 /// How much of the sidecar's stderr is kept for error reports.
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
 
+/// The longest line of the sidecar's stderr that is forwarded to the shell's own stderr; the
+/// rest of a longer line is replaced by [`TRUNCATION_MARKER`]. Whatever collects the shell's
+/// output may take time quadratic in the line length (the GitHub Actions runner's secret masker
+/// does: a 4 MiB line keeps it busy for hours), so a runaway line never reaches it whole.
+const FORWARDED_LINE_BYTES: usize = 4 * 1024;
+
+/// Appended to a forwarded stderr line that was cut at [`FORWARDED_LINE_BYTES`].
+const TRUNCATION_MARKER: &[u8] = b" [verdict-shell: line truncated]";
+
 /// The bundled Node runtime, next to the app executable (Tauri `externalBin`).
 pub const BUNDLED_NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
@@ -716,16 +725,64 @@ fn read_frames(stdout: File, client: &RpcClient, events: &dyn SupervisorEvents) 
 
 fn collect_stderr(mut stderr: File, sink: &StderrSink) {
     let mut buffer = [0u8; 4096];
+    let mut cap = LineCap::default();
     loop {
         match stderr.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let _ = std::io::stderr().write_all(&buffer[..n]);
+                let _ = cap.forward(&buffer[..n], &mut std::io::stderr().lock());
                 sink.push(&buffer[..n]);
             }
         }
     }
     sink.finish();
+}
+
+/// Forwards a byte stream line by line, cutting every line after [`FORWARDED_LINE_BYTES`].
+#[derive(Default)]
+struct LineCap {
+    /// Bytes of the current line seen so far (forwarded or not).
+    column: usize,
+    /// The current line was already cut and its marker written.
+    truncated: bool,
+}
+
+impl LineCap {
+    /// Writes the next chunk of the stream to `out`.
+    fn forward(&mut self, bytes: &[u8], out: &mut impl Write) -> std::io::Result<()> {
+        for segment in bytes.split_inclusive(|&byte| byte == b'\n') {
+            let (content, newline) = match segment.split_last() {
+                Some((b'\n', content)) => (content, true),
+                _ => (segment, false),
+            };
+            if !self.truncated {
+                let room = FORWARDED_LINE_BYTES.saturating_sub(self.column);
+                if content.len() <= room {
+                    out.write_all(content)?;
+                } else {
+                    out.write_all(&content[..utf8_floor(content, room)])?;
+                    out.write_all(TRUNCATION_MARKER)?;
+                    self.truncated = true;
+                }
+            }
+            self.column = self.column.saturating_add(content.len());
+            if newline {
+                out.write_all(b"\n")?;
+                self.column = 0;
+                self.truncated = false;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The largest index `<= at` that does not split a UTF-8 sequence of `bytes`.
+fn utf8_floor(bytes: &[u8], at: usize) -> usize {
+    let mut index = at.min(bytes.len());
+    while index > 0 && index < bytes.len() && bytes[index] & 0xC0 == 0x80 {
+        index -= 1;
+    }
+    index
 }
 
 /// The last few KiB of one instance's stderr, plus whether the reader reached its end.
