@@ -1,0 +1,7 @@
+[
+  { "id": "vx-server-error-report", "kind": "server_error", "path": "/report", "detail": "Page fetches /api/report which throws; the handler logs the stack to stderr (api/src/server.ts loadReport)" },
+  { "id": "vx-server-error-stats", "kind": "server_error", "path": "/report", "detail": "Page also fetches /api/stats which returns 500 without logging anything" },
+  { "id": "vx-page-error-profile", "kind": "page_error", "path": "/profile", "detail": "Render dereferences null after mount and throws a TypeError" },
+  { "id": "vx-broken-link-archive", "kind": "broken_link", "path": "/", "detail": "Link to /archive/2020 lands on the not-found view" },
+  { "id": "vx-a11y-profile", "kind": "a11y", "path": "/profile", "detail": "Image without alt text and low-contrast paragraph" }
+]
