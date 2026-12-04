@@ -16,7 +16,13 @@ import {
 } from '../components/icons';
 import { Panel } from '../components/primitives';
 import { ConnectionDot, LocalityBadge, TONE_TEXT } from '../components/ProviderBadges';
-import { type LlmRole, LLM_ROLES, type ProviderProfile } from '../engine/provider-types';
+import { resolveModel } from '../engine/provider-consent';
+import {
+  type LlmRole,
+  LLM_ROLES,
+  OLLAMA_CLOUD_ORIGIN,
+  type ProviderProfile,
+} from '../engine/provider-types';
 import { calibrationKey, useProviders } from '../engine/providers-store';
 import { Presence } from '../motion/Presence';
 import { prefersReducedMotion } from '../motion/reduced-motion';
@@ -463,6 +469,21 @@ function ProfileEditor({ profile }: { profile: ProviderProfile }) {
   const consented = hasConsent(consents, origin);
   const modelId = useId();
   const cloudBacked = models?.status === 'ready' && models.value.some((model) => model.cloudBacked);
+  const listed = models?.status === 'ready' ? models.value : undefined;
+  // A cloud-backed model on this (local) Ollama server has its own consent, shown on this profile.
+  const roleUsesCloudModel = LLM_ROLES.some((role) => {
+    const binding = roles[role];
+    return (
+      binding?.profileId === profile.id &&
+      resolveModel(profile, listed, binding.model)?.cloudBacked === true
+    );
+  });
+  const showOllamaCloud =
+    profile.adapter === 'ollama' &&
+    origin !== OLLAMA_CLOUD_ORIGIN &&
+    (cloudBacked || roleUsesCloudModel || consents[OLLAMA_CLOUD_ORIGIN]?.granted === true);
+  // A key may only be entered for the endpoint that is saved, never for an unsaved edit.
+  const [endpointPending, setEndpointPending] = useState(false);
 
   const modelValue = profile.defaultModel ?? '';
   let modelOptions: ReactNode;
@@ -539,7 +560,7 @@ function ProfileEditor({ profile }: { profile: ProviderProfile }) {
               <p className="mt-2 text-small text-text-3">Fixed for built-in profiles</p>
             </>
           ) : (
-            <CustomEndpoint profile={profile} />
+            <CustomEndpoint profile={profile} onPendingChange={setEndpointPending} />
           )}
         </div>
         <div>
@@ -584,8 +605,18 @@ function ProfileEditor({ profile }: { profile: ProviderProfile }) {
         </div>
       </div>
 
-      {profile.locality === 'cloud' ? <KeySection profile={profile} /> : null}
+      {profile.locality === 'cloud' ? (
+        <KeySection profile={profile} endpointPending={endpointPending} />
+      ) : null}
       {origin === null ? null : <ConsentRow profile={profile} origin={origin} />}
+      {showOllamaCloud ? (
+        <ConsentRow
+          profile={profile}
+          origin={OLLAMA_CLOUD_ORIGIN}
+          testId="consent-row-ollama-cloud"
+          subject="cloud-backed models"
+        />
+      ) : null}
 
       <div className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-5">
         <TestCard profile={profile} />
@@ -595,7 +626,14 @@ function ProfileEditor({ profile }: { profile: ProviderProfile }) {
   );
 }
 
-function CustomEndpoint({ profile }: { profile: ProviderProfile }) {
+function CustomEndpoint({
+  profile,
+  onPendingChange,
+}: {
+  profile: ProviderProfile;
+  /** Whether an edited endpoint is waiting to be saved. */
+  onPendingChange: (pending: boolean) => void;
+}) {
   const save = useProviders((state) => state.saveProfile);
   const [draft, setDraft] = useState(profile.baseUrl);
   const [saving, setSaving] = useState(false);
@@ -603,6 +641,9 @@ function CustomEndpoint({ profile }: { profile: ProviderProfile }) {
   const check = checkCustomBaseUrl(draft);
   const changed = draft.trim() !== profile.baseUrl;
   const originChanges = changed && check.ok && check.origin !== originOf(profile.baseUrl);
+  useEffect(() => {
+    onPendingChange(changed);
+  }, [changed, onPendingChange]);
   return (
     <>
       <FieldLabel htmlFor={inputId}>Endpoint</FieldLabel>
@@ -655,7 +696,14 @@ function CustomEndpoint({ profile }: { profile: ProviderProfile }) {
   );
 }
 
-function KeySection({ profile }: { profile: ProviderProfile }) {
+function KeySection({
+  profile,
+  endpointPending,
+}: {
+  profile: ProviderProfile;
+  /** An endpoint edit is not saved yet: a key now would be bound to the old origin. */
+  endpointPending: boolean;
+}) {
   const setKey = useProviders((state) => state.setKey);
   const removeKey = useProviders((state) => state.removeKey);
   const [replacing, setReplacing] = useState(false);
@@ -667,11 +715,12 @@ function KeySection({ profile }: { profile: ProviderProfile }) {
   const session = profile.keyStorage === 'session';
 
   const submit = async () => {
-    if (draft.trim() === '') {
+    if (draft.trim() === '' || endpointPending) {
       return;
     }
     setBusy(true);
-    const ok = await setKey(profile.id, draft.trim());
+    // The engine stores the key only if this is still the profile's origin.
+    const ok = await setKey(profile.id, draft.trim(), originOf(profile.baseUrl) ?? undefined);
     setBusy(false);
     // The key is not kept in the renderer once it was handed over.
     setDraft('');
@@ -709,7 +758,7 @@ function KeySection({ profile }: { profile: ProviderProfile }) {
             type="submit"
             variant="secondary"
             busy={busy}
-            disabled={draft.trim() === ''}
+            disabled={draft.trim() === '' || endpointPending}
             data-testid="api-key-save"
           >
             Save key
@@ -759,7 +808,14 @@ function KeySection({ profile }: { profile: ProviderProfile }) {
         </div>
       )}
       <p id={noteId} className="mt-2 flex gap-2 text-small text-text-3">
-        {entering ? (
+        {entering && endpointPending ? (
+          <>
+            <WarningIcon aria-hidden className="mt-px size-3.5 shrink-0 text-warn" />
+            <span data-testid="api-key-endpoint-pending">
+              Save the endpoint first: a key is bound to the origin it is entered for.
+            </span>
+          </>
+        ) : entering ? (
           <span data-testid="subscription-note">{SUBSCRIPTION_NOTE}</span>
         ) : session ? (
           <>
@@ -779,7 +835,18 @@ function KeySection({ profile }: { profile: ProviderProfile }) {
   );
 }
 
-function ConsentRow({ profile, origin }: { profile: ProviderProfile; origin: string }) {
+function ConsentRow({
+  profile,
+  origin,
+  testId = 'consent-row',
+  subject,
+}: {
+  profile: ProviderProfile;
+  origin: string;
+  testId?: string;
+  /** What uses the origin when it is not the profile's endpoint (Ollama's cloud models). */
+  subject?: string;
+}) {
   const consent = useProviders((state) => state.consents[origin]);
   const review = useProviders((state) => state.reviewConsent);
   const revoke = useProviders((state) => state.revokeConsent);
@@ -788,7 +855,7 @@ function ConsentRow({ profile, origin }: { profile: ProviderProfile; origin: str
   return (
     <div
       className="mt-5 flex items-center gap-4 rounded-card bg-bg-2 px-4 py-3.5"
-      data-testid="consent-row"
+      data-testid={testId}
     >
       <ShieldIcon aria-hidden className="size-[18px] shrink-0 text-warn" />
       <p className="min-w-0 flex-1 text-[13px] leading-5 text-text-2">
@@ -803,8 +870,9 @@ function ConsentRow({ profile, origin }: { profile: ProviderProfile; origin: str
           </>
         ) : (
           <>
-            No cloud consent for <code className="font-mono text-mono text-text">{origin}</code>.
-            Verdict sends nothing there, not even a model list, until you allow it.
+            No cloud consent for <code className="font-mono text-mono text-text">{origin}</code>
+            {subject === undefined ? '' : ` (${subject})`}. Verdict sends nothing there, not even
+            a model list, until you allow it.
           </>
         )}
       </p>
@@ -814,7 +882,7 @@ function ConsentRow({ profile, origin }: { profile: ProviderProfile; origin: str
             type="button"
             className="link text-[13px]"
             onClick={() => {
-              review(profile.id);
+              review(profile.id, origin);
             }}
           >
             Review
@@ -836,7 +904,11 @@ function ConsentRow({ profile, origin }: { profile: ProviderProfile; origin: str
           className="shrink-0"
           data-testid="consent-row-allow"
           onClick={() => {
-            void loadModels(profile.id);
+            if (subject === undefined) {
+              void loadModels(profile.id);
+            } else {
+              review(profile.id, origin);
+            }
           }}
         >
           Review and allow
