@@ -80,7 +80,7 @@ import {
   PLAN_AFTER_PAGES,
   type PhaseBudgets,
 } from './budgets.js';
-import { LlmRun, type LlmRunHost } from './llm-run.js';
+import { LlmFallbackDeclined, LlmRun, type LlmRunHost } from './llm-run.js';
 import {
   acceptsConnection,
   AttachUrlError,
@@ -137,9 +137,11 @@ export interface RunPrompts {
   readonly confirm?: ConfirmationPort;
   /**
    * The LLM provider cannot be used: `true` continues LLM-free (Phase 1 behaviour), anything else
-   * ends the run. Without this prompt the run continues LLM-free and reports why.
+   * stops the run (`cancelled`, with the message as its reason). `remainingMs` is the time left
+   * before the run's deadline when the question is asked. Without this prompt the run continues
+   * LLM-free and reports why.
    */
-  confirmLlmFallback?(message: string): Promise<boolean>;
+  confirmLlmFallback?(message: string, remainingMs: number): Promise<boolean>;
 }
 
 export type RunEventListener = (event: RunEvent, seq: number, runId: string) => void;
@@ -437,11 +439,13 @@ class RunExecution {
   private readonly workers: number;
   private readonly cancelController = new AbortController();
   private readonly deadlineController = new AbortController();
-  /** Aborted with the error that ends the run (the user declined the LLM-free fallback). */
+  /** Aborted with an unexpected error of the LLM part that ends the run as failed. */
   private readonly failController = new AbortController();
   private readonly work: AbortSignal;
   private deadlineTimer: NodeJS.Timeout | undefined;
   private cancelledAt: number | undefined;
+  /** Why the run was stopped from inside (a declined LLM fallback); null for a user cancel. */
+  private cancelReason: string | null = null;
 
   private redactor: Redactor;
   private secrets: string[];
@@ -541,8 +545,8 @@ class RunExecution {
       enterPhase: (phase, llm) => {
         this.enterPhase(phase, llm);
       },
-      donePhase: (phase) => {
-        this.donePhase(phase);
+      donePhase: (phase, llm) => {
+        this.donePhase(phase, llm);
       },
       skipPhase: (phase, llm) => {
         this.skipPhase(phase, llm);
@@ -557,9 +561,17 @@ class RunExecution {
         ? {}
         : {
             confirmFallback: async (text: string) =>
-              (await prompts.confirmLlmFallback?.(text)) === true,
+              (await prompts.confirmLlmFallback?.(text, this.remainingMs())) === true,
           }),
     };
+  }
+
+  /** Cancels the run with a reason the summary reports as its `error`. */
+  private stopWithReason(reason: string): void {
+    if (this.committed || this.cancelController.signal.aborted) return;
+    this.cancelReason = this.redactor.redact(reason);
+    this.log('warn', this.cancelReason);
+    this.cancel();
   }
 
   /** Returns `false` when the run has already finished or was already cancelled. */
@@ -1060,10 +1072,14 @@ class RunExecution {
           },
         })
         .catch((error: unknown) => {
-          // Only a declined fallback ends the run here; a stopped run reports its own reason.
-          if (!this.work.aborted) {
-            this.failController.abort(error instanceof Error ? error : new Error(String(error)));
+          // A stopped run reports its own reason.
+          if (this.work.aborted) return;
+          if (error instanceof LlmFallbackDeclined) {
+            // The user chose to stop rather than continue without a model.
+            this.stopWithReason(`stopped instead of continuing without a model: ${error.message}`);
+            return;
           }
+          this.failController.abort(error instanceof Error ? error : new Error(String(error)));
         })
         .finally(() => {
           llmDone = true;
@@ -1499,7 +1515,11 @@ class RunExecution {
     else if (failed) outcome = 'failed';
     if (deadline) this.partialReason = 'deadline';
     if (cancelled) this.partialReason = 'cancelled';
-    const errorText = failed ? this.redactor.redact(message(failure)) : null;
+    const errorText = failed
+      ? this.redactor.redact(message(failure))
+      : cancelled
+        ? this.cancelReason
+        : null;
     if (failed) this.log('error', `run failed: ${errorText ?? ''}`);
 
     // The final score covers every recorded page and result, whatever ended the run.
@@ -1719,10 +1739,16 @@ class RunExecution {
     });
   }
 
-  private donePhase(phase: RunPhase): void {
+  private donePhase(phase: RunPhase, llm?: RunLlmInfo): void {
     const started = this.phaseStarted.get(phase);
     if (started !== undefined) this.phaseMs[phase] = this.init.now() - started;
-    this.emit({ type: 'phase', phase, status: 'done', elapsedMs: this.elapsed() });
+    this.emit({
+      type: 'phase',
+      phase,
+      status: 'done',
+      elapsedMs: this.elapsed(),
+      ...(llm === undefined ? {} : { llm }),
+    });
   }
 
   private skipPhase(phase: RunPhase, llm?: RunLlmInfo): void {

@@ -17,7 +17,7 @@ import {
 } from '../../src/orchestrator/index.js';
 import { WorkspaceTrustStore } from '../../src/trust/index.js';
 import { ScriptedProvider } from '../ai/planner/fake-provider.js';
-import { startMockServer, type MockServer } from '../ai/providers/mock-server.js';
+import { json, startMockServer, type MockServer } from '../ai/providers/mock-server.js';
 import {
   fakeBrowser,
   fakePage,
@@ -471,8 +471,40 @@ describe('LLM pipeline: provider problems', () => {
       },
     });
     expect(asked).toHaveLength(1);
-    expect(summary.status).toBe('failed');
+    expect(summary.status).toBe('cancelled');
+    expect(summary.partialReason).toBe('cancelled');
     expect(summary.error).toContain('cannot be used');
+  });
+
+  it('reports an unusable provider found while planning before it asks the front end', async () => {
+    const notFound = json('{"error":"model not found"}', 404);
+    routeOllama(server, { plan: [notFound, notFound, notFound] });
+    const events: RunEvent[] = [];
+    let seenWhenAsked: RunEvent[] = [];
+    const { summary } = await run({
+      llm: plannerOnly(),
+      onEvent: (event) => {
+        events.push(event);
+      },
+      prompts: {
+        confirmLlmFallback: (_text, remainingMs) => {
+          seenWhenAsked = [...events];
+          expect(remainingMs).toBeGreaterThan(0);
+          return Promise.resolve(true);
+        },
+      },
+    });
+    expect(summary.status).toBe('completed');
+    expect(summary.llm?.status).toBe('unavailable');
+    expect(
+      seenWhenAsked.some(
+        (event) =>
+          event.type === 'phase' &&
+          event.phase === 'planning' &&
+          event.llm?.status === 'unavailable' &&
+          (event.llm.message ?? '').includes('cannot be used'),
+      ),
+    ).toBe(true);
   });
 
   it('records a mixed local/cloud run and flags the cloud badge without contacting the cloud', async () => {

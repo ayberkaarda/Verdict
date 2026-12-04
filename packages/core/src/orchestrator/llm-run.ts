@@ -53,15 +53,16 @@ export interface LlmRunHost {
   emit(event: RunEvent): void;
   log(level: 'info' | 'warn' | 'error', text: string): void;
   enterPhase(phase: RunPhase, llm?: RunLlmInfo): void;
-  donePhase(phase: RunPhase): void;
+  donePhase(phase: RunPhase, llm?: RunLlmInfo): void;
   skipPhase(phase: RunPhase, llm?: RunLlmInfo): void;
   /** Milliseconds left until the global deadline. */
   remainingMs(): number;
   /** Persists one redacted `ai_runs` row. */
   recordAiRun(row: AiRun): void;
   /**
-   * Asked when the provider cannot be used: `true` continues LLM-free. Absent: continue (the CLI
-   * falls back automatically; the engine reports it in the events and the summary).
+   * Asked when the provider cannot be used, after the phase event that reports it: `true`
+   * continues LLM-free, anything else stops the run. Absent: continue (the CLI falls back
+   * automatically; the engine reports it in the events and the summary).
    */
   confirmFallback?(message: string): Promise<boolean>;
 }
@@ -95,7 +96,10 @@ export interface PlanAndGenerateInput {
   readonly room: () => number;
 }
 
-/** Thrown into the run when the user declined to continue without the LLM. */
+/**
+ * Thrown into the run when the user declined to continue without the LLM; the run then ends as
+ * cancelled with this (redacted) reason.
+ */
 export class LlmFallbackDeclined extends Error {
   override readonly name = 'LlmFallbackDeclined';
 }
@@ -419,19 +423,29 @@ export class LlmRun {
     };
   }
 
-  /** Reports that the run continues without the LLM, or stops it when the user declines. */
-  private async fallBack(message: string, skipPlanning: boolean): Promise<void> {
+  /**
+   * Reports that the provider cannot be used, through `report` (the phase event that carries the
+   * LLM status, so a front end can show the question), then continues without the LLM or stops
+   * the run when the user declines.
+   */
+  private async fallBack(message: string, report: (info: RunLlmInfo) => void): Promise<void> {
     this.status = 'unavailable';
     this.message = this.host.redactor().redact(message);
-    if (skipPlanning) this.host.skipPhase('planning', this.info());
-    this.host.log('error', `${this.message}; continuing without the LLM (smoke tests only)`);
-    if (this.host.confirmFallback !== undefined) {
-      const answer: unknown = await raceAbort(
-        this.host.confirmFallback(this.message),
-        this.host.work,
-      );
-      if (answer !== true) throw new LlmFallbackDeclined(this.message);
+    report(this.info());
+    if (this.host.confirmFallback === undefined) {
+      this.host.log('error', `${this.message}; continuing without the LLM (smoke tests only)`);
+      return;
     }
+    this.host.log(
+      'error',
+      `${this.message}; waiting for the choice to continue without the LLM or stop the run`,
+    );
+    const answer: unknown = await raceAbort(
+      this.host.confirmFallback(this.message),
+      this.host.work,
+    );
+    if (answer !== true) throw new LlmFallbackDeclined(this.message);
+    this.host.log('warn', 'continuing without the LLM (smoke tests only)');
   }
 
   /**
@@ -443,7 +457,11 @@ export class LlmRun {
     const prepared = await raceAbort(this.prepared ?? this.prepare(), this.host.work);
     if (prepared.status !== 'ready') {
       if (prepared.status === 'disabled') this.host.skipPhase('planning', this.info());
-      else await this.fallBack(prepared.message ?? 'the LLM provider cannot be used', true);
+      else {
+        await this.fallBack(prepared.message ?? 'the LLM provider cannot be used', (info) => {
+          this.host.skipPhase('planning', info);
+        });
+      }
       return;
     }
 
@@ -471,7 +489,6 @@ export class LlmRun {
     });
     this.host.work.throwIfAborted();
     if (!plan.ok) {
-      this.host.donePhase('planning');
       await this.planFailed(plan.failure, planner);
       return;
     }
@@ -516,8 +533,9 @@ export class LlmRun {
     );
     if (result.failure !== null) {
       if (result.accepted === 0 && isProviderUnavailable(result.failure)) {
-        this.host.donePhase('generating');
-        await this.fallBack(this.providerMessage(planner, result.failure), false);
+        await this.fallBack(this.providerMessage(planner, result.failure), (info) => {
+          this.host.donePhase('generating', info);
+        });
         return;
       }
       this.host.log(
@@ -532,10 +550,14 @@ export class LlmRun {
     return `the planner provider ${planner.profile.label} (${planner.provider.origin}) cannot be used: ${failure.message}`;
   }
 
+  /** Ends PLANNING after a failed plan call. */
   private async planFailed(failure: LlmFailure, planner: LlmBinding): Promise<void> {
     if (isProviderUnavailable(failure)) {
-      await this.fallBack(this.providerMessage(planner, failure), false);
+      await this.fallBack(this.providerMessage(planner, failure), (info) => {
+        this.host.donePhase('planning', info);
+      });
     } else {
+      this.host.donePhase('planning');
       this.host.log(
         'warn',
         `planning failed (${failure.message}); continuing with smoke tests only`,
