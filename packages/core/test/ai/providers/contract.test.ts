@@ -12,6 +12,7 @@ import {
   generateRequest,
 } from './harnesses.js';
 import {
+  LINE_ENDINGS,
   SCALED_CLIENT_TIMEOUT_MS,
   fixture,
   framesOf,
@@ -19,13 +20,19 @@ import {
   loopbackClient,
   replay,
   startMockServer,
+  withLineEnding,
   type MockServer,
 } from './mock-server.js';
 
 // The shared contract every adapter meets, run against recorded answers replayed by a loopback
 // mock. Timeouts are scaled down: the client's default timeout stands in for the 10 s default.
+// Every case runs once per line terminator a server may legally send (LF, CRLF, lone CR).
 
-describe.each(HARNESSES)('$name contract', (harness) => {
+const CASES = HARNESSES.flatMap((harness) =>
+  LINE_ENDINGS.map((ending) => ({ harness, ending, label: `${harness.name} (${ending.name})` })),
+);
+
+describe.each(CASES)('$label contract', ({ harness, ending }) => {
   let server: MockServer;
   let http: SafeHttpClient;
 
@@ -39,7 +46,8 @@ describe.each(HARNESSES)('$name contract', (harness) => {
     await server.close();
   });
 
-  const frames = (): string[] => framesOf(fixture(harness.streamFixture));
+  const recorded = (name: string): string => withLineEnding(fixture(name), ending.eol);
+  const frames = (): string[] => framesOf(recorded(harness.streamFixture));
   const routeStream = (options: Partial<Parameters<typeof replay>[0]> = {}): void => {
     server.route(
       harness.streamRoute,
@@ -92,7 +100,7 @@ describe.each(HARNESSES)('$name contract', (harness) => {
       harness.streamRoute,
       replay({
         contentType: harness.contentType,
-        frames: framesOf(fixture(harness.noUsageFixture)),
+        frames: framesOf(recorded(harness.noUsageFixture)),
       }),
     );
     const provider = harness.build({ http, origin: server.origin });

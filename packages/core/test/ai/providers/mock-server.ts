@@ -81,9 +81,30 @@ export function fixture(name: string): string {
   return readFileSync(new URL(name, FIXTURES), 'utf8');
 }
 
+/** Line terminators a server may legally send: SSE allows all three, NDJSON lines may end in CRLF. */
+export const LINE_ENDINGS = [
+  { name: 'LF', eol: '\n' },
+  { name: 'CRLF', eol: '\r\n' },
+  { name: 'CR', eol: '\r' },
+] as const;
+
+export type LineEnding = (typeof LINE_ENDINGS)[number]['eol'];
+
+/** Rewrites every line terminator (CRLF, CR or LF) of a recorded stream to `eol`. */
+export function withLineEnding(raw: string, eol: LineEnding): string {
+  return raw.replace(/\r\n|\r|\n/g, eol);
+}
+
+/** The line terminator a recorded stream uses. */
+function lineEndingOf(raw: string): LineEnding {
+  if (raw.includes('\r\n')) return '\r\n';
+  return raw.includes('\r') ? '\r' : '\n';
+}
+
 /** Splits a recorded stream into the frames the server sent: SSE events or NDJSON lines. */
 export function framesOf(raw: string): string[] {
-  const separator = raw.includes('\n\n') ? '\n\n' : '\n';
+  const eol = lineEndingOf(raw);
+  const separator = raw.includes(eol + eol) ? eol + eol : eol;
   return raw
     .split(separator)
     .filter((frame) => frame !== '')
