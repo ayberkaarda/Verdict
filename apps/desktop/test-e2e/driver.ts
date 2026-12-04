@@ -22,16 +22,24 @@ export interface PageDriver {
 
 const POLL_MS = 100;
 
-/** Polls `read` until `accept` holds for its value; returns the value. */
+/**
+ * Polls `read` until `accept` holds for its value; returns the value. `abort` is checked before
+ * every poll: a reason from it ends the wait at once (for example, the app exited).
+ */
 export async function waitFor<T>(
   what: string,
   read: () => Promise<T>,
   accept: (value: T) => boolean,
   timeoutMs = 30_000,
+  abort?: () => string | undefined,
 ): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let last: T | undefined;
   for (;;) {
+    const reason = abort?.();
+    if (reason !== undefined) {
+      throw new Error(`gave up waiting for ${what}: ${reason}`);
+    }
     try {
       last = await read();
       if (accept(last)) {

@@ -1,5 +1,12 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -91,13 +98,43 @@ async function freePort(): Promise<number> {
   });
 }
 
-function logStream(name: string) {
+/** Bytes of a child's combined output kept in memory for failure reports. */
+const OUTPUT_TAIL_BYTES = 16 * 1024;
+
+/**
+ * Sends a child's stdout and stderr to `.orchestra/logs/<name>` and keeps their tail in memory;
+ * returns a reader for that tail.
+ */
+function captureOutput(child: ChildProcess, name: string): () => string {
   mkdirSync(logDir, { recursive: true });
-  return createWriteStream(join(logDir, name));
+  const log = createWriteStream(join(logDir, name));
+  let tail = '';
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.on('data', (chunk: Buffer) => {
+      log.write(chunk);
+      tail = (tail + chunk.toString('utf8')).slice(-OUTPUT_TAIL_BYTES);
+    });
+  }
+  child.once('close', () => {
+    log.end();
+  });
+  return () => tail;
+}
+
+/** Tracks a child's end (exit, or a failed spawn); returns a reader for the reason, if any. */
+function watchExit(child: ChildProcess, name: string): () => string | undefined {
+  let reason: string | undefined;
+  child.once('error', (error) => {
+    reason = `${name} could not be started: ${error.message}`;
+  });
+  child.once('exit', (code, signal) => {
+    reason ??= `${name} exited with ${code === null ? `signal ${String(signal)}` : `code ${String(code)}`}`;
+  });
+  return () => reason;
 }
 
 function stopProcess(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null) {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();
   }
   return new Promise((resolveStop) => {
@@ -118,6 +155,85 @@ function stopProcess(child: ChildProcess): Promise<void> {
 }
 
 /**
+ * What a failed Windows start leaves to look at: the host's integrity level (WebView2 150+
+ * ignores `WEBVIEW2_*` environment overrides for an elevated host), the WebView2 runtime, its
+ * policies, the WebView2 browser processes and their switches, and the profile directory.
+ */
+function windowsDiagnostics(pid: number | undefined, profile: string): string {
+  const script = `
+$ErrorActionPreference = 'Continue'
+$label = & "$env:SystemRoot\\System32\\whoami.exe" /groups | Select-String -Pattern 'S-1-16-\\d+' | Select-Object -First 1
+$levels = @{ 'S-1-16-4096' = 'Low'; 'S-1-16-8192' = 'Medium'; 'S-1-16-12288' = 'High (elevated)'; 'S-1-16-16384' = 'System' }
+"host integrity: $(if ($label) { $sid = $label.Matches[0].Value; "$($levels[$sid]) $sid" } else { 'unknown' })"
+$client = 'Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+foreach ($key in "HKLM:\\SOFTWARE\\WOW6432Node\\$client", "HKCU:\\Software\\$client") {
+  $pv = (Get-ItemProperty -Path $key -Name pv -ErrorAction SilentlyContinue).pv
+  "webview2 runtime at $($key): $(if ($pv) { $pv } else { 'none' })"
+}
+foreach ($key in 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2', 'HKCU:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2') {
+  if (Test-Path $key) { "policy $($key):"; Get-ChildItem -Path $key -Recurse | Out-String -Width 400 }
+}
+$app = Get-CimInstance Win32_Process -Filter "ProcessId=$env:VERDICT_DIAG_PID" -ErrorAction SilentlyContinue
+"app process $($env:VERDICT_DIAG_PID): $(if ($app) { 'running' } else { 'gone' })"
+$browsers = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'")
+"msedgewebview2 processes: $($browsers.Count)"
+$udf = $env:VERDICT_DIAG_PROFILE
+$ours = $browsers | Where-Object {
+  $_.CommandLine -notmatch '--type=' -and
+  ($_.ParentProcessId -eq [int]$env:VERDICT_DIAG_PID -or $_.CommandLine.Contains($udf))
+}
+foreach ($browser in $ours) {
+  "browser pid=$($browser.ProcessId) parent=$($browser.ParentProcessId): $($browser.CommandLine)"
+}
+"profile $($udf):"
+if (Test-Path $udf) {
+  Get-ChildItem -Path $udf -Depth 1 -Name | Select-Object -First 40 | ForEach-Object { "  $_" }
+  Get-ChildItem -Path $udf -Recurse -Filter DevToolsActivePort -ErrorAction SilentlyContinue |
+    ForEach-Object { "DevToolsActivePort ($($_.FullName)): $((Get-Content $_.FullName) -join ' ')" }
+  $dumps = @(Get-ChildItem -Path $udf -Recurse -Filter *.dmp -ErrorAction SilentlyContinue)
+  "crash dumps: $($dumps.Count)"
+} else { '  (missing)' }
+`;
+  try {
+    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        VERDICT_DIAG_PID: String(pid ?? 0),
+        VERDICT_DIAG_PROFILE: profile,
+      },
+    });
+  } catch (error) {
+    return `diagnostics failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/**
+ * Turns a failed start into one error that carries the child's exit, its output tail and any
+ * platform diagnostics, and writes the same report to `.orchestra/logs/<reportName>`.
+ */
+function startFailure(
+  error: unknown,
+  reportName: string,
+  sections: Record<string, string | undefined>,
+): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  const report = Object.entries(sections)
+    .map(
+      ([title, body]) =>
+        `--- ${title}\n${body === undefined || body === '' ? '(none)' : body.trimEnd()}`,
+    )
+    .join('\n');
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(join(logDir, reportName), `${message}\n${report}\n`);
+  return new Error(`${message}\n(report: .orchestra/logs/${reportName})\n${report}`, {
+    cause: error,
+  });
+}
+
+/**
  * Prepares the shared test database: the CLI opens and migrates it in `dataDir`, exactly the
  * file the sidecar opens later.
  */
@@ -133,33 +249,47 @@ export async function launchApp(dataDir: string): Promise<RunningApp> {
   if (!existsSync(appBinary)) {
     throw new Error(`${appBinary} is missing: run \`pnpm test:e2e\` (it builds it first)`);
   }
-  const scratch = mkdtempSync(join(tmpdir(), 'verdict-e2e-webview-'));
-  const env = {
-    ...process.env,
-    VERDICT_E2E_DATA_DIR: dataDir,
-    // A fresh WebView2 profile, so no stored permission decision can answer for the shell.
-    WEBVIEW2_USER_DATA_FOLDER: scratch,
-  };
+  const env = { ...process.env, VERDICT_E2E_DATA_DIR: dataDir };
 
   if (process.platform === 'win32') {
+    // A fresh WebView2 profile, so no stored permission decision can answer for the shell.
+    const profile = mkdtempSync(join(tmpdir(), 'verdict-e2e-webview-'));
     const port = await freePort();
+    // The shell hands the port and the profile to WebView2 itself: WebView2 150+ ignores the
+    // `WEBVIEW2_*` environment overrides when the host runs elevated, as on hosted CI runners.
     const app = spawn(appBinary, [], {
-      env: { ...env, VERDICT_E2E_CDP_PORT: String(port) },
+      env: {
+        ...env,
+        VERDICT_E2E_CDP_PORT: String(port),
+        VERDICT_E2E_WEBVIEW_DATA_DIR: profile,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    const log = logStream('e2e-app-windows.log');
-    app.stdout.pipe(log);
-    app.stderr.pipe(log);
+    const output = captureOutput(app, 'e2e-app-windows.log');
+    const exited = watchExit(app, 'the app');
     const endpoint = `http://127.0.0.1:${String(port)}`;
-    await waitFor(
-      'the WebView2 debugging endpoint',
-      async () => (await fetch(`${endpoint}/json/version`)).ok,
-      (ok) => ok,
-      90_000,
-    );
     const origin = 'http://tauri.localhost';
-    const driver = await CdpDriver.connect(endpoint, origin);
+    let driver: CdpDriver;
+    try {
+      await waitFor(
+        'the WebView2 debugging endpoint',
+        async () => (await fetch(`${endpoint}/json/version`)).ok,
+        (ok) => ok,
+        90_000,
+        exited,
+      );
+      driver = await CdpDriver.connect(endpoint, origin);
+    } catch (error) {
+      const failure = startFailure(error, 'e2e-diagnostics-windows.txt', {
+        'app exit': exited() ?? 'still running',
+        'webview2 state': windowsDiagnostics(app.pid, profile),
+        'app output (tail)': output(),
+      });
+      await stopProcess(app);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+      throw failure;
+    }
     const pid = app.pid;
     if (pid === undefined) {
       throw new Error('the app did not start');
@@ -172,7 +302,7 @@ export async function launchApp(dataDir: string): Promise<RunningApp> {
       stop: async () => {
         await driver.close().catch(() => undefined);
         await stopProcess(app);
-        rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+        rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
       },
     };
   }
@@ -185,17 +315,27 @@ export async function launchApp(dataDir: string): Promise<RunningApp> {
     ['--port', String(port), '--native-port', String(nativePort)],
     { env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
-  const log = logStream('e2e-app-linux.log');
-  tauriDriver.stdout.pipe(log);
-  tauriDriver.stderr.pipe(log);
+  const output = captureOutput(tauriDriver, 'e2e-app-linux.log');
+  const exited = watchExit(tauriDriver, 'tauri-driver');
   const endpoint = `http://127.0.0.1:${String(port)}`;
-  await waitFor(
-    'tauri-driver',
-    async () => (await fetch(`${endpoint}/status`)).ok,
-    (ok) => ok,
-    30_000,
-  );
-  const driver = await WebDriverDriver.connect(endpoint, appBinary);
+  let driver: WebDriverDriver;
+  try {
+    await waitFor(
+      'tauri-driver',
+      async () => (await fetch(`${endpoint}/status`)).ok,
+      (ok) => ok,
+      30_000,
+      exited,
+    );
+    driver = await WebDriverDriver.connect(endpoint, appBinary);
+  } catch (error) {
+    const failure = startFailure(error, 'e2e-diagnostics-linux.txt', {
+      'tauri-driver exit': exited() ?? 'still running',
+      'tauri-driver and app output (tail)': output(),
+    });
+    await stopProcess(tauriDriver);
+    throw failure;
+  }
   return {
     driver,
     dataDir,
@@ -204,7 +344,6 @@ export async function launchApp(dataDir: string): Promise<RunningApp> {
     stop: async () => {
       await driver.close().catch(() => undefined);
       await stopProcess(tauriDriver);
-      rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
     },
   };
 }
