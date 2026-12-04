@@ -1,0 +1,277 @@
+import { gzipSync } from 'node:zlib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  isLoopbackAddress,
+  OriginSet,
+  SafeHttpClient,
+  SafeHttpError,
+  type HostResolver,
+  type SafeHttpClientOptions,
+} from '../../src/network/index.js';
+import { redirect, startServer, type TestServer } from './servers.js';
+
+let app: TestServer;
+let foreign: TestServer;
+const clients: SafeHttpClient[] = [];
+
+const MB = 1024 * 1024;
+
+beforeAll(async () => {
+  foreign = await startServer((_req, res) => {
+    res.end('foreign');
+  });
+  app = await startServer((req, res) => {
+    const path = req.url ?? '';
+    if (path === '/ok') {
+      res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': 'a=1' });
+      res.end('hello');
+    } else if (path === '/redirect-foreign') {
+      redirect(res, `${foreign.origin}/landing`);
+    } else if (path.startsWith('/hop/')) {
+      const n = Number(path.slice('/hop/'.length));
+      if (n > 0) redirect(res, `/hop/${String(n - 1)}`);
+      else res.end('end');
+    } else if (path === '/post-redirect') {
+      redirect(res, '/ok', 303);
+    } else if (path === '/big-declared') {
+      res.writeHead(200, { 'content-length': String(2 * MB) });
+      res.end(Buffer.alloc(2 * MB));
+    } else if (path === '/big-chunked') {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      const chunk = Buffer.alloc(64 * 1024);
+      let sent = 0;
+      const pump = (): void => {
+        while (sent < 4 * MB && !res.destroyed) {
+          sent += chunk.length;
+          if (!res.write(chunk)) {
+            res.once('drain', pump);
+            return;
+          }
+        }
+        res.end();
+      };
+      pump();
+    } else if (path === '/gzip-bomb') {
+      const body = gzipSync(Buffer.alloc(5 * MB));
+      res.writeHead(200, { 'content-encoding': 'gzip', 'content-length': String(body.length) });
+      res.end(body);
+    } else if (path === '/gzip') {
+      const body = gzipSync(Buffer.from('compressed hello'));
+      res.writeHead(200, { 'content-encoding': 'gzip' });
+      res.end(body);
+    } else if (path === '/hang') {
+      // Never answers.
+    } else if (path === '/drip') {
+      res.writeHead(200);
+      const timer = setInterval(() => {
+        if (res.destroyed) clearInterval(timer);
+        else res.write('x');
+      }, 50);
+      res.on('close', () => {
+        clearInterval(timer);
+      });
+    } else {
+      res.end('default');
+    }
+  });
+}, 30_000);
+
+afterAll(async () => {
+  await Promise.all(clients.map((c) => c.close()));
+  await Promise.all([app.close(), foreign.close()]);
+});
+
+function client(options: Partial<SafeHttpClientOptions> = {}): SafeHttpClient {
+  const created = new SafeHttpClient({ allowedOrigins: new OriginSet([app.origin]), ...options });
+  clients.push(created);
+  return created;
+}
+
+async function failure(promise: Promise<unknown>): Promise<SafeHttpError> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof SafeHttpError) return error;
+    throw error;
+  }
+  throw new Error('expected a SafeHttpError');
+}
+
+describe('isLoopbackAddress', () => {
+  it.each([
+    ['127.0.0.1', true],
+    ['127.8.9.10', true],
+    ['::1', true],
+    ['[::1]', true],
+    ['::ffff:127.0.0.1', true],
+    ['10.0.0.1', false],
+    ['203.0.113.10', false],
+    ['::ffff:10.0.0.1', false],
+    ['0.0.0.0', false],
+    ['::', false],
+    ['localhost', false],
+  ])('%s -> %s', (address, expected) => {
+    expect(isLoopbackAddress(address)).toBe(expected);
+  });
+});
+
+describe('SafeHttpClient', () => {
+  it('fetches from an allowed origin without sending cookies', async () => {
+    const response = await client().get(`${app.origin}/ok`, {
+      headers: { Cookie: 'session=secret' },
+    });
+    expect(response.status).toBe(200);
+    expect(response.text()).toBe('hello');
+    expect(response.headers['content-type']).toBe('text/plain');
+    expect(app.requests.at(-1)?.cookie).toBeUndefined();
+  });
+
+  it('refuses an origin outside the allowed set before connecting', async () => {
+    const before = foreign.requests.length;
+    const error = await failure(client().get(`${foreign.origin}/x`));
+    expect(error.code).toBe('origin_not_allowed');
+    expect(foreign.requests.length).toBe(before);
+  });
+
+  it.each(['ftp://127.0.0.1/', 'file:///etc/passwd', 'not a url', 'http://u:p@127.0.0.1/'])(
+    'refuses %j',
+    async (url) => {
+      expect((await failure(client().get(url))).code).toBe('invalid_url');
+    },
+  );
+
+  it('refuses a redirect to a foreign origin', async () => {
+    const error = await failure(client().get(`${app.origin}/redirect-foreign`));
+    expect(error.code).toBe('origin_not_allowed');
+    expect(foreign.requests.filter((r) => r.url === '/landing')).toHaveLength(0);
+  });
+
+  it('follows up to 3 redirects within the allowed set and records them', async () => {
+    const response = await client().get(`${app.origin}/hop/3`);
+    expect(response.text()).toBe('end');
+    expect(response.url).toBe(`${app.origin}/hop/0`);
+    expect(response.redirects).toEqual([
+      `${app.origin}/hop/3`,
+      `${app.origin}/hop/2`,
+      `${app.origin}/hop/1`,
+    ]);
+  });
+
+  it('refuses a fourth redirect', async () => {
+    expect((await failure(client().get(`${app.origin}/hop/4`))).code).toBe('too_many_redirects');
+  });
+
+  it('turns a POST into a GET on 303', async () => {
+    const response = await client().request({
+      url: `${app.origin}/post-redirect`,
+      method: 'POST',
+      body: 'x=1',
+    });
+    expect(response.status).toBe(200);
+    expect(app.requests.at(-1)).toMatchObject({ method: 'GET', url: '/ok' });
+  });
+
+  it('decodes gzip bodies', async () => {
+    expect((await client().get(`${app.origin}/gzip`)).text()).toBe('compressed hello');
+  });
+
+  it('reads no body for HEAD', async () => {
+    const response = await client().request({ url: `${app.origin}/gzip`, method: 'HEAD' });
+    expect(response.status).toBe(200);
+    expect(response.body).toHaveLength(0);
+  });
+
+  describe('size caps', () => {
+    it('refuses a declared length over the cap', async () => {
+      const error = await failure(
+        client({ maxResponseBytes: MB }).get(`${app.origin}/big-declared`),
+      );
+      expect(error.code).toBe('response_too_large');
+    });
+
+    it('aborts a streamed body at the cap', async () => {
+      const error = await failure(
+        client({ maxResponseBytes: MB }).get(`${app.origin}/big-chunked`),
+      );
+      expect(error.code).toBe('response_too_large');
+    });
+
+    it('caps the decompressed size', async () => {
+      const error = await failure(client({ maxResponseBytes: MB }).get(`${app.origin}/gzip-bomb`));
+      expect(error.code).toBe('response_too_large');
+    });
+
+    it('accepts a body under a per-request cap', async () => {
+      const response = await client().get(`${app.origin}/big-chunked`, {
+        maxResponseBytes: 5 * MB,
+      });
+      expect(response.body.length).toBe(4 * MB);
+    });
+  });
+
+  describe('time caps', () => {
+    it('times out a server that never answers', async () => {
+      const start = Date.now();
+      const error = await failure(client({ timeoutMs: 300 }).get(`${app.origin}/hang`));
+      expect(error.code).toBe('timeout');
+      expect(Date.now() - start).toBeLessThan(3000);
+    });
+
+    it('times out a body that never ends', async () => {
+      const start = Date.now();
+      const error = await failure(client({ timeoutMs: 400 }).get(`${app.origin}/drip`));
+      expect(error.code).toBe('timeout');
+      expect(Date.now() - start).toBeLessThan(3000);
+    });
+
+    it('reports a caller abort', async () => {
+      const controller = new AbortController();
+      const pending = client().get(`${app.origin}/hang`, { signal: controller.signal });
+      controller.abort();
+      expect((await failure(pending)).code).toBe('aborted');
+    });
+  });
+
+  describe('connected address', () => {
+    const resolveTo =
+      (address: string): HostResolver =>
+      () =>
+        Promise.resolve([{ address, family: 4 }]);
+
+    it('refuses a *.localhost name that resolves to a non-loopback address', async () => {
+      const before = app.requests.length;
+      const http = client({
+        allowedOrigins: new OriginSet([`http://app.localhost:${String(app.port)}`]),
+        resolveHost: resolveTo('203.0.113.10'),
+      });
+      const error = await failure(http.get(`http://app.localhost:${String(app.port)}/ok`));
+      expect(error.code).toBe('address_not_allowed');
+      expect(app.requests.length).toBe(before);
+    });
+
+    it('accepts a *.localhost name that resolves to loopback', async () => {
+      const http = client({
+        allowedOrigins: new OriginSet([`http://app.localhost:${String(app.port)}`]),
+        resolveHost: resolveTo('127.0.0.1'),
+      });
+      const response = await http.get(`http://app.localhost:${String(app.port)}/ok`);
+      expect(response.text()).toBe('hello');
+      expect(app.requests.at(-1)?.headers.host).toBe(`app.localhost:${String(app.port)}`);
+    });
+
+    it('refuses any non-loopback address for a loopback-only caller', async () => {
+      const http = client({
+        allowedOrigins: new OriginSet([
+          `http://models.example:${String(app.port)}`,
+          'http://203.0.113.10:80',
+        ]),
+        loopbackOnly: true,
+        resolveHost: resolveTo('203.0.113.10'),
+      });
+      expect((await failure(http.get(`http://models.example:${String(app.port)}/`))).code).toBe(
+        'address_not_allowed',
+      );
+      expect((await failure(http.get('http://203.0.113.10/'))).code).toBe('address_not_allowed');
+    });
+  });
+});
