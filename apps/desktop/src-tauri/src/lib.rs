@@ -41,7 +41,7 @@ pub const ENGINE_EVENT: &str = "engine://event";
 pub const ENGINE_STATUS: &str = "engine://status";
 
 /// Extra Chromium arguments WebView2 reads from the environment. A debugging port in it would
-/// expose the privileged `main` renderer, so only the E2E build ever sets it.
+/// expose the privileged `main` renderer, so the shell never lets it through.
 pub const WEBVIEW2_ARGUMENTS_VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
 
 /// Environment variables that open a debugging channel into WebView2; removed at start-up.
@@ -52,9 +52,19 @@ pub const WEBVIEW2_DEBUGGING_VARS: [&str; 2] =
 pub const E2E_CDP_PORT_VAR: &str = "VERDICT_E2E_CDP_PORT";
 /// E2E build only: overrides the app data directory handed to the engine.
 pub const E2E_DATA_DIR_VAR: &str = "VERDICT_E2E_DATA_DIR";
+/// E2E build only: the WebView2 profile directory (a fresh one per test run).
+pub const E2E_WEBVIEW_DATA_DIR_VAR: &str = "VERDICT_E2E_WEBVIEW_DATA_DIR";
 
-/// Removes every inherited WebView2 debugging switch. In the E2E build, then enables remote
-/// debugging on the port in `VERDICT_E2E_CDP_PORT` (if it is a valid port number).
+/// The browser arguments wry passes to WebView2 by default. A window that sets its own
+/// arguments replaces these, so it has to repeat them.
+const WRY_DEFAULT_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
+/// Removes every inherited WebView2 debugging switch.
+///
+/// The E2E build does not open its debugging port through the environment: WebView2 150 and
+/// later ignores `WEBVIEW2_*` environment overrides when the host runs elevated (as it does on
+/// hosted CI runners), so the port is passed to the window builder instead (see `setup`).
 ///
 /// # Safety
 ///
@@ -65,18 +75,13 @@ pub unsafe fn sanitize_environment() {
         // SAFETY: the caller guarantees the process is still single-threaded.
         unsafe { std::env::remove_var(name) };
     }
-    if cfg!(feature = "e2e")
-        && let Some(arguments) = e2e_webview_arguments(std::env::var_os(E2E_CDP_PORT_VAR))
-    {
-        // SAFETY: as above.
-        unsafe { std::env::set_var(WEBVIEW2_ARGUMENTS_VAR, arguments) };
-    }
 }
 
-/// The WebView2 arguments of the E2E build for a requested debugging port.
+/// The WebView2 browser arguments of the E2E build for a requested debugging port: wry's
+/// defaults plus the port, or `None` unless the request is a valid, non-zero port number.
 fn e2e_webview_arguments(port: Option<std::ffi::OsString>) -> Option<String> {
     let port: u16 = port?.to_str()?.parse().ok()?;
-    (port != 0).then(|| format!("--remote-debugging-port={port}"))
+    (port != 0).then(|| format!("{WRY_DEFAULT_BROWSER_ARGS} --remote-debugging-port={port}"))
 }
 
 /// The answer to every permission request from the webview (camera, microphone, geolocation,
@@ -214,9 +219,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .find(|window| window.label == MAIN_LABEL)
         .cloned()
         .ok_or("the main window is not configured")?;
-    WebviewWindowBuilder::from_config(&handle, &window_config)?
+    let mut builder = WebviewWindowBuilder::from_config(&handle, &window_config)?
         // The E2E build never shows its window.
-        .visible(window_config.visible && !cfg!(feature = "e2e"))
+        .visible(window_config.visible && !cfg!(feature = "e2e"));
+    if cfg!(feature = "e2e") {
+        // Passed to WebView2 directly: an elevated host ignores the environment overrides.
+        if let Some(arguments) = e2e_webview_arguments(std::env::var_os(E2E_CDP_PORT_VAR)) {
+            builder = builder.additional_browser_args(&arguments);
+        }
+        if let Some(profile) = std::env::var_os(E2E_WEBVIEW_DATA_DIR_VAR) {
+            builder = builder.data_directory(PathBuf::from(profile));
+        }
+    }
+    builder
         // Installed at creation, before any content can ask.
         .on_permission_request(|_, kind| permission_response(&kind))
         .on_navigation(move |url| {
@@ -298,8 +313,10 @@ mod tests {
     #[test]
     fn only_a_valid_e2e_port_becomes_a_debugging_argument() {
         assert_eq!(
-            e2e_webview_arguments(Some("9333".into())).as_deref(),
-            Some("--remote-debugging-port=9333")
+            e2e_webview_arguments(Some("9333".into())),
+            Some(format!(
+                "{WRY_DEFAULT_BROWSER_ARGS} --remote-debugging-port=9333"
+            ))
         );
         for invalid in ["", "0", "70000", "9333 --foo", "--remote-debugging-port=1"] {
             assert_eq!(
@@ -340,11 +357,8 @@ mod tests {
             .env(ENV_HELPER, "1")
             .env(WEBVIEW2_ARGUMENTS_VAR, "--remote-debugging-port=9333")
             .env("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "verdict-test")
-            // An E2E port request must not survive in a non-E2E build either.
-            .env(
-                E2E_CDP_PORT_VAR,
-                if cfg!(feature = "e2e") { "" } else { "9334" },
-            )
+            // An E2E port request never turns into a WebView2 variable, in any build.
+            .env(E2E_CDP_PORT_VAR, "9334")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
