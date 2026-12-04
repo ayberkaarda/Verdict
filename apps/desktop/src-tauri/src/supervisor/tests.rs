@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::test_support::{ProcessWatch, fixture, node};
+use crate::test_support::{KillOnDrop, ProcessWatch, fixture, node, parent_process, park_helper};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -278,9 +278,7 @@ fn run_pipe_helper(which: u8, after: Duration) {
     }
     std::thread::sleep(after);
     close_standard_handle(which);
-    loop {
-        std::thread::sleep(Duration::from_secs(60));
-    }
+    park_helper();
 }
 
 #[test]
@@ -469,13 +467,34 @@ async fn shutdown_sends_engine_shutdown_and_stops_the_sidecar() {
     assert!(!states.contains(&(EngineState::Crashed, 1)));
 }
 
-#[cfg(target_os = "linux")]
+/// Guards against a containment kill hitting the wrong target: the shell, its parent (`cargo`
+/// here, the user's session or a CI runner in real use) and an unrelated child of the shell
+/// survive an engine crash, the kill of its containment, the restart and the shutdown. On Linux
+/// the unrelated child shares the shell's process group, so this also proves that only the
+/// sidecar's own group is signalled.
 #[tokio::test]
-async fn an_unrelated_child_of_the_shell_survives_an_engine_restart() {
-    let mut unrelated = std::process::Command::new("sleep")
-        .arg("60")
-        .spawn()
-        .unwrap();
+async fn the_shell_its_parent_and_an_unrelated_child_survive_engine_restarts() {
+    let parent = parent_process();
+    assert!(!parent.is_gone(), "the parent of the test is running");
+    let mut unrelated = KillOnDrop::spawn(
+        std::process::Command::new(node())
+            .args([fixture("sidecar.mjs").into_os_string(), "grandchild".into()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+    #[cfg(unix)]
+    {
+        let pgid = |pid: u32| {
+            // SAFETY: plain syscall.
+            unsafe { libc::getpgid(libc::pid_t::try_from(pid).unwrap()) }
+        };
+        assert_eq!(
+            pgid(unrelated.0.id()),
+            pgid(std::process::id()),
+            "the unrelated child shares the shell's group"
+        );
+    }
     let (supervisor, recorder) = start(&[]);
     let tree = supervisor.call("fixture.spawnTree", None).await.unwrap();
     let group_member =
@@ -487,17 +506,16 @@ async fn an_unrelated_child_of_the_shell_survives_an_engine_restart() {
     recorder.running(2);
     assert!(
         group_member.wait_gone(TIMEOUT),
-        "the sidecar's group survived"
+        "the sidecar's containment survived"
     );
     assert!(
-        unrelated.try_wait().unwrap().is_none(),
+        unrelated.is_running(),
         "an unrelated child of the shell was killed"
     );
 
     supervisor.shutdown();
-    assert!(unrelated.try_wait().unwrap().is_none());
-    unrelated.kill().unwrap();
-    unrelated.wait().unwrap();
+    assert!(unrelated.is_running());
+    assert!(!parent.is_gone(), "the parent of the test was killed");
 }
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -630,4 +648,52 @@ async fn the_development_sidecar_answers_ping_and_shuts_down() {
     assert_eq!(states.last(), Some(&(EngineState::Stopped, 1)));
     assert!(!states.contains(&(EngineState::Crashed, 1)));
     let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+/// Forwards `chunks` through a fresh [`LineCap`] and returns what came out.
+fn capped(chunks: &[&[u8]]) -> Vec<u8> {
+    let mut cap = LineCap::default();
+    let mut out = Vec::new();
+    for chunk in chunks {
+        cap.forward(chunk, &mut out).unwrap();
+    }
+    out
+}
+
+#[test]
+fn forwarded_stderr_lines_up_to_the_cap_are_unchanged_across_chunks() {
+    let mut input = vec![b'a'; FORWARDED_LINE_BYTES];
+    input.extend_from_slice(b"\nshort\n\nlast without newline");
+    let (first, rest) = input.split_at(1000);
+    let (second, third) = rest.split_at(FORWARDED_LINE_BYTES - first.len());
+    assert_eq!(capped(&[first, second, third]), input);
+}
+
+#[test]
+fn a_forwarded_stderr_line_over_the_cap_is_cut_once_with_a_marker() {
+    let mut input = vec![b'e'; 4 * 1024 * 1024];
+    input.extend_from_slice(b"\nfixture crashing\n");
+    let chunks: Vec<&[u8]> = input.chunks(4096).collect();
+    let mut expected = vec![b'e'; FORWARDED_LINE_BYTES];
+    expected.extend_from_slice(TRUNCATION_MARKER);
+    expected.extend_from_slice(b"\nfixture crashing\n");
+    assert_eq!(capped(&chunks), expected);
+
+    // A line that fills the cap exactly in one chunk is cut when the next chunk continues it.
+    let exact = vec![b'x'; FORWARDED_LINE_BYTES];
+    let mut cut = exact.clone();
+    cut.extend_from_slice(TRUNCATION_MARKER);
+    cut.push(b'\n');
+    assert_eq!(capped(&[&exact, b"y\n"]), cut);
+}
+
+#[test]
+fn a_forwarded_stderr_line_is_never_cut_inside_a_utf8_character() {
+    let mut input = vec![b'a'; FORWARDED_LINE_BYTES - 1];
+    input.extend_from_slice("\u{e9}\u{e9}".as_bytes());
+    let out = capped(&[&input]);
+    let mut expected = vec![b'a'; FORWARDED_LINE_BYTES - 1];
+    expected.extend_from_slice(TRUNCATION_MARKER);
+    assert_eq!(out, expected);
+    assert!(std::str::from_utf8(&out).is_ok());
 }

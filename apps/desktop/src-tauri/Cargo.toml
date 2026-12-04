@@ -47,3 +47,7 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+
+# Tests only: finding the test process's parent (it must survive every containment kill).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp"] }
