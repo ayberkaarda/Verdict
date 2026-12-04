@@ -1,5 +1,8 @@
 import { eq } from 'drizzle-orm';
 import type { MethodHandlers, RunSummary } from '@verdict/shared';
+import { DbCalibrationCache } from '../ai/calibrator.js';
+import { DbSettingsStore, DynamicSecretSet } from '../ai/profiles/index.js';
+import { TestCredentialStore } from '../auth/credentials.js';
 import type { DatabaseService } from '../db/database.js';
 import { settings } from '../db/schema.js';
 import type { PhaseBudgets } from '../orchestrator/budgets.js';
@@ -11,11 +14,13 @@ import {
 import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
+import { createSecretStore, type SecretStore } from '../secrets/secret-store.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
 import { buildLaunchPreview } from '../trust/launch-preview.js';
 import { TrustChangedError, WorkspaceTrustStore } from '../trust/trust-store.js';
 import { readWorkspaceSecrets } from '../trust/workspace-secrets.js';
 import { ENGINE_VERSION } from '../version.js';
+import { ProviderService, type ProviderTransportFactory } from './providers.js';
 
 /** The contract methods core answers. `engine.shutdown` is lifecycle and stays with the host. */
 export type EngineHandlers = Omit<Required<MethodHandlers>, 'engine.shutdown'>;
@@ -57,6 +62,27 @@ export interface EngineRunOptions {
   readonly phaseBudgets?: Partial<PhaseBudgets>;
 }
 
+/** Configuration of the provider and test-credential methods (SPEC §3.5, §4.8, §10). */
+export interface EngineProviderOptions {
+  /**
+   * Where API keys and test credentials are kept. Default: the OS keyring (session-only memory
+   * without one), created on first use.
+   */
+  readonly secrets?: SecretStore | (() => Promise<SecretStore>);
+  /** Shared with the run redactor so every loaded key and credential is masked. */
+  readonly secretSink?: DynamicSecretSet;
+  /** HTTP client per provider endpoint; default `SafeHttpClient` pinned to the endpoint. */
+  readonly transport?: ProviderTransportFactory;
+  readonly machineId?: string;
+  /** Monotonic clock in ms (latency, throughput). */
+  readonly monotonic?: () => number;
+  readonly listTimeoutMs?: number;
+  readonly calibrationDeadlineMs?: number;
+  readonly idleTimeoutMs?: number;
+  /** Id source for custom profiles (tests). */
+  readonly newId?: () => string;
+}
+
 export interface EngineHandlerOptions {
   /** The open, migrated database the engine serves from. */
   readonly db: DatabaseService;
@@ -66,6 +92,20 @@ export interface EngineHandlerOptions {
   readonly now?: () => number;
   /** Run and workspace-trust methods; without it they answer with an error. */
   readonly runs?: EngineRunOptions;
+  /** Provider and test-credential methods; defaults apply when omitted. */
+  readonly providers?: EngineProviderOptions;
+}
+
+function secretsSource(
+  secrets: EngineProviderOptions['secrets'],
+): () => Promise<SecretStore> {
+  if (typeof secrets === 'function') {
+    let store: Promise<SecretStore> | undefined;
+    return () => (store ??= secrets());
+  }
+  if (secrets !== undefined) return () => Promise.resolve(secrets);
+  let store: Promise<SecretStore> | undefined;
+  return () => (store ??= createSecretStore());
 }
 
 function unavailable(): Promise<never> {
@@ -88,6 +128,29 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
   const promptRedactor = () => createRedactor({ dynamicSecrets: [...promptSecrets] });
   const orchestrator =
     runs === undefined ? undefined : createOrchestrator(db, trust, runs, promptRedactor);
+  const providerOptions = options.providers ?? {};
+  const secrets = secretsSource(providerOptions.secrets);
+  const providers = new ProviderService({
+    settings: new DbSettingsStore(db),
+    secrets,
+    calibrationCache: new DbCalibrationCache(db),
+    secretSink: providerOptions.secretSink ?? new DynamicSecretSet(),
+    now,
+    ...(providerOptions.transport === undefined ? {} : { transport: providerOptions.transport }),
+    ...(providerOptions.machineId === undefined ? {} : { machineId: providerOptions.machineId }),
+    ...(providerOptions.monotonic === undefined ? {} : { monotonic: providerOptions.monotonic }),
+    ...(providerOptions.listTimeoutMs === undefined
+      ? {}
+      : { listTimeoutMs: providerOptions.listTimeoutMs }),
+    ...(providerOptions.calibrationDeadlineMs === undefined
+      ? {}
+      : { calibrationDeadlineMs: providerOptions.calibrationDeadlineMs }),
+    ...(providerOptions.idleTimeoutMs === undefined
+      ? {}
+      : { idleTimeoutMs: providerOptions.idleTimeoutMs }),
+    ...(providerOptions.newId === undefined ? {} : { newId: providerOptions.newId }),
+  });
+  const credentials = async () => new TestCredentialStore(await secrets(), providers.secretSink);
 
   const allowNonLoopback = (): boolean => {
     const row = db.db
@@ -177,6 +240,33 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       }
       return trustStatus(path);
     },
+
+    'engine.providers.list': async () => ({ profiles: await providers.list() }),
+    'engine.providers.save': (draft) => providers.save(draft),
+    'engine.providers.setKey': ({ profileId, key, origin }) =>
+      providers.setKey(profileId, key, origin),
+    'engine.providers.removeKey': ({ profileId }) => providers.removeKey(profileId),
+    'engine.providers.models': async ({ profileId }) => ({
+      models: await providers.models(profileId),
+    }),
+    'engine.providers.test': ({ profileId, model }) => providers.test(profileId, model),
+    'engine.providers.roles.get': () => providers.roles(),
+    'engine.providers.roles.set': (roles) => providers.setRoles(roles),
+    'engine.providers.consent.status': ({ origin }) =>
+      Promise.resolve(providers.consentStatus(origin)),
+    'engine.providers.consent.grant': ({ origin }) =>
+      Promise.resolve().then(() => providers.grantConsent(origin)),
+    'engine.providers.consent.revoke': ({ origin }) =>
+      Promise.resolve().then(() => providers.revokeConsent(origin)),
+    'engine.providers.recalibrate': ({ profileId, model }) =>
+      providers.recalibrate(profileId, model),
+    'engine.providers.calibration.get': ({ profileId, model }) =>
+      Promise.resolve().then(() => providers.calibration(profileId, model)),
+
+    'engine.auth.credentials.get': async () => (await credentials()).status(),
+    'engine.auth.credentials.set': async ({ username, password }) =>
+      (await credentials()).set({ username, password }),
+    'engine.auth.credentials.clear': async () => (await credentials()).clear(),
   };
 }
 
