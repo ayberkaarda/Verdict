@@ -49,7 +49,7 @@ import {
   type LoginSpec,
 } from '../auth/bootstrap.js';
 import type { TestCredentials, TestCredentialSource } from '../auth/credentials.js';
-import type { HealRecord, StepFingerprint } from '../browser/index.js';
+import type { CrawlResult, HealRecord, StepFingerprint } from '../browser/index.js';
 import { defaultWorkerCount } from '../browser/pool.js';
 import type { DatabaseService } from '../db/database.js';
 import { SpecStore, type KeptSpec, type SpecIdentity } from '../memory/index.js';
@@ -105,6 +105,8 @@ import {
   type AttachTarget,
 } from './run-helpers.js';
 import { RunStore, type EvidenceRecord, type PageRecord, type ResultRecord } from './run-store.js';
+import { BlockedIdentities } from './spec-identity.js';
+import { webRootsFor } from './web-roots.js';
 import type {
   AppStage,
   AuthStage,
@@ -523,6 +525,8 @@ class RunExecution {
   private readonly specStore: SpecStore;
   /** Kept specs of the project, for the generator and validator (SPEC §3.4). */
   private keptIdentities: readonly SpecIdentity[] = [];
+  /** Identities of the project's kept and retired specs, refused to new specs. */
+  private readonly blockedIdentities = new BlockedIdentities();
   /** Failed results waiting for ANALYZING. */
   private readonly candidates: AnalysisCandidate[] = [];
   private readonly findings: FindingSummary[] = [];
@@ -956,6 +960,7 @@ class RunExecution {
     const baseUrl = new URL(entryUrl).origin;
     const maxTests = BUDGETS[this.init.mode].maxTests;
     let capLogged = false;
+    let lifecycleLogged = false;
 
     let wake: (() => void) | undefined;
     const notify = (): void => {
@@ -989,9 +994,24 @@ class RunExecution {
       }
     };
 
-    /** One test cap for the run, smoke and generated specs together (SPEC §3.1). */
-    const admit = (spec: TestSpec): boolean => {
+    /**
+     * One test cap for the run, smoke and generated specs together (SPEC §3.1). A new spec (any
+     * but a kept one scheduled for regression) is not admitted under the identity, slug or
+     * normalised steps, of a kept or retired spec of the project (SPEC §3.4): a retired spec does
+     * not run again until it is reactivated, and a kept one runs only as itself.
+     */
+    const admit = (spec: TestSpec, kept = false): boolean => {
       if (this.slugs.has(spec.slug)) return false;
+      if (!kept && this.isBlockedIdentity(spec)) {
+        if (!lifecycleLogged) {
+          lifecycleLogged = true;
+          this.log(
+            'info',
+            'a spec matching a kept or retired spec of the project is not admitted as a new spec',
+          );
+        }
+        return false;
+      }
       if (this.acceptedTests >= maxTests) {
         if (!capLogged) {
           capLogged = true;
@@ -1067,7 +1087,7 @@ class RunExecution {
     // Regression first: the kept specs of the project run before any new spec (SPEC §3.4) and
     // take their share of the one test cap.
     for (const kept of this.loadKeptSpecs()) {
-      if (!admit(kept.spec)) continue;
+      if (!admit(kept.spec, true)) continue;
       this.regression.kept += 1;
       route({ spec: kept.spec, settled: false, kept: { revisionId: kept.revisionId } });
     }
@@ -1174,7 +1194,7 @@ class RunExecution {
       );
       for (const page of result.pages) onPage(page);
       if (result.cancelled && !this.work.aborted) this.crawlCutOff(runSignal);
-      else if (!result.cancelled) this.retireGoneRoutes();
+      else if (!result.cancelled) this.retireGoneRoutes(result);
     } catch (error) {
       if (this.work.aborted) {
         this.skipQueued('run stopped');
@@ -1390,8 +1410,25 @@ class RunExecution {
     return out;
   }
 
+  /** Whether `spec`, as it would be stored, has the identity of a kept or retired spec. */
+  private isBlockedIdentity(spec: TestSpec): boolean {
+    try {
+      const stored = redactBySchema(TestSpecSchema, spec, this.redactor);
+      return this.blockedIdentities.has(stored.slug, stored.steps);
+    } catch {
+      return this.blockedIdentities.has(spec.slug, spec.steps);
+    }
+  }
+
   /** Kept specs of the project in scheduling order; never throws (SPEC §3.4). */
   private loadKeptSpecs(): KeptSpec[] {
+    try {
+      for (const stored of this.init.store.lifecycleSpecs(this.init.projectId)) {
+        this.blockedIdentities.add(stored.slug, stored.spec.steps);
+      }
+    } catch (error) {
+      this.log('warn', `spec lifecycle states could not be loaded: ${message(error)}`);
+    }
     try {
       const kept = this.specStore.keptSpecsFor(this.init.projectId);
       this.keptIdentities = kept.map(({ spec }) => ({
@@ -1411,10 +1448,27 @@ class RunExecution {
 
   /**
    * Retires specs whose `goto` path no longer matches a discovered route or a crawled page
-   * (SPEC §3.4). Only after a complete crawl of a project whose routes were discovered.
+   * (SPEC §3.4). Only after a complete crawl of a project whose routes were discovered: a crawl
+   * that left links unvisited at its page limit, reached its depth limit or failed to load a page
+   * may have missed a route that still exists, so nothing is retired after it.
    */
-  private retireGoneRoutes(): void {
+  private retireGoneRoutes(crawl: CrawlResult): void {
     if (this.routes.length === 0) return;
+    const incomplete =
+      crawl.skippedByLimit > 0
+        ? 'it left links unvisited at its page limit'
+        : crawl.pages.some((page) => page.depth >= CRAWL_MAX_DEPTH)
+          ? 'it reached its depth limit'
+          : crawl.pages.some((page) => page.navigationError !== null)
+            ? 'a page failed to load'
+            : null;
+    if (incomplete !== null) {
+      this.log(
+        'info',
+        `no spec retired for a vanished route: the crawl is incomplete (${incomplete})`,
+      );
+      return;
+    }
     try {
       const changes = this.specStore.retireMissingRoutes(
         this.init.projectId,
@@ -1661,6 +1715,11 @@ class RunExecution {
     this.enterPhase('analyzing');
     const signal = this.phaseSignal(this.budgets.analyzeMs);
     const llm = this.llm;
+    // Stored evidence is read back through the writer's canonical run directory only.
+    const evidenceDir = await EvidenceWriter.open(this.init.orchestrator.dataDir).then(
+      (writer) => writer.scope('runs', this.init.runId).dir,
+      () => undefined,
+    );
     const analysis = new FailureAnalysis({
       runId: this.init.runId,
       redactor: () => this.redactor,
@@ -1696,6 +1755,17 @@ class RunExecution {
       origins: this.origins,
       loopbackOnly: this.init.preflight.attach?.loopback ?? true,
       frameworks: this.frameworks,
+      ...(evidenceDir === undefined ? {} : { evidenceDir }),
+      ...(this.hostPins === undefined ? {} : { hostPins: this.hostPins }),
+      webRoots: () =>
+        webRootsFor({
+          plan: this.launchPlan,
+          origins: new Map([...this.services].map(([name, service]) => [name, service.url])),
+          workspaceRoot: this.init.preflight.paths?.root,
+          ...(this.init.preflight.attach === undefined
+            ? {}
+            : { attachOrigin: this.init.preflight.attach.origin }),
+        }),
     });
     try {
       const outcome = await analysis.run(candidates, signal, this.budgets.analyzeMs);
