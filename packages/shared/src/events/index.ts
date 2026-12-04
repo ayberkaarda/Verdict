@@ -1,7 +1,13 @@
 import { z } from 'zod';
-import { RunTargetSchema, type ContractRunModeSchema } from '../contract/methods.js';
+import {
+  EndpointLocalitySchema,
+  LlmRoleSchema,
+  RunTargetSchema,
+  type ContractRunModeSchema,
+} from '../contract/methods.js';
 import { FindingSchema, IdSchema, TimestampSchema } from '../domain/entities.js';
 import {
+  AiRunPurposeSchema,
   AxeStatusSchema,
   LogLevelSchema,
   PhaseEventStatusSchema,
@@ -127,6 +133,42 @@ export const RunOutcomeValues = ['completed', 'cancelled', 'failed'] as const;
 export const RunOutcomeSchema = z.enum(RunOutcomeValues);
 export type RunOutcome = z.infer<typeof RunOutcomeSchema>;
 
+/** The profile and model one LLM role uses in a run (SPEC §3.5, §4.8). */
+export const LlmRoleUsageSchema = z.object({
+  role: LlmRoleSchema,
+  profileId: z.string(),
+  profileLabel: z.string(),
+  model: z.string(),
+  locality: EndpointLocalitySchema,
+  /** The model runs off this machine: the role shows the "Cloud model" badge. */
+  cloud: z.boolean(),
+});
+export type LlmRoleUsage = z.infer<typeof LlmRoleUsageSchema>;
+
+/**
+ * Whether a run uses the LLM: `disabled` (no planner model configured or LLM turned off),
+ * `ready`, or `unavailable` (the provider could not be used; the run continues LLM-free and
+ * `message` says why).
+ */
+export const LlmRunStatusValues = ['disabled', 'ready', 'unavailable'] as const;
+export const LlmRunStatusSchema = z.enum(LlmRunStatusValues);
+export type LlmRunStatus = z.infer<typeof LlmRunStatusSchema>;
+
+/** The LLM side of a run: roles, the cloud badge and, when it was not used, why. */
+export const RunLlmInfoSchema = z.object({
+  status: LlmRunStatusSchema,
+  roles: z.array(LlmRoleUsageSchema),
+  /** True while any role uses a cloud model; front ends show the "Cloud model" badge. */
+  cloudModel: z.boolean(),
+  /** A clear, redacted reason when the run continues without the LLM. */
+  message: z.string().nullable(),
+  /** `LlmCallBudget` debits so far, by purpose (calibration and retries included). */
+  calls: z.record(z.string(), Count).optional(),
+  /** Analysis slots left after planning and generation (SPEC §3.2). */
+  analysisSlots: Count.optional(),
+});
+export type RunLlmInfo = z.infer<typeof RunLlmInfoSchema>;
+
 /** The final report of a run, complete or partial. */
 export const RunSummarySchema = z.object({
   runId: IdSchema,
@@ -155,6 +197,8 @@ export const RunSummarySchema = z.object({
   diagnosis: z.array(z.string()),
   error: z.string().nullable(),
   metrics: RunMetricsSchema,
+  /** The LLM roles of the run and whether they were used (absent from LLM-free producers). */
+  llm: RunLlmInfoSchema.optional(),
 });
 export type RunSummary = z.infer<typeof RunSummarySchema>;
 
@@ -165,6 +209,8 @@ export const RunEventSchema = z.discriminatedUnion('type', [
     phase: RunPhaseSchema,
     status: PhaseEventStatusSchema,
     elapsedMs: Millis,
+    /** On `planning` events: the run's LLM roles, the cloud badge, and why it is skipped. */
+    llm: RunLlmInfoSchema.optional(),
   }),
   z.object({ type: z.literal('log'), level: LogLevelSchema, message: z.string() }),
   z.object({
@@ -190,7 +236,13 @@ export const RunEventSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('finding'), finding: FindingSchema }),
   z.object({ type: z.literal('score_updated'), score: HealthScoreSchema }),
-  z.object({ type: z.literal('llm_token'), callId: z.string(), token: z.string() }),
+  z.object({
+    type: z.literal('llm_token'),
+    callId: z.string(),
+    token: z.string(),
+    /** Which call the text belongs to (`plan` or `generate`). */
+    purpose: AiRunPurposeSchema.optional(),
+  }),
   z.object({ type: z.literal('run_finished'), summary: RunSummarySchema, partial: z.boolean() }),
 ]);
 export type RunEvent = z.infer<typeof RunEventSchema>;
