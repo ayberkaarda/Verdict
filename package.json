@@ -1,0 +1,38 @@
+{
+  "name": "verdict",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.8.1",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -b",
+    "lint": "pnpm gen:check && pnpm lint:ts && pnpm lint:rust",
+    "lint:ts": "eslint --max-warnings 0 .",
+    "lint:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings",
+    "test": "pnpm test:ts && pnpm test:rust",
+    "test:ts": "vitest run",
+    "test:rust": "cargo test --workspace",
+    "build": "tsc -b && pnpm --filter @verdict/desktop build:renderer && cargo build --workspace",
+    "format": "prettier --write . && cargo fmt --all",
+    "format:check": "prettier --check . && cargo fmt --all --check",
+    "gen": "node --experimental-strip-types packages/shared/scripts/gen-engine-methods.ts",
+    "gen:check": "node --experimental-strip-types packages/shared/scripts/gen-engine-methods.ts --check"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.2",
+    "@types/node": "22.20.7",
+    "eslint": "10.16.0",
+    "eslint-import-resolver-typescript": "4.4.6",
+    "eslint-plugin-import-x": "4.19.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

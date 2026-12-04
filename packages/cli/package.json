@@ -1,0 +1,26 @@
+{
+  "name": "@verdict/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "verdict": "./dist/main.js"
+  },
+  "scripts": {
+    "start": "node dist/main.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@verdict/core": "workspace:*",
+    "@verdict/shared": "workspace:*",
+    "commander": "15.1.0"
+  }
+}

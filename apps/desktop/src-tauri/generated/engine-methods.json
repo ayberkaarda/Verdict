@@ -1,0 +1,10 @@
+[
+  {
+    "name": "engine.ping",
+    "exposure": "renderer"
+  },
+  {
+    "name": "shell.pickFolder",
+    "exposure": "shell-local"
+  }
+]

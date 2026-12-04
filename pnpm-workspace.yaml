@@ -1,0 +1,17 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Exact versions for every dependency added with `pnpm add`.
+savePrefix: ''
+
+engineStrict: true
+
+# Dependency build scripts are blocked by default. Only these may run them.
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
+
+minimumReleaseAgeExclude:
+  - eslint-import-resolver-typescript@4.4.6
+  - eslint-plugin-import-x@4.19.0

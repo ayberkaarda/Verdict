@@ -1,0 +1,197 @@
+# UI design reference
+
+Verdict is a dark-first desktop developer tool with one accent colour. Its interface is calm and precise, with clear status, compact information, and room around important decisions.
+
+## Design principles
+
+- Keep the dark surfaces quiet and use the cyan accent for actions, focus, selection, and active work.
+- Make status legible through a glyph and label as well as colour.
+- Use compact density for logs and tables; give decisions and dialogs more space.
+- Keep provider locality and trust state visible wherever they affect a run.
+- Treat score bands as presentation and label in-progress scores as provisional.
+
+## Tokens
+
+### Colours
+
+| Token | Value | Role |
+|---|---|---|
+| bg-0 | #0B0D10 | Window, rail, code blocks, dialog footer |
+| bg-1 | #101317 | Panels, cards, dialogs |
+| bg-2 | #151920 | Raised panel content: counters, table headers, notes |
+| bg-3 | #1B2028 | Hover, selected row/nav, tags, progress track |
+| line | #212831 | Hairline borders, row dividers |
+| line-2 | #2E3641 | Strong borders, inputs, secondary buttons |
+| text | #E6E9EE | Primary text (15.3:1 on bg-1) |
+| text-2 | #A4ADB8 | Secondary text (8.2:1) |
+| text-3 | #858E9A | Meta, labels, timestamps (5.6:1) |
+| accent | #5CC8F0 | Primary action, focus ring, active nav/tab, live/running, selection (9.7:1) |
+| on-accent | #04131B | Text/icons on accent fills (9.9:1) |
+| warn | #EFB54E | Cloud model badge, trust/consent icons, “Not trusted”, partial run; same hue as flaky by intent (“look again”) |
+| link | #8FD6F5 (hover #C2E9FA) | Inline links |
+
+### Status colours
+
+| Status | Value | Glyph and label |
+|---|---|---|
+| Passed | #4ED08A | Check — Passed |
+| Failed | #F26B5E | Cross — Failed; also high/critical severity and danger button |
+| Flaky | #EFB54E | Zigzag — Flaky; also medium severity |
+| Healed | #B69AF6 | Plus in ring — Healed |
+| Skipped | #858E9A | Dash — Skipped (same as text-3) |
+
+Derived fills: chips and tinted rows use `color-mix(in srgb, <status> 14%, transparent)` for chips, 6–10% for row/banner backgrounds, and 35–50% for tinted borders. The selected mode card uses accent at 7%.
+
+Score ring bands: ≥85 passed colour, 60–84 flaky colour, <60 failed colour, n/a = empty track with “n/a” (never 100). Running score is labelled “provisional”.
+
+### Type scale and fonts
+
+Use Inter for UI and JetBrains Mono for code, paths, logs, durations, model names, and commands. Bundle Inter and JetBrains Mono locally as woff2 in the renderer; never load fonts from Google at runtime. Mono has ligatures off (`font-variant-ligatures: none`) so `--`, `=>` and `>=` render literally. Numbers in tables and counters use `tabular-nums`.
+
+| Token | Size / line height · weight |
+|---|---|
+| text-display | 36/40 · 600 (score ring; ring number is 30% of ring size) |
+| text-title | 22/28 · 600, -0.01em (page titles; Dashboard h1 24/30) |
+| text-heading | 16/22 · 600 (section and dialog titles 14–18) |
+| text-body | 13/20 · 400 (base UI size) |
+| text-small | 12/16 · 400 (meta, help text, table secondary) |
+| text-label | 11/14 · 600, uppercase, 0.06em (section labels, table headers 0.04em) |
+| text-mono | 12/18 · 400 |
+
+### Spacing, radii, borders, and elevation
+
+Spacing uses a 4 px base, with scale 4 8 12 16 20 24 32 40 56. Dense zones (log rows 3px/16px, table rows 32px, chips) use 4–12; decision zones (dashboard, failure bundle, dialogs) use 16–40.
+
+Radii: 4 chip/tag/checkbox · 6 button/input/nav item · 8 card inside panel · 10 panel · 14 dialog · 999 dot/pill.
+
+Panels are flat (1px border, no shadow). Only dialogs get `0 24px 64px rgba(0,0,0,.55)` plus line-2 border, over a `rgba(4,5,7,.72)` scrim.
+
+Sizes: rail 60px, top bar min 52px, buttons 30 (sm) / 34 (md) / 48 (lg, Run Verdict only), inputs 34, table rows 32 (live tests) / 48 (history), focus ring 2px accent with 2px offset.
+
+### Contrast
+
+All text/status colours pass 4.5:1 on every surface (lowest: text-3 on bg-3 = 4.9:1). Never communicate status by colour alone.
+
+## Tailwind v4 theme mapping
+
+Put tokens in `@theme` so utilities come out of them; no `tailwind.config.js` is needed.
+
+```css
+@import "tailwindcss";
+
+@theme {
+  --color-*: initial;               /* drop the default palette: only tokens exist */
+  --color-bg-0: #0B0D10;
+  --color-bg-1: #101317;
+  --color-bg-2: #151920;
+  --color-bg-3: #1B2028;
+  --color-line: #212831;
+  --color-line-2: #2E3641;
+  --color-text: #E6E9EE;
+  --color-text-2: #A4ADB8;
+  --color-text-3: #858E9A;
+  --color-accent: #5CC8F0;
+  --color-on-accent: #04131B;
+  --color-link: #8FD6F5;
+  --color-passed: #4ED08A;
+  --color-failed: #F26B5E;
+  --color-flaky: #EFB54E;
+  --color-healed: #B69AF6;
+  --color-skipped: #858E9A;
+  --color-warn: #EFB54E;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --font-sans: Inter, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+
+  --text-display: 36px;  --text-display--line-height: 40px;
+  --text-title: 22px;    --text-title--line-height: 28px;
+  --text-heading: 16px;  --text-heading--line-height: 22px;
+  --text-body: 13px;     --text-body--line-height: 20px;
+  --text-small: 12px;    --text-small--line-height: 16px;
+  --text-label: 11px;    --text-label--line-height: 14px;
+
+  --spacing: 4px;        /* p-1 = 4px, p-3 = 12px, p-4 = 16px, p-10 = 40px, p-14 = 56px */
+
+  --radius-chip: 4px;
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-panel: 10px;
+  --radius-dialog: 14px;
+
+  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.55);
+}
+
+@layer base {
+  html { color-scheme: dark; }
+  body { @apply bg-bg-0 text-text font-sans text-body antialiased; }
+  .font-mono, code, kbd, pre { font-variant-ligatures: none; }
+  :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+}
+```
+
+## Component inventory
+
+- AppShell: icon rail (logo, Dashboard, Current run, History, Settings; active = bg-3 + accent icon), top bar (project name + mono path, per-role provider status with dot, model in mono, Local/Cloud model badge).
+- Button: primary / secondary / ghost / danger, sizes sm/md/lg, optional leading icon. IconButton (32px, aria-label).
+- StatusIcon + StatusChip (passed, failed, flaky, healed, skipped, plus running and queued in tables); never colour alone.
+- Tag (neutral, mono variant), Badge: CloudModelBadge (warn outline), LocalBadge (neutral outline), PatchStatusBadge (applies / does not apply).
+- ServiceChip: dot + name + state (starting = accent, up = passed, reused = text-2, failed = failed) + mono URL.
+- PhaseBar: segments flex-weighted by sub-budget; states done / active (partial fill) / skipped (dashed) / pending; label + mono time under each bar.
+- ElapsedBudget: mono “2:47 / 5:00”.
+- Panel: header (title, right slot) + body; used for log, tests, health, screenshot, steps, runs, diff.
+- LiveLog: mono rows (time, optional WARN/ERR tag, message), pinned to newest, “streaming” indicator.
+- TestTable: sticky header, status, title, priority (p0 brighter), duration, attempts (2 in flaky colour), failed rows tinted; FilterChips with counts.
+- ScoreRing (sizes 40/72/120), SubScoreRow (bar + note, n/a state), SeverityCounter grid, LatestFinding link card.
+- ModeCard (radio-style, selected = accent border + tint): name, estimate, budget, test cap, model-call cap, extras.
+- ProjectCard (+ trust state, stack tags, last-run strip), RecentProjectRow, AttachUrlField.
+- HealBanner (healed tint): message, Reject / Approve as revision N.
+- ScreenshotFrame (caption + failure outline legend), StepTimeline (numbered, connector, healed note, failed step error block).
+- Tabs (underline = inset accent bar) with count / ok markers. ObservationItem (ID, kind label, text, EvidenceChips). HypothesisBlock (confidence meter, cites, critic verdict, ruled out). DiffView (old/new line numbers, ± tint, hunk header).
+- EvidenceTile grid; VisualBaselineCard (baseline / this run / diff thumbnails, Keep / Approve).
+- RunHistoryTable (checkbox select, score + bar, partial-run note); RunDiffPanel (score delta, 4 counters, grouped lists).
+- Settings: SectionNav, RoleRow (profile select + locality badge), ProfileList (groups Local / Cloud · API key / Custom, connection dot), ProfileEditor (read-only endpoint, model select, masked key with keyring note, consent row, Test connection and Recalibrate result cards).
+- Dialog: icon tile, title, body, footer on bg-0; WorkspaceTrustDialog (path box, launch plan table), CloudConsentDialog (sent list, caveats, acknowledgement checkbox gating Allow).
+
+## Screen layouts
+
+### Dashboard
+
+Project card with trust state and last-run strip; mode cards (Quick/Standard/Deep, calibrated estimate, budget, test and model-call caps); Run Verdict. Side column: model status per role (Local / Cloud model badge), recent projects (including an untrusted one), Attach to URL.
+
+### Workspace trust dialog
+
+Overlay with canonical path, “does not sandbox” statement, launch plan with resolved commands, cwd, port and health URL, and lifecycle-script notice. Actions: Attach to URL instead / Cancel / Trust and launch.
+
+### RunView
+
+Header with elapsed/budget (2:47 / 5:00) and Cancel. Phase bar with segments weighted by sub-budget (done / active with fill / skipped dashed / pending). Service chips. Live log (newest pinned at bottom), test table with filter counts, Health panel (provisional ring, sub-scores with p0-cap note, security n/a, finding counters, latest finding).
+
+### TestDetail
+
+Header chips, pending heal banner (approve as new revision / reject). Screenshot left (failure-linked elements outlined), step timeline right (healed step, failed step with error). Tabs: Observations (with evidence chips) / Hypothesis (confidence, cites, critic verdict, ruled out) / Recommendation / Patch (diff, “Applies cleanly” or “Does not apply”, Copy patch) / Evidence (evidence list and visual baseline approval card).
+
+### History
+
+Run table with two runs selected (score bar, failed/flaky counts, partial run row). Diff panel: score delta, four counters, grouped lists for new failures / fixed / still failing / newly flaky.
+
+### Settings > Providers
+
+Section nav. Model roles (planner / analyzer each pick a profile). Profiles grouped Local / Cloud · API key / Custom. Built-in cloud profile editor has endpoint, model, API key (masked, OS keyring note, Replace/Remove), consent status (Review/Revoke), Test connection and Recalibrate results.
+
+### Cloud consent dialog
+
+Overlay with endpoint host, what leaves the machine, redaction caveat, per-origin storage, persistent badge, acknowledgement checkbox, Keep local / Allow.
+
+## Implementation notes
+
+- Status tints: use Tailwind's opacity modifier, which compiles to `color-mix`. Chips are `bg-failed/14 text-failed`, row tints `bg-failed/6`, the heal banner `bg-healed/9 border-healed/35`, the cloud badge `border-warn/50 text-warn`, the selected mode card `border-accent bg-accent/7`.
+- Map one status enum to colour, icon and label in a single module (`statusStyle.ts`), shared by StatusChip, StatusIcon, TestTable and History. The score band function (≥85 / 60–84 / <60 / n/a) lives next to it. Keep the band thresholds out of `Scorer.ts`: they are presentation only.
+- The phase bar segment `flex-grow` comes from the mode's phase sub-budgets (SPEC §3.1). The Scan segment renders “skipped” when the mode has no scanning.
+- Live log: render newest-at-bottom inside a `flex-col-reverse` scroller, so it stays pinned without scroll JS. Virtualise past ~2,000 rows.
+- Tables use `tabular-nums` and a mono font for durations and IDs. Durations are right-aligned.
+- The Cloud model badge is driven by provider-role state (any role on a non-local profile), not by the page. It lives in the top bar on every screen.
+- Theme switching is out of scope (dark only). All colours go through tokens, so a light theme later is a second `@theme` block under a selector.
+- Icons: 1.75–2.4 px stroke line icons at 13–20 px (Lucide-like). Lucide React covers every icon used. Keep `aria-hidden` on decorative icons and `aria-label` on icon-only buttons.
+- Minimum window: layouts flex-wrap (side columns drop below main content). A practical Tauri `minWidth` is 1024. Below 760 px the rail turns horizontal.

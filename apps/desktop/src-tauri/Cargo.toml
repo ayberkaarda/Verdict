@@ -1,0 +1,23 @@
+[package]
+name = "verdict-desktop"
+version = "0.0.0"
+description = "Verdict desktop shell"
+edition.workspace = true
+publish = false
+
+[lib]
+name = "verdict_desktop_lib"
+path = "src/lib.rs"
+
+[[bin]]
+name = "verdict-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "=2.13.0", features = [] }
+tauri-plugin-dialog = "=2.9.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
