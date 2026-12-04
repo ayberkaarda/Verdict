@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   crawl,
   crawlKey,
@@ -17,6 +17,9 @@ import { OriginSet } from '../../src/network/index.js';
 import { createRedactor } from '../../src/security/index.js';
 import { SECRET, startSeededApp, type SeededApp } from './app.js';
 import { html, page, startServer, type TestServer } from './servers.js';
+
+// Launches Chromium; CI runners need more than the 5 s default.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 // Real headless Chromium against loopback servers.
 

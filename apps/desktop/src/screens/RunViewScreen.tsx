@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { answerLlmFallback, errorMessage, useBackend } from '../app/backend';
+import { useHistoryBackend } from '../app/history';
 import { useNav } from '../app/nav';
 import { Button } from '../components/Button';
+import { FindingList, findingRows } from '../components/FindingList';
 import { HealthPanel } from '../components/HealthPanel';
 import { BackIcon, PlayIcon, StopIcon } from '../components/icons';
 import { LiveLog } from '../components/LiveLog';
@@ -21,10 +23,12 @@ import {
 import { useProviders } from '../engine/providers-store';
 import { useRunStore } from '../engine/run-store';
 import { clock, runLabel, wallTime } from '../ui/format';
+import { resultsByTestId, runStateFromDetail } from '../ui/history-view';
 import { modeInfo } from '../ui/modes';
 import { ROLE_INFO } from '../ui/providers';
 import type { DisplayStatus } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
+import { useResource } from '../ui/use-resource';
 
 /** RunView: the current run live, or a finished run from History read-only. */
 export function RunViewScreen() {
@@ -36,9 +40,48 @@ export function RunViewScreen() {
   const run = historyRunId === null ? current : (fromHistory ?? null);
 
   if (run === null) {
-    return <NoRun />;
+    return historyRunId === null ? <NoRun /> : <StoredRun runId={historyRunId} />;
   }
-  return <RunView run={run} readOnly={historyRunId !== null} />;
+  return <RunView key={run.runId} run={run} readOnly={historyRunId !== null} />;
+}
+
+/** A run from History this window did not follow: shown from its stored record. */
+function StoredRun({ runId }: { runId: string }) {
+  const history = useHistoryBackend();
+  const go = useNav((state) => state.go);
+  const [detail] = useResource(`run:${runId}`, () => history.getRun(runId));
+  const run = useMemo(
+    () =>
+      detail.data === undefined || detail.data === null ? null : runStateFromDetail(detail.data),
+    [detail.data],
+  );
+  if (run !== null) {
+    return <RunView run={run} readOnly />;
+  }
+  return (
+    <div className="grid min-h-[70vh] place-items-center px-6 py-14">
+      <div className="max-w-[420px] text-center">
+        <h1 className="text-title font-semibold tracking-[-0.01em]">Run {runLabel(runId)}</h1>
+        <p className="mt-2 text-text-2" role={detail.status === 'error' ? 'alert' : undefined}>
+          {detail.status === 'loading'
+            ? 'Loading the stored run…'
+            : detail.status === 'error'
+              ? detail.message
+              : 'This run is no longer stored.'}
+        </p>
+        <Button
+          variant="secondary"
+          className="mt-6"
+          icon={<BackIcon />}
+          onClick={() => {
+            go('history');
+          }}
+        >
+          History
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 function NoRun() {
@@ -77,6 +120,23 @@ const OUTCOME: Record<
 
 function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   const backend = useBackend();
+  const history = useHistoryBackend();
+  const openTest = useNav((state) => state.openTest);
+  // Stored results and findings: refreshed as the run reports results, findings and its end.
+  const finished = run.tests.filter((row) => row.state !== 'running').length;
+  const version = `${run.runId}:${run.status}:${String(finished)}:${String(run.findings.length)}`;
+  const [stored] = useResource(`run:${version}`, () => history.getRun(run.runId));
+  const [storedFindings] = useResource(`findings:${version}`, () =>
+    history.listFindings(run.runId),
+  );
+  const results = useMemo(() => resultsByTestId(stored.data ?? null), [stored.data]);
+  const findings = useMemo(
+    () => findingRows(run.findings, storedFindings.data),
+    [run.findings, storedFindings.data],
+  );
+  const open = (resultId: string) => {
+    openTest({ runId: run.runId, resultId, from: 'run' });
+  };
   const roles = useProviders((state) => state.roles);
   const go = useNav((state) => state.go);
   const live = run.status === 'running';
@@ -283,10 +343,15 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
         <TestTable
           tests={run.tests}
           live={live}
+          stored={results}
+          onOpen={open}
           className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
         />
         <HealthPanel run={run} className="lg:col-span-2 xl:col-span-1" />
       </div>
+      {findings.length === 0 ? null : (
+        <FindingList rows={findings} onOpen={open} className="mt-4" />
+      )}
       <LlmFallbackDialog
         message={fallback}
         stopping={cancelling}

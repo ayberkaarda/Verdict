@@ -416,10 +416,19 @@ function describe(out: Writable, event: RunEvent): void {
         `  page ${String(event.status)} ${event.url}${event.errors > 0 ? ` (${String(event.errors)} error(s))` : ''}`,
       );
       return;
-    case 'test_finished':
+    case 'test_finished': {
+      const { result } = event;
+      const note = result.note === undefined ? '' : ` [${result.note}]`;
       line(
         out,
-        `  test ${event.result.status.toUpperCase()} ${event.result.slug}${event.result.errorMessage === null ? '' : `: ${event.result.errorMessage}`}`,
+        `  test ${result.status.toUpperCase()} ${result.slug}${note}${result.errorMessage === null ? '' : `: ${result.errorMessage}`}`,
+      );
+      return;
+    }
+    case 'finding':
+      line(
+        out,
+        `  finding ${event.finding.severity.toUpperCase()} (${event.finding.source}): ${event.finding.title}`,
       );
       return;
     default:
@@ -440,7 +449,7 @@ function printSummary(out: Writable, summary: RunSummary): void {
   const t = summary.tests;
   line(
     out,
-    `  ${String(summary.pages.length)} page(s), ${String(t.total)} test(s): ${String(t.passed)} passed, ${String(t.failed)} failed, ${String(t.timeout)} timed out, ${String(t.skipped)} skipped`,
+    `  ${String(summary.pages.length)} page(s), ${String(t.total)} test(s): ${String(t.passed)} passed, ${String(t.flaky)} flaky, ${String(t.failed)} failed, ${String(t.timeout)} timed out, ${String(t.skipped)} skipped`,
   );
   if (summary.score !== null) {
     const s = summary.score;
@@ -448,6 +457,32 @@ function printSummary(out: Writable, summary: RunSummary): void {
       out,
       `  score ${percent(s.overall)} (functional ${percent(s.functional)}, stability ${percent(s.stability)}, a11y ${percent(s.a11y)})`,
     );
+  }
+  const regression = summary.regression;
+  if (regression !== undefined) {
+    const parts = [
+      `${String(regression.kept)} kept spec(s) run first`,
+      `${String(regression.flaky)} flaky`,
+    ];
+    if (regression.healsPending > 0) {
+      parts.push(`${String(regression.healsPending)} passed with heal (pending approval)`);
+    }
+    if (regression.healsApplied > 0) parts.push(`${String(regression.healsApplied)} healed`);
+    if (regression.locatorUpdates > 0) {
+      parts.push(`${String(regression.locatorUpdates)} locator update(s) needed`);
+    }
+    if (regression.retired > 0) parts.push(`${String(regression.retired)} retired`);
+    line(out, `  regression: ${parts.join(', ')}`);
+  }
+  const findings = summary.findings ?? [];
+  if (findings.length > 0) {
+    line(out, `  ${String(findings.length)} finding(s):`);
+    for (const finding of findings) {
+      line(
+        out,
+        `    - [${finding.severity}] ${finding.title} (${finding.source}; location ${finding.location})`,
+      );
+    }
   }
   const llm = summary.llm;
   if (llm !== undefined && llm.status !== 'disabled') {

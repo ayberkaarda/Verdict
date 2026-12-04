@@ -57,3 +57,4 @@ export * from './orchestrator/index.js';
 export * from './trust/index.js';
 export * from './ai/index.js';
 export * from './auth/index.js';
+export * from './memory/index.js';

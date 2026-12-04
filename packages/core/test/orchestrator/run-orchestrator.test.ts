@@ -63,7 +63,7 @@ function storedEvents(runId: string): RunEvent[] {
 }
 
 describe('RunOrchestrator: state machine', () => {
-  it('walks DISCOVERING → STARTING_APP → CRAWLING → RUNNING → REPORTING → DONE', async () => {
+  it('walks DISCOVERING → STARTING_APP → CRAWLING → RUNNING → ANALYZING → REPORTING → DONE', async () => {
     await trusted();
     const browser = fakeBrowser({ pages: site });
     const { stages, state } = fakeStages(browser.stage);
@@ -92,8 +92,10 @@ describe('RunOrchestrator: state machine', () => {
     ]);
     // Smoke specs start while the crawler is still discovering pages.
     expect(sequence.indexOf('running:started')).toBeLessThan(sequence.indexOf('crawling:done'));
-    expect(sequence.slice(-4)).toEqual([
+    expect(sequence.slice(-5)).toEqual([
       'running:done',
+      // Nothing failed: there is nothing to analyze.
+      'analyzing:skipped',
       'reporting:started',
       'reporting:done',
       'done:done',

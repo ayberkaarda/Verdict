@@ -15,6 +15,7 @@ import {
   SeveritySchema,
   SpecOriginSchema,
   SpecRevisionReasonSchema,
+  SpecStatusChangeReasonSchema,
   SpecStatusSchema,
   TestResultStatusSchema,
 } from './enums.js';
@@ -139,6 +140,22 @@ export const SpecRevisionSchema = z.object({
   createdAt: TimestampSchema,
 });
 export type SpecRevision = z.infer<typeof SpecRevisionSchema>;
+
+/**
+ * One lifecycle transition of a spec (`spec_status_changes`): an append-only log, so History can
+ * show when and why a spec was kept or retired. Rows are never updated.
+ */
+export const SpecStatusChangeSchema = z.object({
+  id: IdSchema,
+  specId: IdSchema,
+  fromStatus: SpecStatusSchema,
+  toStatus: SpecStatusSchema,
+  reason: SpecStatusChangeReasonSchema,
+  /** The run whose results caused the change; null for a manual change outside a run. */
+  runId: IdSchema.nullable(),
+  createdAt: TimestampSchema,
+});
+export type SpecStatusChange = z.infer<typeof SpecStatusChangeSchema>;
 
 /** Locator fingerprint recorded from a passing result (SPEC §9.2). */
 export const LocatorFingerprintSchema = z.object({

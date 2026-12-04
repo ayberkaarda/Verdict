@@ -2,7 +2,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   bootstrapAuth,
   filterStorageState,
@@ -14,6 +14,9 @@ import { createBrowserPool, navigate, type BrowserPool } from '../../src/browser
 import { OriginSet } from '../../src/network/index.js';
 import { InMemorySecretStore, type SecretStore } from '../../src/secrets/secret-store.js';
 import { html, page, startServer, type TestServer } from '../browser/servers.js';
+
+// Launches Chromium; CI runners need more than the 5 s default.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 // AuthBootstrap against a local login page: the login runs once with the stored credentials, the
 // captured storage state holds only OriginSet origins, and a context using it sends the session

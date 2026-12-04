@@ -15,6 +15,9 @@ import {
 } from '../../src/network/index.js';
 import { redirect, sendHtml, startServer, type TestServer } from './servers.js';
 
+// Launches Chromium; CI runners need more than the 5 s default.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 // Real headless Chromium against loopback servers: `app` is the OriginSet origin, `cdn` is on the
 // same host but another port and only allowlisted, `foreign` is another local port that is in
 // neither set.

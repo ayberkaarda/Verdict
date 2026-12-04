@@ -8,7 +8,12 @@ import { isLoopbackAddress } from '../network/safe-http-client.js';
 import { normaliseOrigin, OriginError } from '../network/origin-set.js';
 import type { PathPolicy } from '../policy/path-policy.js';
 import { loadDotEnvSecrets } from '../security/dotenv.js';
-import type { RunTarget } from '@verdict/shared';
+import {
+  matchUrlPattern,
+  parseUrlPattern,
+  type ParsedUrlPattern,
+  type RunTarget,
+} from '@verdict/shared';
 import type { Redactor } from '../security/redactor.js';
 
 export interface AttachTarget {
@@ -341,4 +346,45 @@ export function delay(ms: number, signal?: AbortSignal): Promise<void> {
     }
     signal?.addEventListener('abort', done, { once: true });
   });
+}
+
+/** Converts a discovered route's parameters (`[id]`, `:id`, `{id}`) to the URL pattern grammar. */
+function routePattern(path: string): string {
+  return path
+    .split('/')
+    .map((segment) => {
+      if (/^\[\[\.\.\.[^\]]+\]\]$/.test(segment)) return '**';
+      if (/^\[\.\.\.[^\]]+\]$/.test(segment)) return '*/**';
+      if (/^(?:\[[^\]]+\]|:[\w-]+|\{[\w-]+\})$/.test(segment)) return '*';
+      return segment;
+    })
+    .join('/');
+}
+
+/**
+ * Whether a spec's `goto` path still exists: it matches a discovered route (parameters as
+ * wildcards) or a page the crawler reached in this run (SPEC §3.4, retirement on a vanished route).
+ */
+export function routeChecker(
+  routes: readonly string[],
+  pageUrls: readonly string[],
+): (path: string) => boolean {
+  const literal = new Set<string>();
+  const patterns: ParsedUrlPattern[] = [];
+  for (const route of routes) {
+    const pathname = route.split('?')[0] ?? route;
+    const parsed = parseUrlPattern(routePattern(pathname));
+    if (parsed.ok) patterns.push(parsed.pattern);
+    else literal.add(pathname);
+  }
+  for (const url of pageUrls) {
+    const parsed = URL.parse(url);
+    if (parsed !== null) literal.add(parsed.pathname);
+  }
+  return (path) => {
+    const parsed = URL.parse(path, 'http://localhost');
+    if (parsed === null) return true;
+    const pathname = parsed.pathname;
+    return literal.has(pathname) || patterns.some((pattern) => matchUrlPattern(pattern, pathname));
+  };
 }

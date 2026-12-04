@@ -3,7 +3,7 @@
 // (SPEC §11.1); this module only writes them.
 
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import type {
   AiRun,
   AxeStatus,
@@ -16,9 +16,11 @@ import type {
   RunPhase,
   RunStatus,
   RunTarget,
+  SpecStatus,
   TestResultStatus,
   TestSpec,
 } from '@verdict/shared';
+import { TestSpecSchema } from '@verdict/shared';
 import type { DatabaseService } from '../db/database.js';
 import {
   aiRuns,
@@ -61,6 +63,13 @@ export interface ResultRecord {
 export interface EvidenceRecord {
   readonly kind: EvidenceKind;
   readonly pathOrJson: string;
+}
+
+/** A kept or retired spec of the project. */
+export interface LifecycleSpec {
+  readonly slug: string;
+  readonly status: SpecStatus;
+  readonly spec: TestSpec;
 }
 
 export interface RunRecordInput {
@@ -260,6 +269,31 @@ export class RunStore {
         .run();
       return revisionId;
     });
+  }
+
+  /**
+   * The kept and retired specs of a project at their current revision (redacted, as stored), for
+   * admission: a new spec must not run under the identity of one of them (SPEC §3.4).
+   */
+  lifecycleSpecs(projectId: string): LifecycleSpec[] {
+    return this.service.db
+      .select({ slug: testSpecs.slug, status: testSpecs.status, json: specRevisions.specJson })
+      .from(testSpecs)
+      .innerJoin(specRevisions, eq(specRevisions.id, testSpecs.currentRevisionId))
+      .where(
+        and(eq(testSpecs.projectId, projectId), inArray(testSpecs.status, ['kept', 'retired'])),
+      )
+      .all()
+      .flatMap((row) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(row.json);
+        } catch {
+          return [];
+        }
+        const spec = TestSpecSchema.safeParse(parsed);
+        return spec.success ? [{ slug: row.slug, status: row.status, spec: spec.data }] : [];
+      });
   }
 
   insertResult(runId: string, revisionId: string, result: ResultRecord): string {

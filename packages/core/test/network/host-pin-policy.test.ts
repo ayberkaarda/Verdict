@@ -5,6 +5,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createBrowserPool, type BrowserPool } from '../../src/browser/pool.js';
 import { OriginSet } from '../../src/network/index.js';
 
+// Launches Chromium; CI runners need more than the 5 s default.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
+
 // A loopback attach host is pinned to its verified address (SPEC §4.6). The browser's own
 // connections are pinned by its resolver rules; requests the network policy fetches itself (every
 // routed request) must use the same address. Here the name first resolved to 127.0.0.1, where

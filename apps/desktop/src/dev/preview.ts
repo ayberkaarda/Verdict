@@ -1,6 +1,7 @@
 /**
  * Headless preview bootstrap (dev server outside the desktop shell). URL parameters:
- * - `view`: dashboard | run | history | settings
+ * - `view`: dashboard | run | history | settings | test (with `result`)
+ * - `result`: open TestDetail for this result id (for example `r42-gen-3`)
  * - `at`: put the demo run on screen as if it started this many seconds ago
  * - `run`: open this finished run from History read-only
  * - `project`: preselect a recent project by folder name
@@ -12,16 +13,23 @@
  */
 import { type ViewName, useNav } from '../app/nav';
 import { createProvidersStore, installProvidersStore } from '../engine/providers-store';
+import type { HistoryBackend } from '../engine/history-backend';
 import type { RunBackend } from '../engine/run-backend';
 import { createRunStore, installRunStore } from '../engine/run-store';
 import { createDemoBackend, playDemoRunFrom } from './demo-backend';
 import { createDemoProvidersBackend } from './demo-providers';
+import { createDemoHistoryBackend } from './demo-history';
 import { demoSeed } from './demo-run';
 
 const VIEWS = new Set<string>(['dashboard', 'run', 'history', 'settings']);
 
-export function startPreview(params: URLSearchParams): RunBackend {
-  const seed = params.has('empty') ? undefined : demoSeed(Date.now());
+export function startPreview(params: URLSearchParams): {
+  run: RunBackend;
+  history: HistoryBackend;
+} {
+  const at = params.get('at');
+  // With `at`, run #42 plays live instead of being in History already.
+  const seed = params.has('empty') ? undefined : demoSeed(Date.now(), { latest: at === null });
   const store = createRunStore(seed === undefined ? {} : { seed });
   installRunStore(store);
 
@@ -44,10 +52,9 @@ export function startPreview(params: URLSearchParams): RunBackend {
     });
 
   const speed = Number(params.get('speed') ?? '1');
-  const at = params.get('at');
   const backend = createDemoBackend({
     speed: Number.isFinite(speed) && speed > 0 ? speed : 1,
-    firstRunId: at === null ? 42 : 43,
+    firstRunId: 43,
     planner: () => providers.getState().roles.planner !== null,
   });
 
@@ -65,10 +72,25 @@ export function startPreview(params: URLSearchParams): RunBackend {
 
   const view = params.get('view');
   const run = params.get('run');
-  if (run !== null) {
+  const result = params.get('result');
+  if (result !== null) {
+    const runId = /^r(\d+)-/.exec(result)?.[1] ?? '42';
+    // Back from TestDetail returns to the result's run: live with `at`, else from History.
+    const owner = run ?? (at === null || runId !== '42' ? runId : null);
+    if (owner !== null && view !== 'history') {
+      useNav.getState().openHistoryRun(owner);
+    }
+    useNav
+      .getState()
+      .openTest({ runId, resultId: result, from: view === 'history' ? 'history' : 'run' });
+  } else if (run !== null) {
     useNav.getState().openHistoryRun(run);
   } else if (view !== null && VIEWS.has(view)) {
     useNav.getState().go(view as ViewName);
   }
-  return backend;
+  const delay = Number(params.get('delay') ?? '120');
+  return {
+    run: backend,
+    history: createDemoHistoryBackend(store, { delayMs: Number.isFinite(delay) ? delay : 120 }),
+  };
 }

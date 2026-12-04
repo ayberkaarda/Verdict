@@ -1,4 +1,7 @@
 import Link from 'next/link';
+import { RegressionProbe } from './regression-probe';
+
+export const dynamic = 'force-dynamic';
 
 const items = [
   { id: 1, name: 'Mug', price: 9 },
@@ -16,6 +19,7 @@ export default function Products() {
         ))}
       </ul>
       <Link href="/cart">Go to cart</Link>
+      {process.env.REGRESSION === '1' && <RegressionProbe />}
     </section>
   );
 }

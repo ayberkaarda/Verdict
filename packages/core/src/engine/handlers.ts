@@ -25,6 +25,8 @@ import { buildLaunchPreview } from '../trust/launch-preview.js';
 import { TrustChangedError, WorkspaceTrustStore } from '../trust/trust-store.js';
 import { readWorkspaceSecrets } from '../trust/workspace-secrets.js';
 import { ENGINE_VERSION } from '../version.js';
+import { EvidenceFiles } from './evidence-files.js';
+import { RunHistory } from './history.js';
 import { ProviderService, type ProviderTransportFactory } from './providers.js';
 
 /** The contract methods core answers. `engine.shutdown` is lifecycle and stays with the host. */
@@ -250,6 +252,16 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
     ...(providerOptions.newId === undefined ? {} : { newId: providerOptions.newId }),
   });
   const credentials = async () => new TestCredentialStore(await secrets(), providers.secretSink);
+  // History responses are redacted again with every secret the engine knows: the prompts' ones
+  // and each loaded provider key or test credential.
+  const history = new RunHistory({
+    db,
+    engineVersion,
+    now,
+    redactor: () =>
+      createRedactor({ dynamicSecrets: [...promptSecrets, ...providers.secretSink.values()] }),
+    ...(runs === undefined ? {} : { files: new EvidenceFiles(runs.dataDir) }),
+  });
 
   const allowNonLoopback = (): boolean => {
     const row = db.db
@@ -395,6 +407,22 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
     'engine.auth.credentials.set': async ({ username, password }) =>
       (await credentials()).set({ username, password }),
     'engine.auth.credentials.clear': async () => (await credentials()).clear(),
+
+    'engine.runs.list': ({ projectId, limit, cursor }) =>
+      Promise.resolve().then(() => history.listRuns({ projectId, limit, cursor })),
+    'engine.runs.get': ({ runId }) => Promise.resolve().then(() => history.getRun(runId)),
+    'engine.runs.diff': ({ before, after }) =>
+      Promise.resolve().then(() => history.diff(before, after)),
+    'engine.runs.export': ({ runId }) => Promise.resolve().then(() => history.export(runId)),
+    'engine.findings.list': ({ runId }) =>
+      Promise.resolve().then(() => history.listFindings(runId)),
+    'engine.bundle.get': ({ resultId }) => history.bundle(resultId),
+    'engine.evidence.read': ({ runId, evidenceId }) => history.readEvidence(runId, evidenceId),
+    'engine.heals.list': ({ projectId }) =>
+      Promise.resolve().then(() => history.listHeals(projectId)),
+    'engine.heals.approve': ({ healId }) =>
+      Promise.resolve().then(() => history.approveHeal(healId)),
+    'engine.heals.reject': ({ healId }) => Promise.resolve().then(() => history.rejectHeal(healId)),
   };
 }
 

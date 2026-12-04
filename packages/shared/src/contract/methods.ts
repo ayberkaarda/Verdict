@@ -158,6 +158,553 @@ export const TestCredentialsStatusSchema = z.object({
   sessionReason: z.string().nullable(),
 });
 
+// Run history, findings and failure bundles (SPEC §6, §8.6, §9.2). Front ends read stored runs
+// only through these methods. Evidence is addressed by its id within a run, never by a path, and
+// no result carries an absolute file path: evidence files are named relative to their run folder.
+// Enum values repeat the shared domain enums (this module imports only zod); `history/` checks at
+// compile time that both agree.
+
+/** Ids a front end sends back: letters, digits, `-` and `_`, so none can act as a path. */
+export const HistoryIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
+
+export const ContractRunStatusSchema = z.enum([
+  'pending',
+  'running',
+  'completed',
+  'cancelled',
+  'failed',
+]);
+export const ContractRunPhaseSchema = z.enum([
+  'idle',
+  'discovering',
+  'starting_app',
+  'crawling',
+  'planning',
+  'generating',
+  'running',
+  'analyzing',
+  'adapting',
+  'scanning',
+  'reporting',
+  'done',
+  'cancelled',
+  'failed',
+]);
+export const ContractTestResultStatusSchema = z.enum([
+  'passed',
+  'failed',
+  'flaky',
+  'skipped',
+  'timeout',
+]);
+export const ContractEvidenceKindSchema = z.enum([
+  'screenshot',
+  'aria_snapshot',
+  'console',
+  'page_error',
+  'http_response',
+  'transport_failure',
+  'stderr',
+  'stack',
+  'visual_diff',
+]);
+export const ContractEvidenceOwnerKindSchema = z.enum(['result', 'page', 'finding']);
+export const ContractFindingSourceSchema = z.enum([
+  'runner',
+  'catalog',
+  'llm',
+  'visual',
+  'scanner',
+  'probe',
+]);
+export const ContractSeveritySchema = z.enum(['critical', 'high', 'medium', 'low']);
+export const ContractFindingCategorySchema = z.enum([
+  'functional',
+  'backend',
+  'frontend',
+  'auth',
+  'data',
+  'config',
+  'flaky',
+  'a11y',
+  'visual',
+]);
+export const ContractPatchStatusSchema = z.enum(['applies', 'does_not_apply', 'rejected', 'none']);
+export const ContractSpecOriginSchema = z.enum(['smoke', 'openapi', 'llm', 'adaptive']);
+export const ContractSpecStatusSchema = z.enum(['active', 'kept', 'retired']);
+export const ContractSpecRevisionReasonSchema = z.enum(['created', 'heal_approved', 'edited']);
+export const ContractAxeStatusSchema = z.enum(['ok', 'failed', 'skipped']);
+
+const HistoryCount = z.int().nonnegative();
+const HistoryEpoch = z.int().nonnegative();
+const SubScore = z.number().min(0).max(1).nullable();
+
+/** The stored health score (SPEC §7); `null` sub-scores are n/a. */
+export const RunScoreSchema = z.object({
+  overall: SubScore,
+  functional: SubScore,
+  stability: SubScore,
+  a11y: SubScore,
+  security: SubScore,
+  notes: z.array(z.string()),
+});
+
+/** What a run tested, without local paths: an attach run names its URL. */
+export const RunTargetInfoSchema = z.object({
+  kind: z.enum(['managed', 'attach']),
+  url: z.string().nullable(),
+});
+
+/** Test results per status; `healed` counts results that passed with a heal. */
+export const RunTestCountsSchema = z.object({
+  total: HistoryCount,
+  passed: HistoryCount,
+  failed: HistoryCount,
+  flaky: HistoryCount,
+  skipped: HistoryCount,
+  timeout: HistoryCount,
+  healed: HistoryCount,
+});
+
+/** Findings per severity. */
+export const FindingCountsSchema = z.object({
+  total: HistoryCount,
+  critical: HistoryCount,
+  high: HistoryCount,
+  medium: HistoryCount,
+  low: HistoryCount,
+});
+
+/** One row of the runs list. */
+export const RunListItemSchema = z.object({
+  id: HistoryIdSchema,
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  target: RunTargetInfoSchema,
+  mode: ContractRunModeSchema,
+  status: ContractRunStatusSchema,
+  phase: ContractRunPhaseSchema,
+  startedAt: HistoryEpoch,
+  finishedAt: HistoryEpoch.nullable(),
+  partial: z.boolean(),
+  score: RunScoreSchema.nullable(),
+  tests: RunTestCountsSchema,
+  findings: FindingCountsSchema,
+});
+
+/** `runs.list` paging: newest first; `nextCursor` is null on the last page. */
+export const RunListCursorSchema = z.string().regex(/^\d{1,16}:[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
+
+/** A crawled page of a run. */
+export const RunPageInfoSchema = z.object({
+  id: z.string(),
+  url: z.string(),
+  documentStatus: z.int().min(0).max(999).nullable(),
+  pageErrors: HistoryCount,
+  consoleErrors: HistoryCount,
+  httpErrorResponses: HistoryCount,
+  transportFailures: HistoryCount,
+  axeStatus: ContractAxeStatusSchema,
+  /** Violated axe rules. */
+  axeViolations: HistoryCount,
+  lcpMs: z.number().nonnegative().nullable(),
+  cls: z.number().nonnegative().nullable(),
+  ttfbMs: z.number().nonnegative().nullable(),
+  /** Read with `engine.evidence.read`. */
+  screenshotEvidenceId: z.string().nullable(),
+});
+
+/** One test result of a run, with the spec revision it executed (SPEC §6). */
+export const RunResultInfoSchema = z.object({
+  id: HistoryIdSchema,
+  specId: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  origin: ContractSpecOriginSchema,
+  specStatus: ContractSpecStatusSchema,
+  revisionId: z.string(),
+  revision: z.int().positive(),
+  /** The executed revision is still the spec's current one. */
+  currentRevision: z.boolean(),
+  status: ContractTestResultStatusSchema,
+  attempts: z.int().positive(),
+  durationMs: HistoryCount.nullable(),
+  failedStepIndex: HistoryCount.nullable(),
+  errorMessage: z.string().nullable(),
+  healed: z.boolean(),
+  /** This result's heal waits for approval (`engine.heals.*`): "passed with heal (pending)". */
+  healPending: z.boolean(),
+  findings: HistoryCount,
+});
+
+export const RunDetailSchema = z.object({
+  summary: RunListItemSchema,
+  origins: z.array(z.string()),
+  metrics: z.json(),
+  pages: z.array(RunPageInfoSchema),
+  results: z.array(RunResultInfoSchema),
+  findingsBySource: z.partialRecord(ContractFindingSourceSchema, HistoryCount),
+});
+
+export const FindingObservationSchema = z.object({
+  text: z.string(),
+  /** Evidence ids; the ones in the bundle's evidence index can be read. */
+  evidenceIds: z.array(z.string()),
+});
+
+/** A stored finding as lists show it. */
+export const FindingInfoSchema = z.object({
+  id: z.string(),
+  resultId: z.string().nullable(),
+  pageId: z.string().nullable(),
+  source: ContractFindingSourceSchema,
+  severity: ContractSeveritySchema,
+  confidence: z.number().min(0).max(1),
+  category: ContractFindingCategorySchema,
+  title: z.string(),
+  observations: z.array(FindingObservationSchema),
+  hypothesis: z.string(),
+  recommendation: z.string(),
+  reproductionSteps: z.array(z.string()),
+  patchStatus: ContractPatchStatusSchema,
+  /** A patch is stored and shown (never for a rejected patch). */
+  hasPatch: z.boolean(),
+  /** Verified workspace-relative files. */
+  files: z.array(z.string()),
+  ruleId: z.string().nullable(),
+  target: z.string().nullable(),
+  /** The spec of the owning result, when there is one. */
+  specSlug: z.string().nullable(),
+  /** The owning page, when there is one. */
+  pageUrl: z.string().nullable(),
+});
+
+/** One file patch as the FindingCritic checked it (SPEC §8.5). */
+export const CriticFileResultSchema = z.object({
+  /** Verified workspace-relative file; null when the header did not resolve to one. */
+  file: z.string().nullable(),
+  status: z.enum(['applies', 'does_not_apply', 'rejected']),
+  reason: z.string().nullable(),
+  hunks: HistoryCount,
+});
+
+export const CriticSummarySchema = z.object({
+  /** Why the patch as a whole was rejected, if it was. */
+  patchReason: z.string().nullable(),
+  files: z.array(CriticFileResultSchema),
+  droppedFiles: HistoryCount,
+  droppedObservations: HistoryCount,
+  confidence: z.object({
+    original: z.number().nullable(),
+    final: z.number().nullable(),
+    adjustments: z.array(z.string()),
+  }),
+});
+
+export const BundleFindingSchema = FindingInfoSchema.extend({
+  /** Unified diff; null without a patch and for a rejected one (only the reason is shown). */
+  patch: z.string().nullable(),
+  critic: CriticSummarySchema.nullable(),
+});
+
+/** A mapped source position (SPEC §8.3); `file` is workspace-relative. */
+export const BundleLocationSchema = z.object({
+  file: z.string(),
+  line: z.int().positive(),
+  column: z.int().nonnegative(),
+  source: z.enum(['browser', 'server']).nullable(),
+  evidenceId: z.string().nullable(),
+});
+
+/** Mapped locations of a failure, or `unknown` (an opaque 500, an unmappable stack). */
+export const BundleLocationsSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('mapped'), items: z.array(BundleLocationSchema).min(1) }),
+  z.object({ status: z.literal('unknown') }),
+]);
+
+/** One readable evidence item; `name` is relative to the run folder, never an absolute path. */
+export const EvidenceIndexEntrySchema = z.object({
+  id: z.string(),
+  kind: ContractEvidenceKindSchema,
+  ownerKind: ContractEvidenceOwnerKindSchema,
+  ownerId: z.string(),
+  storage: z.enum(['file', 'inline']),
+  name: z.string().nullable(),
+  /** Size in bytes; null when the file is missing or not a plain file in the run folder. */
+  bytes: HistoryCount.nullable(),
+  available: z.boolean(),
+});
+
+/** One entry of the step timeline the runner recorded (SPEC §5.2). */
+export const ActionHistoryEntryInfoSchema = z.object({
+  t: HistoryEpoch,
+  phase: z.enum(['before', 'after']),
+  stepIndex: HistoryCount,
+  action: z.string(),
+  target: z.string().nullable(),
+  ok: z.boolean().nullable(),
+  durationMs: z.number().nonnegative().nullable(),
+});
+
+export const BundleStepSchema = z.object({
+  index: HistoryCount,
+  action: z.string(),
+  /** The DSL step as executed (SPEC §5). */
+  step: z.json(),
+});
+
+/** The failure bundle of one test result (SPEC §8.6). */
+export const FailureBundleSchema = z.object({
+  runId: z.string(),
+  resultId: z.string(),
+  result: z.object({
+    status: ContractTestResultStatusSchema,
+    attempts: z.int().positive(),
+    durationMs: HistoryCount.nullable(),
+    failedStepIndex: HistoryCount.nullable(),
+    errorMessage: z.string().nullable(),
+    healed: z.boolean(),
+    heal: z.json(),
+  }),
+  spec: z.object({
+    specId: z.string(),
+    slug: z.string(),
+    title: z.string(),
+    origin: ContractSpecOriginSchema,
+    status: ContractSpecStatusSchema,
+    /** The immutable revision this result executed, even after later heals. */
+    revisionId: z.string(),
+    revision: z.int().positive(),
+    reason: ContractSpecRevisionReasonSchema,
+    currentRevisionId: z.string().nullable(),
+    steps: z.array(BundleStepSchema),
+  }),
+  actionHistory: z.array(ActionHistoryEntryInfoSchema),
+  failingStep: BundleStepSchema.extend({ error: z.string().nullable() }).nullable(),
+  /** Most severe first. */
+  findings: z.array(BundleFindingSchema),
+  locations: BundleLocationsSchema,
+  evidence: z.array(EvidenceIndexEntrySchema),
+  screenshotEvidenceId: z.string().nullable(),
+});
+
+/** Content of one evidence item: redacted, size-capped text, or a screenshot as base64. */
+export const EvidenceReadResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    evidenceId: z.string(),
+    kind: ContractEvidenceKindSchema,
+    content: z.discriminatedUnion('type', [
+      z.object({
+        type: z.literal('text'),
+        text: z.string(),
+        /** The text was cut at the size cap (after redaction). */
+        truncated: z.boolean(),
+        bytes: HistoryCount,
+      }),
+      z.object({
+        type: z.literal('image'),
+        mimeType: z.enum(['image/jpeg', 'image/png']),
+        base64: z.string(),
+        bytes: HistoryCount,
+      }),
+    ]),
+  }),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum(['not_found', 'unavailable', 'too_large', 'unsupported']),
+    message: z.string(),
+  }),
+]);
+
+export const HealStepInfoSchema = z.object({
+  stepIndex: HistoryCount,
+  oldLocator: z.json(),
+  newLocator: z.json(),
+  /** Fingerprint identifiers the healed element agreed on (SPEC §9.2). */
+  matched: z.array(z.string()),
+});
+
+/** A heal waiting for approval (SPEC §9.2). */
+export const PendingHealInfoSchema = z.object({
+  healId: z.string(),
+  specId: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  baseRevisionId: z.string(),
+  baseRevision: z.int().positive().nullable(),
+  currentRevisionId: z.string().nullable(),
+  /** The spec moved past the heal's base revision: it can only be rejected. */
+  stale: z.boolean(),
+  runId: z.string(),
+  resultId: z.string(),
+  createdAt: HistoryEpoch,
+  steps: z.array(HealStepInfoSchema),
+});
+
+/** Heal ids are `<specId>:<resultId>`, so a decision applies only to the heal the user saw. */
+export const HealIdSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}:[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
+
+export const HealDecisionResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    specId: z.string(),
+    /** The new revision an approval created; null for a rejection. */
+    revisionId: z.string().nullable(),
+    revision: z.int().positive().nullable(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    /** `stale_heal`: the spec moved past the heal's revision, or another heal replaced it. */
+    code: z.enum(['not_found', 'stale_heal']),
+    message: z.string(),
+  }),
+]);
+
+export const ContractRunSpecOutcomeSchema = z.object({
+  resultId: z.string(),
+  specRevisionId: z.string(),
+  revision: z.int().positive(),
+  status: ContractTestResultStatusSchema,
+  healed: z.boolean(),
+});
+
+export const ContractHistoryDiffEntrySchema = z.object({
+  specId: z.string(),
+  slug: z.string(),
+  before: ContractRunSpecOutcomeSchema.nullable(),
+  after: ContractRunSpecOutcomeSchema.nullable(),
+});
+
+/** History diff between two runs of one project (SPEC §3.4). */
+export const ContractHistoryDiffSchema = z.object({
+  beforeRunId: z.string(),
+  afterRunId: z.string(),
+  fixed: z.array(ContractHistoryDiffEntrySchema),
+  newFailures: z.array(ContractHistoryDiffEntrySchema),
+  stillFailing: z.array(ContractHistoryDiffEntrySchema),
+  newlyFlaky: z.array(ContractHistoryDiffEntrySchema),
+});
+
+export const RunDiffResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), diff: ContractHistoryDiffSchema }),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum(['not_found', 'different_projects']),
+    message: z.string(),
+  }),
+]);
+
+/** A run exported as JSON (SPEC §6): redacted again on export, without local paths. */
+export const RunExportSchema = z.object({
+  format: z.literal('verdict.run'),
+  version: z.literal(1),
+  exportedAt: HistoryEpoch,
+  engineVersion: z.string(),
+  run: z.object({
+    id: z.string(),
+    project: z.object({ id: z.string(), name: z.string() }).nullable(),
+    target: RunTargetInfoSchema,
+    origins: z.array(z.string()),
+    mode: ContractRunModeSchema,
+    status: ContractRunStatusSchema,
+    phase: ContractRunPhaseSchema,
+    startedAt: HistoryEpoch,
+    finishedAt: HistoryEpoch.nullable(),
+    partial: z.boolean(),
+    score: z.json(),
+    metrics: z.json(),
+  }),
+  pages: z.array(
+    z.object({
+      id: z.string(),
+      url: z.string(),
+      documentStatus: z.int().min(0).max(999).nullable(),
+      pageErrors: HistoryCount,
+      consoleErrors: HistoryCount,
+      httpErrorResponses: HistoryCount,
+      transportFailures: HistoryCount,
+      axeStatus: ContractAxeStatusSchema,
+      axeViolations: z.json(),
+      lcpMs: z.number().nonnegative().nullable(),
+      cls: z.number().nonnegative().nullable(),
+      ttfbMs: z.number().nonnegative().nullable(),
+      /** Screenshot file relative to the run folder. */
+      screenshot: z.string().nullable(),
+    }),
+  ),
+  /** The specs this run executed, with only the revisions it executed. */
+  specs: z.array(
+    z.object({
+      id: z.string(),
+      slug: z.string(),
+      origin: ContractSpecOriginSchema,
+      status: ContractSpecStatusSchema,
+      revisions: z.array(
+        z.object({
+          id: z.string(),
+          revision: z.int().positive(),
+          reason: ContractSpecRevisionReasonSchema,
+          createdAt: HistoryEpoch,
+          spec: z.json(),
+        }),
+      ),
+    }),
+  ),
+  results: z.array(
+    z.object({
+      id: z.string(),
+      specId: z.string(),
+      specRevisionId: z.string(),
+      status: ContractTestResultStatusSchema,
+      attempts: z.int().positive(),
+      durationMs: HistoryCount.nullable(),
+      failedStepIndex: HistoryCount.nullable(),
+      errorMessage: z.string().nullable(),
+      actionHistory: z.array(z.json()),
+      healed: z.boolean(),
+      heal: z.json(),
+    }),
+  ),
+  findings: z.array(
+    z.object({
+      id: z.string(),
+      resultId: z.string().nullable(),
+      pageId: z.string().nullable(),
+      source: ContractFindingSourceSchema,
+      severity: ContractSeveritySchema,
+      confidence: z.number().min(0).max(1),
+      category: ContractFindingCategorySchema,
+      title: z.string(),
+      observations: z.array(FindingObservationSchema),
+      hypothesis: z.string(),
+      recommendation: z.string(),
+      reproductionSteps: z.array(z.string()),
+      patchDiff: z.string().nullable(),
+      patchStatus: ContractPatchStatusSchema,
+      files: z.array(z.string()),
+      critic: z.json(),
+      groupKey: z.string(),
+      ruleId: z.string().nullable(),
+      target: z.string().nullable(),
+    }),
+  ),
+  evidence: z.array(
+    z.object({
+      id: z.string(),
+      ownerKind: ContractEvidenceOwnerKindSchema,
+      ownerId: z.string(),
+      kind: ContractEvidenceKindSchema,
+      /** File evidence: its name relative to the run folder (contents are not embedded). */
+      name: z.string().nullable(),
+      /** Inline evidence: its JSON value. */
+      inline: z.json().nullable(),
+    }),
+  ),
+});
+
 const ProfileRef = z.strictObject({ profileId: ProfileIdParam });
 const ProfileModelRef = z.strictObject({ profileId: ProfileIdParam, model: ModelName });
 const OriginRef = z.strictObject({ origin: OriginParam });
@@ -353,6 +900,70 @@ export const contract = Object.freeze({
   'engine.auth.credentials.clear': defineMethod('engine.auth.credentials.clear', {
     params: z.strictObject({}),
     result: TestCredentialsStatusSchema,
+    exposure: 'renderer',
+  }),
+  /** Stored runs, newest first, optionally of one project. */
+  'engine.runs.list': defineMethod('engine.runs.list', {
+    params: z.strictObject({
+      projectId: HistoryIdSchema.optional(),
+      limit: z.int().min(1).max(100).default(50),
+      cursor: RunListCursorSchema.optional(),
+    }),
+    result: z.object({ runs: z.array(RunListItemSchema), nextCursor: z.string().nullable() }),
+    exposure: 'renderer',
+  }),
+  /** One run with its pages, results (and the revision each executed) and finding counts. */
+  'engine.runs.get': defineMethod('engine.runs.get', {
+    params: z.strictObject({ runId: HistoryIdSchema }),
+    result: RunDetailSchema.nullable(),
+    exposure: 'renderer',
+  }),
+  /** History diff between two runs of one project (SPEC §3.4). */
+  'engine.runs.diff': defineMethod('engine.runs.diff', {
+    params: z.strictObject({ before: HistoryIdSchema, after: HistoryIdSchema }),
+    result: RunDiffResultSchema,
+    exposure: 'renderer',
+  }),
+  /** The run as a redacted JSON document; saving it is the front end's job. */
+  'engine.runs.export': defineMethod('engine.runs.export', {
+    params: z.strictObject({ runId: HistoryIdSchema }),
+    result: RunExportSchema.nullable(),
+    exposure: 'renderer',
+  }),
+  /** Findings of a run, most severe first. */
+  'engine.findings.list': defineMethod('engine.findings.list', {
+    params: z.strictObject({ runId: HistoryIdSchema }),
+    result: z.object({ findings: z.array(FindingInfoSchema) }),
+    exposure: 'renderer',
+  }),
+  /** The failure bundle of one result (SPEC §8.6); null for an unknown result. */
+  'engine.bundle.get': defineMethod('engine.bundle.get', {
+    params: z.strictObject({ resultId: HistoryIdSchema }),
+    result: FailureBundleSchema.nullable(),
+    exposure: 'renderer',
+  }),
+  /** Reads one evidence item of a run by id; files resolve only inside that run's folder. */
+  'engine.evidence.read': defineMethod('engine.evidence.read', {
+    params: z.strictObject({ runId: HistoryIdSchema, evidenceId: HistoryIdSchema }),
+    result: EvidenceReadResultSchema,
+    exposure: 'renderer',
+  }),
+  /** Heals of a project waiting for approval (SPEC §9.2). */
+  'engine.heals.list': defineMethod('engine.heals.list', {
+    params: z.strictObject({ projectId: HistoryIdSchema }),
+    result: z.object({ heals: z.array(PendingHealInfoSchema) }),
+    exposure: 'renderer',
+  }),
+  /** Turns the heal into a new immutable spec revision. */
+  'engine.heals.approve': defineMethod('engine.heals.approve', {
+    params: z.strictObject({ healId: HealIdSchema }),
+    result: HealDecisionResultSchema,
+    exposure: 'renderer',
+  }),
+  /** Drops the heal; the spec keeps its revision. */
+  'engine.heals.reject': defineMethod('engine.heals.reject', {
+    params: z.strictObject({ healId: HealIdSchema }),
+    result: HealDecisionResultSchema,
     exposure: 'renderer',
   }),
   'shell.pickFolder': defineMethod('shell.pickFolder', {

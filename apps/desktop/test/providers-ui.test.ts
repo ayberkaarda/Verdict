@@ -231,7 +231,7 @@ describe('model phases', () => {
     expect(run.status).toBe('completed');
     expect(run.phases.planning?.status).toBe('done');
     expect(run.phases.generating?.status).toBe('done');
-    expect(run.tests).toHaveLength(21);
+    expect(run.tests).toHaveLength(23);
     // A generated spec starts running before generation has finished.
     const generateDone = run.phases.generating?.endedMs ?? 0;
     const firstGenerated = events.find(

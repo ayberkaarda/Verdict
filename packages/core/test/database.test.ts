@@ -29,10 +29,20 @@ const EXPECTED_TABLES = [
   'runs',
   'settings',
   'spec_revisions',
+  'spec_status_changes',
   'test_results',
   'test_specs',
   'visual_baselines',
   'workspace_trust',
+];
+
+const EXPECTED_TRIGGERS = [
+  'locator_fingerprints_immutable',
+  'locator_fingerprints_no_replace',
+  'locator_fingerprints_retained',
+  'spec_revisions_immutable',
+  'spec_revisions_no_replace',
+  'spec_revisions_retained',
 ];
 
 describe('DatabaseService', () => {
@@ -57,6 +67,11 @@ describe('DatabaseService', () => {
         .all()
         .map((row) => (row as { name: string }).name);
       expect(tables).toEqual(EXPECTED_TABLES);
+      const triggers = database.sqlite
+        .prepare("select name from sqlite_master where type = 'trigger' order by name")
+        .all()
+        .map((row) => (row as { name: string }).name);
+      expect(triggers).toEqual(EXPECTED_TRIGGERS);
     } finally {
       database.close();
     }

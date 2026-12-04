@@ -457,3 +457,107 @@
     }
   }
 }
+
+@layer components {
+  /* Bundle tabs: inset accent underline on the selected tab, colour-only hover. */
+  .tab {
+    cursor: pointer;
+    box-shadow: inset 0 -2px 0 transparent;
+    transition:
+      color var(--duration-hover) ease,
+      box-shadow var(--duration-state) ease;
+  }
+  .tab[aria-selected='true'] {
+    box-shadow: inset 0 -2px 0 var(--color-accent);
+  }
+  /* Square icon buttons (32px), the breadcrumb link, evidence chips and tiles, step rows. */
+  .icon-button {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border: 1px solid var(--color-line-2);
+    border-radius: var(--radius-control);
+    color: var(--color-text-2);
+    cursor: pointer;
+    transition:
+      transform var(--duration-press) var(--ease-out),
+      background-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .icon-button:active:not(:disabled) {
+    transform: scale(var(--motion-press-scale));
+  }
+  .icon-button:disabled {
+    cursor: default;
+    opacity: 0.45;
+  }
+  .crumb,
+  .evidence-chip,
+  .evidence-tile,
+  .history-check {
+    cursor: pointer;
+    transition:
+      background-color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .evidence-tile:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .step-row {
+    transition: background-color var(--duration-state) ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .tab:hover:not([aria-selected='true']) {
+      color: var(--color-text);
+    }
+    .icon-button:hover:not(:disabled) {
+      background-color: var(--color-bg-3);
+      color: var(--color-text);
+    }
+    .crumb:hover {
+      color: var(--color-text);
+    }
+    .evidence-chip:hover {
+      border-color: var(--color-text-3);
+      color: var(--color-text);
+    }
+    .evidence-tile:hover:not(:disabled):not([aria-pressed='true']) {
+      border-color: var(--color-line-2);
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-button {
+    transition:
+      opacity var(--duration-press) ease,
+      background-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .icon-button:active:not(:disabled) {
+    transform: none;
+    opacity: 0.85;
+  }
+}
+
+@layer components {
+  .diff-link {
+    cursor: pointer;
+    border-radius: 2px;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 3px;
+    transition:
+      color var(--duration-hover) ease,
+      text-decoration-color var(--duration-hover) ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .diff-link:hover {
+      color: var(--color-link);
+      text-decoration-color: currentColor;
+    }
+  }
+}

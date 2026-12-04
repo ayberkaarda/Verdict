@@ -9,11 +9,15 @@ import { FindingSchema, IdSchema, TimestampSchema } from '../domain/entities.js'
 import {
   AiRunPurposeSchema,
   AxeStatusSchema,
+  FindingCategorySchema,
+  FindingSourceSchema,
   LogLevelSchema,
+  PatchStatusSchema,
   PhaseEventStatusSchema,
   RunModeSchema,
   RunPhaseSchema,
   ServiceStatusSchema,
+  SeveritySchema,
   TestPrioritySchema,
   TestResultStatusSchema,
 } from '../domain/enums.js';
@@ -64,6 +68,15 @@ export const TestResultSummarySchema = z.object({
   durationMs: Millis.nullable(),
   failedStepIndex: Count.nullable(),
   errorMessage: z.string().nullable(),
+  /** 2 when a failure was retried in a fresh context (SPEC §9.1); absent means 1. */
+  attempts: z.int().min(1).max(2).optional(),
+  /**
+   * A locator was healed (SPEC §9.2): `pending` waits for approval (kept spec), `revision` became
+   * a new revision directly (a generated spec created in this run).
+   */
+  heal: z.enum(['pending', 'revision']).optional(),
+  /** A short note for the user: "passed with heal (pending approval)", "locator update needed". */
+  note: z.string().optional(),
 });
 export type TestResultSummary = z.infer<typeof TestResultSummarySchema>;
 
@@ -169,6 +182,38 @@ export const RunLlmInfoSchema = z.object({
 });
 export type RunLlmInfo = z.infer<typeof RunLlmInfoSchema>;
 
+/** One finding as listed in the run summary (the full finding comes with its `finding` event). */
+export const FindingSummarySchema = z.object({
+  id: IdSchema,
+  source: FindingSourceSchema,
+  severity: SeveritySchema,
+  category: FindingCategorySchema,
+  confidence: z.number().min(0).max(1),
+  title: z.string(),
+  /** `file:line:column` of the best mapped source location, or `unknown` (SPEC §8.3). */
+  location: z.string(),
+  patchStatus: PatchStatusSchema,
+  resultId: IdSchema.nullable(),
+  target: z.string().nullable(),
+});
+export type FindingSummary = z.infer<typeof FindingSummarySchema>;
+
+/** Regression memory and reliability counts of a run (SPEC §3.4, §9.1, §9.2). */
+export const RegressionSummarySchema = z.object({
+  /** Kept specs scheduled first in this run. */
+  kept: Count,
+  /** Results that passed with a heal waiting for approval. */
+  healsPending: Count,
+  /** Heals that became a new revision directly (generated specs created in this run). */
+  healsApplied: Count,
+  /** Results that failed with "locator update needed". */
+  locatorUpdates: Count,
+  /** Specs retired in this run (vanished route or consecutive failures). */
+  retired: Count,
+  flaky: Count,
+});
+export type RegressionSummary = z.infer<typeof RegressionSummarySchema>;
+
 /** The final report of a run, complete or partial. */
 export const RunSummarySchema = z.object({
   runId: IdSchema,
@@ -199,6 +244,10 @@ export const RunSummarySchema = z.object({
   metrics: RunMetricsSchema,
   /** The LLM roles of the run and whether they were used (absent from LLM-free producers). */
   llm: RunLlmInfoSchema.optional(),
+  /** Findings of the run in the order they were reported (absent from older producers). */
+  findings: z.array(FindingSummarySchema).optional(),
+  /** Kept, heal and flaky counts (absent from older producers). */
+  regression: RegressionSummarySchema.optional(),
 });
 export type RunSummary = z.infer<typeof RunSummarySchema>;
 

@@ -114,7 +114,7 @@ export const CALIBRATION_TEXT = JSON.stringify({
   numbers: Array.from({ length: 40 }, (_, i) => i + 1),
 });
 
-export type CallKind = 'warmup' | 'calibrate' | 'plan' | 'generate';
+export type CallKind = 'warmup' | 'calibrate' | 'plan' | 'generate' | 'analyze';
 
 /** Which call a recorded Ollama `/api/chat` request is. */
 export function callKind(request: RecordedRequest): CallKind {
@@ -124,6 +124,7 @@ export function callKind(request: RecordedRequest): CallKind {
   const system = messages.find((message) => message.role === 'system')?.content ?? '';
   if (system.includes('Answer with JSON only')) return 'calibrate';
   if (system.includes('Plan functional browser tests')) return 'plan';
+  if (system.includes('Diagnose one failed browser test')) return 'analyze';
   return 'generate';
 }
 
@@ -141,6 +142,7 @@ export interface LlmScript {
   readonly calibrate?: MockHandler[];
   readonly plan?: MockHandler[];
   readonly generate?: MockHandler[];
+  readonly analyze?: MockHandler[];
 }
 
 /** Routes `POST /api/chat` by call kind; each kind answers from its own queue. */
@@ -150,6 +152,7 @@ export function routeOllama(server: MockServer, script: LlmScript): void {
     calibrate: [...(script.calibrate ?? [ndjsonDone(CALIBRATION_TEXT)])],
     plan: [...(script.plan ?? [ndjsonDone(PLAN_TEXT)])],
     generate: [...(script.generate ?? [streamOf([...batchFrames(SPECS), doneFrame()])])],
+    analyze: [...(script.analyze ?? [])],
   };
   // The local model list (the gate may read it to classify cloud-backed models).
   server.route('GET /api/tags', (_request: RecordedRequest, res: ServerResponse) => {

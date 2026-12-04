@@ -184,3 +184,17 @@ export const AiRunPurposeValues = [
 ] as const;
 export const AiRunPurposeSchema = z.enum(AiRunPurposeValues);
 export type AiRunPurpose = z.infer<typeof AiRunPurposeSchema>;
+
+/**
+ * `spec_status_changes.reason`: why a spec's lifecycle status moved (SPEC §3.4, §6).
+ * `passed_runs` is the automatic promotion to `kept`; `route_gone` and `consecutive_failures` are
+ * the automatic retirements; `manual` is any change made by the user.
+ */
+export const SpecStatusChangeReasonValues = [
+  'passed_runs',
+  'route_gone',
+  'consecutive_failures',
+  'manual',
+] as const;
+export const SpecStatusChangeReasonSchema = z.enum(SpecStatusChangeReasonValues);
+export type SpecStatusChangeReason = z.infer<typeof SpecStatusChangeReasonSchema>;

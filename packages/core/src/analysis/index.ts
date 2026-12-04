@@ -9,3 +9,9 @@ export {
   type ScoreTestResult,
   type SecurityVerification,
 } from './scorer.js';
+export * from './finding-schema.js';
+export * from './failure-analyzer.js';
+export * from './critic.js';
+export * from './grouper.js';
+export * from './known-failures/index.js';
+export * from './stack/index.js';

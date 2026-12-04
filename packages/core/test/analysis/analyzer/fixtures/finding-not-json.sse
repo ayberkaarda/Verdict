@@ -1,0 +1,12 @@
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"role":"assistant","content":""},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"The orders endpoint failed because the customer "},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{"content":"is missing."},"logprobs":null,"finish_reason":null}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","system_fingerprint":"fp_1","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-a71","object":"chat.completion.chunk","created":1764583200,"model":"qwen2.5-coder-7b-instruct","choices":[],"usage":{"prompt_tokens":1210,"completion_tokens":240,"total_tokens":1450}}
+
+data: [DONE]
+

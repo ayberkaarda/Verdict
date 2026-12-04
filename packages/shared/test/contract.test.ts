@@ -55,6 +55,16 @@ describe('engine contract', () => {
       | 'engine.auth.credentials.get'
       | 'engine.auth.credentials.set'
       | 'engine.auth.credentials.clear'
+      | 'engine.runs.list'
+      | 'engine.runs.get'
+      | 'engine.runs.diff'
+      | 'engine.runs.export'
+      | 'engine.findings.list'
+      | 'engine.bundle.get'
+      | 'engine.evidence.read'
+      | 'engine.heals.list'
+      | 'engine.heals.approve'
+      | 'engine.heals.reject'
       | 'shell.pickFolder'
     >();
     expectTypeOf(ping.name).toEqualTypeOf<'engine.ping'>();
@@ -92,6 +102,63 @@ describe('engine contract', () => {
     expect(answer.params.safeParse({ runId: '', proceed: true }).success).toBe(false);
     expect(answer.params.safeParse({ runId: 'r1', proceed: true, extra: 1 }).success).toBe(false);
     expect(answer.result.safeParse({ accepted: true }).success).toBe(true);
+  });
+
+  it('exposes the run history methods to the renderer with path-free ids', () => {
+    const history = [
+      'engine.runs.list',
+      'engine.runs.get',
+      'engine.runs.diff',
+      'engine.runs.export',
+      'engine.findings.list',
+      'engine.bundle.get',
+      'engine.evidence.read',
+      'engine.heals.list',
+      'engine.heals.approve',
+      'engine.heals.reject',
+    ] as const;
+    for (const name of history) expect(contract[name].exposure).toBe('renderer');
+
+    const read = contract['engine.evidence.read'].params;
+    expect(read.safeParse({ runId: 'run-1', evidenceId: 'e-1_a' }).success).toBe(true);
+    for (const evidenceId of ['../x', '..', 'a/b', 'a\b', 'C:x', '.x', '', 'a'.repeat(129)]) {
+      expect(read.safeParse({ runId: 'run-1', evidenceId }).success).toBe(false);
+      expect(read.safeParse({ runId: evidenceId, evidenceId: 'e1' }).success).toBe(false);
+    }
+    expect(read.safeParse({ runId: 'r', evidenceId: 'e', path: '/etc' }).success).toBe(false);
+
+    const list = contract['engine.runs.list'].params;
+    expect(list.parse({})).toEqual({ limit: 50 });
+    expect(list.safeParse({ limit: 101 }).success).toBe(false);
+    expect(list.safeParse({ cursor: '1800000000000:run-1' }).success).toBe(true);
+    expect(list.safeParse({ cursor: '1:../run' }).success).toBe(false);
+
+    const approve = contract['engine.heals.approve'].params;
+    expect(approve.safeParse({ healId: 'spec-1:result-1' }).success).toBe(true);
+    expect(approve.safeParse({ healId: 'spec-1' }).success).toBe(false);
+    expect(approve.safeParse({ healId: '../a:b' }).success).toBe(false);
+
+    const evidenceResult = contract['engine.evidence.read'].result;
+    expect(
+      evidenceResult.safeParse({
+        ok: true,
+        evidenceId: 'e1',
+        kind: 'screenshot',
+        content: { type: 'image', mimeType: 'image/jpeg', base64: 'AA==', bytes: 1 },
+      }).success,
+    ).toBe(true);
+    expect(
+      evidenceResult.safeParse({ ok: false, code: 'not_found', message: 'gone' }).success,
+    ).toBe(true);
+    const stale = contract['engine.heals.approve'].result.safeParse({
+      ok: false,
+      code: 'stale_heal',
+      message: 'moved',
+    });
+    expect(stale.success).toBe(true);
+    expect(
+      contract['engine.bundle.get'].result.safeParse({ locations: { status: 'unknown' } }).success,
+    ).toBe(false);
   });
 
   it('generates the sorted shell manifest and excludes internal methods', () => {

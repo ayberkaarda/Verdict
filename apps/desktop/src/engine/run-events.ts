@@ -8,8 +8,11 @@
  */
 import type {
   EndpointLocality,
+  FindingCategory,
+  FindingSource,
   LlmRole,
   LogLevel,
+  PatchStatus,
   PhaseEventStatus,
   RunMode,
   RunPhase,
@@ -21,8 +24,11 @@ import type {
 
 export type {
   EndpointLocality,
+  FindingCategory,
+  FindingSource,
   LlmRole,
   LogLevel,
+  PatchStatus,
   PhaseEventStatus,
   RunMode,
   RunPhase,
@@ -46,15 +52,35 @@ export interface TestResultSummary {
   failedStepIndex: number | null;
   /** One-line reason for a failed, timed-out or skipped test. */
   errorMessage: string | null;
+  /** 2 when a failure was retried in a fresh context (SPEC §9.1); absent means 1. */
+  attempts?: number | undefined;
+  /**
+   * A locator was healed (SPEC §9.2): `pending` waits for approval (a kept spec), `revision`
+   * became a new revision directly (a spec created in this run).
+   */
+  heal?: 'pending' | 'revision' | undefined;
+  /** A short note, for example "passed with heal (pending approval)". */
+  note?: string | undefined;
 }
 
-/** The part of a finding the run view needs. */
+/**
+ * The part of a finding the run view needs: from the `finding` event (a full finding) or the
+ * summary's finding list. The optional fields are absent from older producers.
+ */
 export interface FindingSummary {
   id: string;
   severity: Severity;
   title: string;
   /** Where it was observed, for example a page path. */
   target: string | null;
+  source?: FindingSource | undefined;
+  category?: FindingCategory | undefined;
+  confidence?: number | undefined;
+  patchStatus?: PatchStatus | undefined;
+  /** The result that owns the finding; opens its failure bundle. */
+  resultId?: string | null | undefined;
+  /** `file:line:column` of the best mapped location, or `unknown` (summary entries only). */
+  location?: string | undefined;
 }
 
 /** Sub-scores in [0, 1], `null` meaning n/a (SPEC §7), with the scorer's notes (p0 cap). */
@@ -130,6 +156,8 @@ export interface RunSummary {
   error: string | null;
   /** Absent from runs without an LLM stage. */
   llm?: RunLlmInfo | undefined;
+  /** Findings in the order they were reported, with their locations (absent from older producers). */
+  findings?: FindingSummary[] | undefined;
 }
 
 /** The typed event bus of a run (SPEC §3.6). `llm_token` does not occur without a model. */

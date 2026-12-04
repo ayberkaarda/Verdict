@@ -36,3 +36,17 @@ A run counts as an error (exit 1) when the CLI does not finish `completed`, time
 ## Output
 
 `eval/results/<YYYY-MM-DD>-<fixture>.json` (gitignored) and `eval/results/latest-<fixture>.json` (committed baseline, overwritten on every run), plus a combined table: seeded, detected, missed ids, false positives, total time, first diagnostic time and per-phase times. Run times come from the run's own metrics.
+
+## Evaluation harness v1
+
+The default run (`pnpm eval:smoke`, LLM-free, in CI) also prints a per-bug table: detection, detection source (`smoke`, `runner`, `catalog`, `llm`), patch status and critic summary where a finding carries them, location accuracy for server errors (`location` in `bugs.json`: `{ file, line }`, or `null` for "must stay unknown"), and the catalog vs LLM share of all findings. Manifest entries with a `scenario` field are ignored by the default run.
+
+Scenarios run several CLI runs against one data directory with fixture toggles (see `fixtures/README.md`), seed kept specs where a scenario needs them, and check the database and event stream:
+
+```
+pnpm eval -- --list
+pnpm eval -- --scenario history-diff --scenario flaky     # repeatable; `--scenario all` runs every one
+pnpm eval -- --scenario llm-detection --planner <profile[:model]> [--analyzer <profile[:model]>]
+```
+
+LLM-free: `catalog-econnrefused`, `server-location`, `history-diff` (kept-first order, fixed and new failure), `flaky`, `heal-a` (pending approval), `heal-b` (locator update needed). Scenarios marked as needing an LLM are skipped with a reason unless `--planner` is given. Scenario runs read the SQLite file through `node:sqlite`.
