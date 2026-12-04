@@ -3,7 +3,7 @@
 // input: every incoming chunk is scanned once, the unterminated tail of a line is kept as byte
 // fragments (never re-scanned), and a line or an SSE event that grows past its cap fails the stream
 // before anything is joined or parsed. A line is decoded only once it is complete, so UTF-8
-// sequences that straddle chunk boundaries stay intact (`\n` never occurs inside one).
+// sequences that straddle chunk boundaries stay intact (CR and LF never occur inside one).
 import { ProviderError } from './errors.js';
 
 /** Default cap on one line (NDJSON record or SSE field line). */
@@ -21,7 +21,8 @@ export interface SseLimits extends LineLimits {
   readonly maxEventBytes?: number;
 }
 
-const NEWLINE = 0x0a;
+const LF = 0x0a;
+const CR = 0x0d;
 const utf8 = new TextDecoder('utf-8');
 
 function lineTooLong(limit: number): ProviderError {
@@ -33,11 +34,14 @@ function lineTooLong(limit: number): ProviderError {
 
 function finishLine(fragments: readonly Buffer[]): string {
   const bytes = fragments.length === 1 ? fragments[0] : Buffer.concat(fragments);
-  const line = bytes === undefined ? '' : utf8.decode(bytes);
-  return line.endsWith('\r') ? line.slice(0, -1) : line;
+  return bytes === undefined ? '' : utf8.decode(bytes);
 }
 
-/** Splits a byte stream into lines (without the line terminator); a final unterminated line is kept. */
+/**
+ * Splits a byte stream into lines (without the line terminator); a final unterminated line is kept.
+ * A line ends at CRLF, LF or a lone CR, as the SSE specification allows; a CRLF split across two
+ * chunks still ends one line.
+ */
 export async function* decodeLines(
   body: AsyncIterable<Buffer>,
   limits: LineLimits = {},
@@ -45,13 +49,24 @@ export async function* decodeLines(
   const limit = limits.maxLineBytes ?? MAX_LINE_BYTES;
   let fragments: Buffer[] = [];
   let pending = 0;
+  // The previous chunk ended with CR, so an LF that opens the next chunk completes that CRLF.
+  let skipLeadingLf = false;
   for await (const chunk of body) {
     let start = 0;
+    if (skipLeadingLf && chunk.length > 0) {
+      if (chunk[0] === LF) start = 1;
+      skipLeadingLf = false;
+    }
+    // Next LF and CR at or after `start` (-1: none left). Each is searched again only once `start`
+    // has passed it, so every byte of the chunk is scanned at most once per terminator.
+    let nextLf = -2;
+    let nextCr = -2;
     for (;;) {
-      const index = chunk.indexOf(NEWLINE, start);
+      if (nextLf !== -1 && nextLf < start) nextLf = chunk.indexOf(LF, start);
+      if (nextCr !== -1 && nextCr < start) nextCr = chunk.indexOf(CR, start);
+      const index = nextLf === -1 ? nextCr : nextCr === -1 ? nextLf : Math.min(nextLf, nextCr);
       const end = index === -1 ? chunk.length : index;
-      // `\r` before the newline is not part of the line, so allow one extra byte for it.
-      if (pending + (end - start) > limit + 1) throw lineTooLong(limit);
+      if (pending + (end - start) > limit) throw lineTooLong(limit);
       if (end > start) {
         fragments.push(chunk.subarray(start, end));
         pending += end - start;
@@ -60,8 +75,12 @@ export async function* decodeLines(
       const line = finishLine(fragments);
       fragments = [];
       pending = 0;
-      yield line;
       start = index + 1;
+      if (chunk[index] === CR) {
+        if (start === chunk.length) skipLeadingLf = true;
+        else if (chunk[start] === LF) start += 1;
+      }
+      yield line;
     }
   }
   if (pending > 0) yield finishLine(fragments);
