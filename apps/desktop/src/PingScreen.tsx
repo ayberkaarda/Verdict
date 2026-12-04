@@ -33,8 +33,7 @@ export function PingScreen({ onReply }: { onReply: (ok: boolean) => void }) {
       });
       onReply(true);
     } catch (error) {
-      const failure =
-        error instanceof EngineCallError ? error.failure : toEngineCallFailure(error);
+      const failure = error instanceof EngineCallError ? error.failure : toEngineCallFailure(error);
       setOutcome({ kind: 'error', attempt, failure });
       onReply(false);
     } finally {
@@ -70,6 +69,7 @@ export function PingScreen({ onReply }: { onReply: (ok: boolean) => void }) {
             variant="primary"
             icon={<PulseIcon />}
             busy={pending}
+            data-testid="ping-button"
             onClick={() => {
               void ping();
             }}
@@ -103,7 +103,11 @@ function PingResult({ outcome }: { outcome: PingOutcome }) {
   if (outcome.kind === 'error') {
     const { failure } = outcome;
     return (
-      <div className="rounded-panel border border-failed/40 bg-failed/6 p-5" role="alert">
+      <div
+        className="rounded-panel border border-failed/40 bg-failed/6 p-5"
+        role="alert"
+        data-testid="ping-error"
+      >
         <div className="flex items-center gap-2">
           <span className="grid size-5 place-items-center rounded-full bg-failed/14 text-failed">
             <CrossIcon className="size-3" />
@@ -115,9 +119,7 @@ function PingResult({ outcome }: { outcome: PingOutcome }) {
         </div>
         <p className="mt-3 text-text-2">{failure.message}</p>
         {failure.engine === undefined ? null : (
-          <p className="mt-2 font-mono text-mono text-text-3">
-            engine error {failure.engine.code}
-          </p>
+          <p className="mt-2 font-mono text-mono text-text-3">engine error {failure.engine.code}</p>
         )}
       </div>
     );
@@ -130,7 +132,7 @@ function PingResult({ outcome }: { outcome: PingOutcome }) {
     ['received at', new Date(reply.receivedAt).toLocaleTimeString()],
   ];
   return (
-    <div className="rounded-panel border border-line bg-bg-1 p-5">
+    <div className="rounded-panel border border-line bg-bg-1 p-5" data-testid="ping-result">
       <div className="flex items-center gap-2">
         <span className="grid size-5 place-items-center rounded-full bg-passed/14 text-passed">
           <CheckIcon className="size-3" />
