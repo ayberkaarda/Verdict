@@ -495,6 +495,81 @@ describe('verdict run', () => {
     expect(out.text().trimEnd().split('\n').at(-1)).toContain('"status":"cancelled"');
   });
 
+  it('returns only after a slow teardown has finished, cancelled or not', async () => {
+    for (const cancel of [false, true]) {
+      const marks: string[] = [];
+      const base = stages({ hang: cancel });
+      const slow: RunStages = {
+        ...base,
+        createApp: (input) => ({
+          ...base.createApp(input),
+          async teardown() {
+            marks.push('teardown started');
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            marks.push('teardown finished');
+            return { survivors: [], busyPorts: [], unverifiable: 0 };
+          },
+        }),
+      };
+      const out = capture();
+      const controller = new AbortController();
+      const running = runCommand(options({ path: root, trustWorkspace: true }), {
+        stdout: out.stream,
+        stderr: capture().stream,
+        signal: controller.signal,
+        engine: { stages: slow },
+      }).then((code) => {
+        marks.push('returned');
+        return code;
+      });
+      if (cancel) {
+        while (!out.text().includes('page_discovered')) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        controller.abort();
+      }
+      expect(await running).toBe(cancel ? 130 : 0);
+      expect(marks).toEqual(['teardown started', 'teardown finished', 'returned']);
+    }
+  });
+
+  it('returns once the engine is done even when the final report could not be sent', async () => {
+    // A page status outside the event schema: `page_discovered` and `run_finished` cannot be
+    // sent, so the engine closes the run with its fallback report and no `run_finished` event.
+    const base = stages();
+    const broken: RunStages = {
+      ...base,
+      browser: {
+        ...base.browser,
+        crawl(_pool, crawlOptions) {
+          const crawled = { ...page(crawlOptions.startUrl), status: 1_500 };
+          crawlOptions.onPage(crawled);
+          return Promise.resolve({
+            pages: [crawled],
+            cancelled: false,
+            skippedByLimit: 0,
+            durationMs: 1,
+          });
+        },
+      },
+    };
+    const out = capture();
+    const outcome = await Promise.race([
+      runCommand(options({ path: root, trustWorkspace: true }), {
+        stdout: out.stream,
+        stderr: capture().stream,
+        engine: { stages: broken },
+      }),
+      new Promise<'hung'>((resolve) =>
+        setTimeout(() => {
+          resolve('hung');
+        }, 5_000),
+      ),
+    ]);
+    expect(outcome).toBe(2);
+    expect(out.text()).not.toContain('"run_finished"');
+  }, 10_000);
+
   it('binds --reuse-unidentified to the named service or port only', async () => {
     const byService: string[] = [];
     const err = capture();

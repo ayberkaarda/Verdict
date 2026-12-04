@@ -170,11 +170,20 @@ export function createProgram(): Command {
         const readline = interactive
           ? createInterface({ input: process.stdin, output: process.stderr })
           : undefined;
+        // The first Ctrl+C cancels the run. Later ones must not end the process while it stops
+        // what the run started: the handler stays installed until the engine reports the run
+        // done (teardown finished or its deadline passed).
         const controller = new AbortController();
         const onSigint = (): void => {
+          if (controller.signal.aborted) {
+            process.stderr.write(
+              'verdict: still stopping the processes this run started; this ends by its deadline\n',
+            );
+            return;
+          }
           controller.abort();
         };
-        process.once('SIGINT', onSigint);
+        process.on('SIGINT', onSigint);
         let code: number;
         try {
           code = await runCommand(

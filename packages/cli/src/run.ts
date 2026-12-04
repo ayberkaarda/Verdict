@@ -46,7 +46,9 @@ export interface RunCommandIo {
   /** Aborting (Ctrl+C) cancels the run. */
   readonly signal?: AbortSignal | undefined;
   /** Overrides for tests and tuning (stages, budgets, workers). */
-  readonly engine?: Partial<Omit<EngineRunOptions, 'dataDir' | 'onEvent' | 'confirm'>>;
+  readonly engine?: Partial<
+    Omit<EngineRunOptions, 'dataDir' | 'onEvent' | 'onRunDone' | 'confirm'>
+  >;
 }
 
 /** The directory the desktop app uses (Tauri's app data directory), shared with the CLI. */
@@ -150,14 +152,24 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     },
   };
 
-  let finish: ((summary: RunSummary) => void) | undefined;
-  const finished = new Promise<RunSummary>((done) => {
-    finish = done;
-  });
+  // The command ends when the engine reports the run done (teardown finished or its deadline
+  // passed), never at `run_finished` alone: the caller exits the process right after.
+  const done = new Map<string, RunSummary>();
+  let waiting: { readonly runId: string; resolve(summary: RunSummary): void } | undefined;
+  const onRunDone = (runId: string, summary: RunSummary): void => {
+    if (waiting?.runId === runId) waiting.resolve(summary);
+    else done.set(runId, summary);
+  };
+  const whenDone = (runId: string): Promise<RunSummary> => {
+    const summary = done.get(runId);
+    if (summary !== undefined) return Promise.resolve(summary);
+    return new Promise((resolve) => {
+      waiting = { runId, resolve };
+    });
+  };
   const onEvent = (event: RunEvent): void => {
     if (options.json) line(stdout, JSON.stringify(event));
     else describe(stdout, event);
-    if (event.type === 'run_finished') finish?.(event.summary);
   };
 
   mkdirSync(options.dataDir, { recursive: true });
@@ -170,6 +182,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
         dataDir: options.dataDir,
         confirm,
         onEvent,
+        onRunDone,
         ...(options.allowNonLoopback ? { allowNonLoopback: true } : {}),
       },
     });
@@ -207,7 +220,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     };
     if (io.signal?.aborted === true) cancel();
     io.signal?.addEventListener('abort', cancel, { once: true });
-    const summary = await finished;
+    const summary = await whenDone(runId);
     io.signal?.removeEventListener('abort', cancel);
     if (!options.json) printSummary(stdout, summary);
     return RUN_EXIT_CODES[summary.status];
