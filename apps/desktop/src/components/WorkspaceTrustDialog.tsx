@@ -1,5 +1,7 @@
 import { useRef } from 'react';
 import type { WorkspaceScript, WorkspaceTrustStatus } from '../engine/run-events';
+import { Presence } from '../motion/Presence';
+import { type TrustScriptRow, type TrustScriptView, trustScriptView } from '../ui/trust-scripts';
 import { Button } from './Button';
 import { Dialog } from './Dialog';
 import { LinkIcon, PlayIcon, ShieldIcon, WarningIcon } from './icons';
@@ -12,10 +14,76 @@ function where(script: WorkspaceScript): string {
   return script.package === '' ? 'the root package' : script.package;
 }
 
+function ScriptLine({ script }: { script: TrustScriptRow }) {
+  return (
+    <li
+      className={`flex items-baseline gap-3 px-4 py-1.5 font-mono text-mono ${
+        script.highlight ? 'bg-warn/8 shadow-[inset_2px_0_0_var(--color-warn)]' : ''
+      }`}
+    >
+      <span className={`shrink-0 ${script.highlight ? 'text-warn' : 'text-text-2'}`}>
+        {script.name}
+      </span>
+      <span className="min-w-0 flex-1 break-all text-text">{script.body}</span>
+      {script.markers.length === 0 ? null : (
+        <span className="shrink-0 text-warn">{script.markers.join(' ')}</span>
+      )}
+      {script.highlight ? (
+        <span className="shrink-0 rounded-chip bg-warn/14 px-1.5 font-sans text-label font-semibold tracking-[0.04em] text-warn uppercase">
+          Changed
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
+/** Every current script, grouped by package, shown when scripts changed since the grant. */
+function ChangedScripts({ view }: { view: TrustScriptView }) {
+  return (
+    <section aria-labelledby="trust-scripts-label" data-testid="trust-scripts">
+      <div className="mt-6 flex items-baseline gap-3">
+        <SectionLabel id="trust-scripts-label">Scripts</SectionLabel>
+        <span className="text-small text-text-3">
+          {view.changedCount === null
+            ? 'No record of the previous scripts; review all of them.'
+            : `${String(view.changedCount)} changed since you trusted this folder`}
+        </span>
+      </div>
+      <div className="mt-3 max-h-64 overflow-y-auto rounded-card border border-line bg-bg-0">
+        {view.groups.map((group, index) => (
+          <div key={group.package} className={index > 0 ? 'border-t border-line' : ''}>
+            <h3 className="px-4 pt-2.5 pb-1 text-label font-semibold tracking-[0.04em] text-text-3 uppercase">
+              {group.label}
+            </h3>
+            <ul className="pb-1.5">
+              {group.scripts.map((script) => (
+                <ScriptLine key={`${script.package}:${script.name}`} script={script} />
+              ))}
+            </ul>
+          </div>
+        ))}
+        {view.removed.length === 0 ? null : (
+          <p className="border-t border-line px-4 py-2.5 text-small text-text-3">
+            Removed:{' '}
+            {view.removed.map((script, index) => (
+              <span key={`${script.package}:${script.name}`}>
+                {index > 0 ? ', ' : ''}
+                <code className="font-mono text-mono text-text-2 line-through">{script.name}</code>
+                {script.package === '' ? '' : ` in ${script.package}`}
+              </span>
+            ))}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /**
  * The workspace trust prompt (SPEC §4.8): canonical path, the "does not sandbox" statement,
  * the launch plan with resolved commands, lifecycle scripts, what changed since the last grant,
- * and the three ways out.
+ * and the three ways out. When scripts changed, every current script is listed with the changed
+ * ones highlighted, so an edited `dev` script cannot hide behind an unchanged launch command.
  */
 export function WorkspaceTrustDialog({
   status,
@@ -39,7 +107,8 @@ export function WorkspaceTrustDialog({
   const services = status?.launchPlan?.services ?? [];
   const scripts = status?.scripts ?? [];
   const lifecycle = scripts.filter((script) => LIFECYCLE.has(script.name));
-  const flagged = scripts.filter((script) => script.markers.length > 0);
+  const view = status === null ? null : trustScriptView(status);
+  const flagged = view?.kind === 'flagged' ? view.groups.flatMap((group) => group.scripts) : [];
 
   return (
     <Dialog
@@ -146,6 +215,9 @@ export function WorkspaceTrustDialog({
           </span>
         </p>
       )}
+      <Presence show={view?.kind === 'all'}>
+        {view?.kind === 'all' ? <ChangedScripts view={view} /> : null}
+      </Presence>
       {flagged.length === 0 ? null : (
         <ul className="mt-3 space-y-1 rounded-card border border-line bg-bg-0 px-4 py-3">
           {flagged.map((script) => (
