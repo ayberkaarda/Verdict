@@ -1,0 +1,315 @@
+import { join } from 'node:path';
+import type { Page } from 'playwright';
+import {
+  destinationOrigin,
+  urlForLog,
+  type BlockedRequest,
+  type OriginSet,
+} from '../network/index.js';
+import type { Redactor } from '../security/index.js';
+import { CancelledError, errorMessage, sleep } from './abort.js';
+import { runAxe, SKIPPED_AXE, type AxeSummary } from './axe.js';
+import { captureScreenshot } from './evidence.js';
+import {
+  observeContext,
+  type ConsoleRecord,
+  type HttpErrorRecord,
+  type PageErrorRecord,
+  type TransportFailureRecord,
+} from './observer.js';
+import { BrowserPoolClosedError, type BrowserPool } from './pool.js';
+import { installVitalsCollector, readVitals, type Vitals } from './vitals.js';
+
+// Crawler (SPEC §3.2): breadth-first from the start URL over same-origin links, at most
+// `maxDepth` link hops and `maxPages` pages. Each page gets its own policed context from the
+// pool, so listeners, blocked requests and errors are attributed to exactly one page, and
+// pages of one BFS level are visited in parallel up to the pool's worker count.
+
+export interface CrawlOptions {
+  readonly startUrl: string;
+  readonly originSet: OriginSet;
+  /** Link hops from the start page (SPEC: 2). */
+  readonly maxDepth: number;
+  /** Pages visited at most, the start page included (SPEC: 40). */
+  readonly maxPages: number;
+  /** Screenshots go to `<evidenceDir>/pages/`. */
+  readonly evidenceDir: string;
+  readonly redactor: Redactor;
+  readonly signal: AbortSignal;
+  readonly onPage: (page: CrawledPage) => void;
+  readonly storageState?: string;
+  /** Navigation timeout per page (default 15 000 ms). */
+  readonly navigationTimeoutMs?: number;
+}
+
+export interface CrawledPage {
+  /** BFS order, 0 for the start page. */
+  readonly index: number;
+  readonly depth: number;
+  /** Final URL after redirects (redacted). */
+  readonly url: string;
+  /** The URL the crawler navigated to (redacted). */
+  readonly requestedUrl: string;
+  /** Main-document HTTP status; `null` when no response arrived. */
+  readonly status: number | null;
+  /** Why navigation failed (redacted), or `null`. */
+  readonly navigationError: string | null;
+  readonly title: string | null;
+  /** `console.error` messages; counted apart from page errors. */
+  readonly consoleErrors: ConsoleRecord[];
+  /** Uncaught exceptions (`pageerror`). */
+  readonly pageErrors: PageErrorRecord[];
+  /** Transport failures (`requestfailed`): DNS, refused, aborted. Policy blocks excluded. */
+  readonly failedRequests: TransportFailureRecord[];
+  /** Completed responses with status >= 400. */
+  readonly httpErrors: HttpErrorRecord[];
+  readonly axe: AxeSummary;
+  readonly vitals: Vitals;
+  /** JPEG q60 with sensitive inputs masked; `null` when not captured. */
+  readonly screenshotPath: string | null;
+  /** Requests the network policy blocked on this page (URLs redacted). */
+  readonly blocked: BlockedRequest[];
+  readonly durationMs: number;
+}
+
+export interface CrawlResult {
+  /** In BFS order. */
+  readonly pages: CrawledPage[];
+  readonly cancelled: boolean;
+  /** Same-origin links that were not visited because `maxPages` was reached. */
+  readonly skippedByLimit: number;
+  readonly durationMs: number;
+}
+
+const DEFAULT_NAVIGATION_TIMEOUT_MS = 15_000;
+/** SPEC §9.3: after `load`, wait 1 s for things to settle. */
+const SETTLE_MS = 1000;
+const SCREENSHOT_TIMEOUT_MS = 5000;
+const MAX_LINKS_PER_PAGE = 500;
+const MAX_TITLE = 200;
+
+/** Paths that are not HTML pages; the crawler never navigates to them. */
+const NON_PAGE_EXTENSION =
+  /\.(?:png|jpe?g|gif|webp|svg|ico|pdf|zip|gz|tar|rar|7z|exe|dmg|msi|mp3|mp4|webm|avi|mov|woff2?|ttf|otf|css|js|mjs|map|json|xml|txt|csv)$/i;
+/** Links that would end the session the crawl may depend on. */
+const SESSION_ENDING = /(?:^|\/)(?:log-?out|sign-?out)(?:\/|$)/i;
+
+const LINKS_SCRIPT = `Array.from(document.querySelectorAll('a[href]:not([download])'), (a) => a.href).slice(0, ${String(MAX_LINKS_PER_PAGE)})`;
+
+/** Normalised crawl key of `href` if it is a crawlable link on `origin`, otherwise `null`. */
+export function crawlKey(href: string, origin: string): string | null {
+  if (!URL.canParse(href)) return null;
+  const url = new URL(href);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (destinationOrigin(url) !== origin) return null;
+  if (NON_PAGE_EXTENSION.test(url.pathname) || SESSION_ENDING.test(url.pathname)) return null;
+  url.hash = '';
+  return url.href;
+}
+
+class OnPageError extends Error {
+  constructor(override readonly cause: unknown) {
+    super('onPage failed');
+  }
+}
+
+interface Visit {
+  readonly page: CrawledPage;
+  readonly links: string[];
+  readonly finalKey: string | null;
+}
+
+export async function crawl(pool: BrowserPool, opts: CrawlOptions): Promise<CrawlResult> {
+  const started = Date.now();
+  const origin = destinationOrigin(opts.startUrl);
+  if (origin === null || !opts.originSet.has(opts.startUrl)) {
+    throw new Error('Start URL is not in the OriginSet');
+  }
+  const startKey = crawlKey(opts.startUrl, origin) ?? new URL(opts.startUrl).href;
+  const seen = new Set<string>([startKey]);
+  const pages: CrawledPage[] = [];
+  let scheduled = 1;
+  let skippedByLimit = 0;
+  let level: { url: string; depth: number; index: number }[] = [
+    { url: startKey, depth: 0, index: 0 },
+  ];
+
+  while (level.length > 0 && !opts.signal.aborted && !pool.closed) {
+    const visits = await Promise.all(
+      level.map((item) => visitPage(pool, opts, origin, item.url, item.depth, item.index)),
+    );
+    const next: typeof level = [];
+    for (const [i, visit] of visits.entries()) {
+      const item = level[i];
+      if (visit === null || item === undefined) continue;
+      pages.push(visit.page);
+      if (visit.finalKey !== null) seen.add(visit.finalKey);
+      if (item.depth >= opts.maxDepth) continue;
+      for (const link of visit.links) {
+        if (seen.has(link)) continue;
+        seen.add(link);
+        if (scheduled >= opts.maxPages) {
+          skippedByLimit += 1;
+          continue;
+        }
+        next.push({ url: link, depth: item.depth + 1, index: scheduled });
+        scheduled += 1;
+      }
+    }
+    level = next;
+  }
+
+  return {
+    pages,
+    cancelled: opts.signal.aborted || pool.closed,
+    skippedByLimit,
+    durationMs: Date.now() - started,
+  };
+}
+
+async function visitPage(
+  pool: BrowserPool,
+  opts: CrawlOptions,
+  origin: string,
+  url: string,
+  depth: number,
+  index: number,
+): Promise<Visit | null> {
+  const started = Date.now();
+  const { redactor, originSet, signal } = opts;
+  const redact = (text: string): string => redactor.redact(text);
+  const redactUrl = (text: string): string => redact(urlForLog(text));
+  try {
+    const visit = await pool.withContext(
+      async (context, policy) => {
+        const observations = observeContext(context, redactor, originSet);
+        await installVitalsCollector(context);
+        const page = await context.newPage();
+        observations.track(page);
+
+        let status: number | null = null;
+        let navigationError: string | null = null;
+        try {
+          const response = await page.goto(url, {
+            waitUntil: 'load',
+            timeout: opts.navigationTimeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
+          });
+          status = response?.status() ?? null;
+        } catch (error) {
+          if (signal.aborted || pool.closed) throw new CancelledError();
+          navigationError = redact(errorMessage(error));
+        }
+        status ??= observations.documentStatus();
+
+        const finalUrl = page.url();
+        const onApp = destinationOrigin(finalUrl) === origin;
+        let vitals: Vitals = { lcpMs: null, cls: null, ttfbMs: null };
+        let links: string[] = [];
+        let title: string | null = null;
+        let axe = SKIPPED_AXE;
+        let screenshotPath: string | null = null;
+        if (navigationError === null && onApp) {
+          await sleep(SETTLE_MS, signal);
+          vitals = await readVitals(page);
+          links = await extractLinks(page, origin);
+          title = await readTitle(page, redact);
+          screenshotPath = await captureScreenshot(
+            page,
+            join(opts.evidenceDir, 'pages', `${String(index).padStart(3, '0')}.jpg`),
+            originSet,
+            SCREENSHOT_TIMEOUT_MS,
+          );
+          axe = await runAxe(page);
+        }
+        if (signal.aborted || pool.closed) throw new CancelledError();
+        await observations.settle(1000);
+
+        const crawled: CrawledPage = {
+          index,
+          depth,
+          url: redactUrl(finalUrl),
+          requestedUrl: redactUrl(url),
+          status,
+          navigationError,
+          title,
+          consoleErrors: observations.consoleErrors(),
+          pageErrors: [...observations.pageErrors],
+          failedRequests: [...observations.transportFailures],
+          httpErrors: [...observations.httpErrors],
+          axe,
+          vitals,
+          screenshotPath,
+          blocked: policy.blocked.map((entry) => ({
+            ...entry,
+            url: redact(entry.url),
+            ...(entry.redirectTo === undefined ? {} : { redirectTo: redact(entry.redirectTo) }),
+          })),
+          durationMs: Date.now() - started,
+        };
+        return { page: crawled, links, finalKey: onApp ? crawlKey(finalUrl, origin) : null };
+      },
+      {
+        originSet,
+        signal,
+        ...(opts.storageState === undefined ? {} : { storageState: opts.storageState }),
+      },
+    );
+    try {
+      opts.onPage(visit.page);
+    } catch (callbackError) {
+      // The caller's own failure; it is not turned into a page record.
+      throw new OnPageError(callbackError);
+    }
+    return visit;
+  } catch (error) {
+    // A closed pool means the run is shutting down; the page is not recorded.
+    if (signal.aborted || error instanceof BrowserPoolClosedError) return null;
+    if (error instanceof OnPageError) throw error.cause;
+    const page: CrawledPage = {
+      index,
+      depth,
+      url: redactUrl(url),
+      requestedUrl: redactUrl(url),
+      status: null,
+      navigationError: redact(errorMessage(error)),
+      title: null,
+      consoleErrors: [],
+      pageErrors: [],
+      failedRequests: [],
+      httpErrors: [],
+      axe: SKIPPED_AXE,
+      vitals: { lcpMs: null, cls: null, ttfbMs: null },
+      screenshotPath: null,
+      blocked: [],
+      durationMs: Date.now() - started,
+    };
+    opts.onPage(page);
+    return { page, links: [], finalKey: null };
+  }
+}
+
+async function extractLinks(page: Page, origin: string): Promise<string[]> {
+  let hrefs: unknown;
+  try {
+    hrefs = await page.evaluate<unknown>(LINKS_SCRIPT);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(hrefs)) return [];
+  const links: string[] = [];
+  for (const href of hrefs) {
+    if (typeof href !== 'string') continue;
+    const key = crawlKey(href, origin);
+    if (key !== null && !links.includes(key)) links.push(key);
+  }
+  return links;
+}
+
+async function readTitle(page: Page, redact: (text: string) => string): Promise<string | null> {
+  try {
+    const title = (await page.title()).trim();
+    return title === '' ? null : redact(title).slice(0, MAX_TITLE);
+  } catch {
+    return null;
+  }
+}
