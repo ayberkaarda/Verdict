@@ -33,6 +33,11 @@ export const WorkspaceScriptSchema = z.object({
   body: z.string(),
   /** Highlighted markers (`rm`, `curl`, `sudo`, `|`, `;`, `&&`); information, not a check. */
   markers: z.array(z.string()),
+  /**
+   * Against the active grant: `true` when the script is new or its body differs. Absent when the
+   * folder has no grant or the grant predates the per-script comparison.
+   */
+  changed: z.boolean().optional(),
 });
 export type WorkspaceScript = z.infer<typeof WorkspaceScriptSchema>;
 
@@ -53,6 +58,8 @@ export const WorkspaceTrustStatusSchema = z.object({
   scripts: z.array(WorkspaceScriptSchema),
   /** Resolved launch commands; null when no launch plan could be derived. */
   launchPlan: LaunchPreviewSchema.nullable(),
+  /** Scripts the active grant covered that no longer exist; absent like `changed`. */
+  removedScripts: z.array(z.object({ package: z.string(), name: z.string() })).optional(),
 });
 export type WorkspaceTrustStatus = z.infer<typeof WorkspaceTrustStatusSchema>;
 
@@ -121,6 +128,11 @@ export const contract = Object.freeze({
   'engine.workspace.trust': defineMethod('engine.workspace.trust', {
     params: z.strictObject({
       path: z.string().min(1).max(4096),
+      /**
+       * The canonical path the prompt showed. When given, nothing is recorded unless `path` still
+       * resolves to exactly this folder.
+       */
+      canonicalPath: z.string().min(1).max(4096).optional(),
       scriptsHash: z.string().max(200),
       lockfileHash: z.string().max(200).nullable(),
     }),

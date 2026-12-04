@@ -11,10 +11,10 @@ import {
 import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
-import { createRedactor } from '../security/redactor.js';
+import { createRedactor, type Redactor } from '../security/redactor.js';
 import { buildLaunchPreview } from '../trust/launch-preview.js';
 import { TrustChangedError, WorkspaceTrustStore } from '../trust/trust-store.js';
-import { readDotEnvSecrets } from '../orchestrator/run-helpers.js';
+import { readWorkspaceSecrets } from '../trust/workspace-secrets.js';
 import { ENGINE_VERSION } from '../version.js';
 
 /** The contract methods core answers. `engine.shutdown` is lifecycle and stays with the host. */
@@ -29,7 +29,11 @@ export interface EngineRunOptions {
   readonly dataDir: string;
   /** Defaults to the real stages over this database (headless Chromium for the browser). */
   readonly stages?: RunStages;
-  /** Reuse of unidentified listeners and highlighted scripts; default: decline. */
+  /**
+   * Reuse of unidentified listeners and highlighted scripts; default: decline. A highlighted
+   * script's name and body arrive redacted with the secrets of every workspace a run was started
+   * for (root and package `.env*` files, plus `extraSecrets`).
+   */
   readonly confirm?: ConfirmationPort;
   /** The explicit non-loopback attach setting; default: the `attach.allowNonLoopback` setting. */
   readonly allowNonLoopback?: boolean;
@@ -72,7 +76,12 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
   const now = options.now ?? Date.now;
   const schemaProbe = db.sqlite.prepare('SELECT count(*) AS n FROM "__drizzle_migrations"');
   const trust = new WorkspaceTrustStore(db);
-  const orchestrator = runs === undefined ? undefined : createOrchestrator(db, trust, runs);
+  // Secrets a prompt must not show: configured ones, plus those of every workspace a run was
+  // started for. Over-redacting a prompt is harmless; the raw script still runs unchanged.
+  const promptSecrets = new Set<string>(runs?.extraSecrets ?? []);
+  const promptRedactor = () => createRedactor({ dynamicSecrets: [...promptSecrets] });
+  const orchestrator =
+    runs === undefined ? undefined : createOrchestrator(db, trust, runs, promptRedactor);
 
   const allowNonLoopback = (): boolean => {
     const row = db.db
@@ -85,8 +94,10 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
 
   const trustStatus = async (path: string) => {
     const paths = await PathPolicy.create(path);
-    const redactor = createRedactor({ dynamicSecrets: await readDotEnvSecrets(paths) });
-    return trust.status(path, {
+    const redactor = createRedactor({
+      dynamicSecrets: [...(runs?.extraSecrets ?? []), ...(await readWorkspaceSecrets(paths))],
+    });
+    return trust.status(paths, {
       redact: (text) => redactor.redact(text),
       preview: (policy) =>
         buildLaunchPreview(policy, { db, ...(runs?.env === undefined ? {} : { env: runs.env }) }),
@@ -107,6 +118,14 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
 
     'engine.run.start': async ({ target, mode, confirmNonLoopback }) => {
       if (orchestrator === undefined) return unavailable();
+      if (target.projectPath !== undefined) {
+        try {
+          const paths = await PathPolicy.create(target.projectPath);
+          for (const secret of await readWorkspaceSecrets(paths)) promptSecrets.add(secret);
+        } catch {
+          // An unusable folder is refused by the orchestrator below.
+        }
+      }
       try {
         const handle = await orchestrator.start(
           { target, mode, allowNonLoopback: allowNonLoopback() },
@@ -136,10 +155,10 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       return trustStatus(path);
     },
 
-    'engine.workspace.trust': async ({ path, scriptsHash, lockfileHash }) => {
+    'engine.workspace.trust': async ({ path, canonicalPath, scriptsHash, lockfileHash }) => {
       if (orchestrator === undefined) return unavailable();
       try {
-        await trust.grant(path, { scriptsHash, lockfileHash });
+        await trust.grant(path, { scriptsHash, lockfileHash, canonicalPath });
       } catch (error) {
         // The folder changed since the prompt: record nothing and show the fresh status.
         if (!(error instanceof TrustChangedError)) throw error;
@@ -149,10 +168,26 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
   };
 }
 
+/** Hands a front end's confirmation port only redacted text to display. */
+function redactingConfirm(port: ConfirmationPort, redactor: () => Redactor): ConfirmationPort {
+  return {
+    confirm(request) {
+      if (request.kind !== 'risky-script') return port.confirm(request);
+      const shown = redactor();
+      return port.confirm({
+        ...request,
+        script: shown.redact(request.script),
+        body: shown.redact(request.body),
+      });
+    },
+  };
+}
+
 function createOrchestrator(
   db: DatabaseService,
   trust: WorkspaceTrustStore,
   runs: EngineRunOptions,
+  promptRedactor: () => Redactor,
 ): RunOrchestrator {
   const orchestrator = new RunOrchestrator({
     db,
@@ -161,7 +196,9 @@ function createOrchestrator(
     stages:
       runs.stages ??
       createDefaultStages({ db, ...(runs.env === undefined ? {} : { env: runs.env }) }),
-    ...(runs.confirm === undefined ? {} : { prompts: { confirm: runs.confirm } }),
+    ...(runs.confirm === undefined
+      ? {}
+      : { prompts: { confirm: redactingConfirm(runs.confirm, promptRedactor) } }),
     ...(runs.workers === undefined ? {} : { workers: runs.workers }),
     ...(runs.extraSecrets === undefined ? {} : { extraSecrets: runs.extraSecrets }),
     ...(runs.totalMs === undefined ? {} : { totalMs: runs.totalMs }),
