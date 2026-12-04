@@ -254,6 +254,8 @@ describe('ANALYZING', () => {
               consoleErrors: [
                 { t: Date.now(), type: 'error', source: 'page', text: 'Widget failed to render' },
               ],
+              // The runner stores the console tail of every failure as evidence.
+              evidence: [{ kind: 'console', path: join(data.dir, 'about-console.json') }],
             })
           : fakeResult(slug, 'passed'),
     });
@@ -419,6 +421,78 @@ describe('ANALYZING', () => {
     expect(summary.findings?.map((finding) => finding.location).sort()).toEqual(
       ['server.ts:3:9', 'unknown'].sort(),
     );
+  });
+
+  it('reports two failing endpoints of one test as two findings, each naming only its own', async () => {
+    writeFileSync(
+      join(project.root, 'server.ts'),
+      [
+        "import express from 'express';",
+        'export function buildReport(): never {',
+        "  throw new Error('report generation failed');",
+        '}',
+        '',
+      ].join('\n'),
+    );
+    const at = Date.now();
+    const stack = [
+      'Unhandled error on GET /api/report',
+      'Error: report generation failed',
+      `    at buildReport (${join(project.root, 'server.ts')}:3:9)`,
+    ];
+    const response = (api: string, t: number): SpecResult['httpErrors'][number] => ({
+      t,
+      url: `${ORIGIN}${api}`,
+      method: 'GET',
+      status: 500,
+      resourceType: 'fetch',
+      fromOriginSet: true,
+      bodyPreview: null,
+    });
+    const pages = [...site, fakePage(`${ORIGIN}/report`, { index: 3, depth: 1 })];
+    const { summary, found } = await run({
+      pages,
+      specResult: (slug) =>
+        slug === smokeSlug('/report')
+          ? failed(slug, '/report', at, {
+              // The browser's summary lists every failing endpoint of the step in one message.
+              httpErrors: [
+                response('/api/report', at + 10),
+                response('/api/stats', at + 11),
+                response('/api/report', at + 13),
+                response('/api/stats', at + 14),
+              ],
+              errorMessage: `4 server errors: 500 ${ORIGIN}/api/report (x2), 500 ${ORIGIN}/api/stats (x2)`,
+            })
+          : fakeResult(slug, 'passed'),
+      stages: (base) => ({
+        ...base,
+        createApp: (input) => ({
+          ...base.createApp(input),
+          output: () => [
+            {
+              name: 'api',
+              origins: [ORIGIN],
+              lines: stack.map((line, index) => ({ line, at: at + 12 + index, stream: 'stderr' })),
+            },
+          ],
+        }),
+      }),
+    });
+    expect(summary.status).toBe('completed');
+    const text = (finding: Finding): string =>
+      [finding.title, ...finding.files, ...finding.observations.map((o) => o.text)].join('\n');
+    expect(found).toHaveLength(2);
+    const report = found.filter((finding) => text(finding).includes('/api/report'));
+    const stats = found.filter((finding) => text(finding).includes('/api/stats'));
+    expect(report).toHaveLength(1);
+    expect(stats).toHaveLength(1);
+    expect(text(report[0])).not.toContain('/api/stats');
+    expect(text(stats[0])).not.toContain('/api/report');
+    expect(report[0]?.critic).toMatchObject({ location: 'server.ts:3:9' });
+    expect(stats[0]?.critic).toMatchObject({ location: 'unknown' });
+    expect(stats[0]?.files).toEqual([]);
+    expect(stats[0]?.title).toContain(`2 server errors: 500 ${ORIGIN}/api/stats (x2)`);
   });
 
   it('keeps the findings reported so far when the run is cancelled during analysis', async () => {
