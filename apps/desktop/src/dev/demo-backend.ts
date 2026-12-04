@@ -121,6 +121,10 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       }, 300);
       return Promise.resolve();
     },
+    answerLlmFallback() {
+      // The demo run never waits for the question.
+      return Promise.resolve(false);
+    },
     onRunEvent(handler) {
       handlers.add(handler);
       return () => {

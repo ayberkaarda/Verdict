@@ -4,8 +4,9 @@ import { Dialog } from './Dialog';
 import { StopIcon, WarningIcon } from './icons';
 
 /**
- * Shown while a run is live and its model provider cannot be used (SPEC §3.5): the run already
- * continues with smoke tests only; the user keeps that or stops the run. Enter and exit go through
+ * Shown while a run is live and its model provider cannot be used (SPEC §3.5). The engine waits
+ * for the answer (`engine.run.llmFallback.answer`) while smoke tests go on: continue without a
+ * model, or stop the run (it ends as cancelled, with the reason). Enter and exit go through
  * the Dialog's Presence motion, which falls back to a fade under reduced motion.
  */
 export function LlmFallbackDialog({

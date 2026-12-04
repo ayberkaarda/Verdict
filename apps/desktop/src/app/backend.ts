@@ -33,6 +33,22 @@ export async function startRun(backend: RunBackend, params: RunStartParams): Pro
   return runId;
 }
 
+/**
+ * Answers a run's "model unreachable" question (SPEC §3.5). The engine waits for it: Continue
+ * keeps the run going without a model; Stop ends it as cancelled, with the reason. When the engine
+ * no longer waits (the question timed out), Stop cancels the run instead.
+ */
+export async function answerLlmFallback(
+  backend: RunBackend,
+  runId: string,
+  proceed: boolean,
+): Promise<void> {
+  const accepted = await backend.answerLlmFallback(runId, proceed);
+  if (!accepted && !proceed) {
+    await backend.cancelRun(runId);
+  }
+}
+
 /** A one-line message for a failed engine call. */
 export function errorMessage(error: unknown): string {
   if (error instanceof EngineCallError) {

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { errorMessage, useBackend } from '../app/backend';
+import { answerLlmFallback, errorMessage, useBackend } from '../app/backend';
 import { useNav } from '../app/nav';
 import { Button } from '../components/Button';
 import { HealthPanel } from '../components/HealthPanel';
@@ -88,7 +88,7 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   // Runs whose "model unreachable" question was answered in this view.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const fallback = readOnly || answered.has(run.runId) ? null : llmFallbackMessage(run);
-  const answer = () => {
+  const markAnswered = () => {
     setAnswered((prev) => new Set(prev).add(run.runId));
   };
 
@@ -97,6 +97,21 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
     setCancelError(null);
     try {
       await backend.cancelRun(run.runId);
+    } catch (error) {
+      setCancelError(errorMessage(error));
+      setCancelling(false);
+    }
+  };
+
+  // The engine waits for this answer before the run goes on without a model or stops.
+  const answerFallback = async (proceed: boolean) => {
+    markAnswered();
+    if (!proceed) {
+      setCancelling(true);
+    }
+    setCancelError(null);
+    try {
+      await answerLlmFallback(backend, run.runId, proceed);
     } catch (error) {
       setCancelError(errorMessage(error));
       setCancelling(false);
@@ -275,10 +290,11 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
       <LlmFallbackDialog
         message={fallback}
         stopping={cancelling}
-        onContinue={answer}
+        onContinue={() => {
+          void answerFallback(true);
+        }}
         onStop={() => {
-          answer();
-          void cancel();
+          void answerFallback(false);
         }}
       />
     </div>

@@ -24,6 +24,11 @@ export interface RunBackend {
   trust(shown: WorkspaceTrustStatus): Promise<WorkspaceTrustStatus>;
   startRun(params: RunStartParams): Promise<RunStartResult>;
   cancelRun(runId: string): Promise<void>;
+  /**
+   * Answers the run's "model unreachable" question: `true` continues without a model, `false`
+   * stops the run. Resolves `false` when the run was not waiting for an answer.
+   */
+  answerLlmFallback(runId: string, proceed: boolean): Promise<boolean>;
   /** Subscribes to run events of every run; returns the unsubscribe function. */
   onRunEvent(handler: (envelope: RunEventEnvelope) => void): () => void;
 }
@@ -83,6 +88,10 @@ export function createEngineBackend(): RunBackend {
     },
     async cancelRun(runId) {
       await engineCallUnchecked('engine.run.cancel', { runId });
+    },
+    async answerLlmFallback(runId, proceed) {
+      const { accepted } = await engineCall('engine.run.llmFallback.answer', { runId, proceed });
+      return accepted;
     },
     onRunEvent(handler) {
       let stopped = false;
