@@ -10,6 +10,7 @@ import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
 import { runAxe, SKIPPED_AXE, type AxeSummary } from './axe.js';
 import { captureScreenshot } from './evidence.js';
+import { navigate } from './navigate.js';
 import {
   observeContext,
   type ConsoleRecord,
@@ -190,7 +191,7 @@ async function visitPage(
         let status: number | null = null;
         let navigationError: string | null = null;
         try {
-          const response = await page.goto(url, {
+          const response = await navigate(page, policy, url, {
             waitUntil: 'load',
             timeout: opts.navigationTimeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
           });

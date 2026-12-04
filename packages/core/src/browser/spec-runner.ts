@@ -9,10 +9,16 @@ import {
   TestSpecSlugSchema,
 } from '@verdict/shared';
 import type { Page } from 'playwright';
-import { urlForLog, type BlockedRequest, type OriginSet } from '../network/index.js';
+import {
+  urlForLog,
+  type BlockedRequest,
+  type NetworkPolicy,
+  type OriginSet,
+} from '../network/index.js';
 import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
 import { captureScreenshot, writeRedactedJson, writeRedactedText } from './evidence.js';
+import { navigate } from './navigate.js';
 import {
   observeContext,
   type ConsoleRecord,
@@ -137,6 +143,7 @@ function asAbortError(signal: AbortSignal): Error {
 interface StepContext {
   readonly page: Page;
   readonly observations: Observations;
+  readonly policy: NetworkPolicy;
   readonly opts: RunSpecOptions;
   /** Aborts on cancel or test timeout. */
   readonly signal: AbortSignal;
@@ -172,7 +179,10 @@ async function executeStep(step: Step, ctx: StepContext): Promise<void> {
     case 'goto': {
       const resolved = opts.originSet.resolveAppPath(step.path, opts.baseUrl);
       if (!resolved.ok) throw new StepFailure(resolved.message);
-      await page.goto(resolved.url.href, { waitUntil: 'load', timeout: opts.actionTimeoutMs });
+      await navigate(page, ctx.policy, resolved.url.href, {
+        waitUntil: 'load',
+        timeout: opts.actionTimeoutMs,
+      });
       return;
     }
     case 'expect_document_status': {
@@ -277,7 +287,7 @@ export async function runSpec(
         const observations = observeContext(context, redactor, opts.originSet);
         const page = await context.newPage();
         observations.track(page);
-        const ctx: StepContext = { page, observations, opts, signal };
+        const ctx: StepContext = { page, observations, policy, opts, signal };
         const history: ActionHistoryEntry[] = [];
 
         let failedStepIndex: number | null = null;
