@@ -69,6 +69,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install Playwright Chromium
+        run: pnpm --filter @verdict/core exec playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+
       - name: Typecheck
         run: pnpm typecheck
 
