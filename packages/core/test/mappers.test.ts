@@ -204,3 +204,24 @@ describe('row mappers: persist and reload', () => {
     expect(baseline).toEqual({ ...f.visualBaseline, approvedRunId: null });
   });
 });
+
+describe('row mappers: finding ownership', () => {
+  it('toRow refuses a runner finding without a result instead of writing an unreadable row', () => {
+    expect(() => findingMapper.toRow({ ...f.flakyFinding, resultId: null })).toThrow(
+      /owned by a result/,
+    );
+  });
+
+  it('toRow refuses a visual finding with a result or without a page', () => {
+    expect(() => findingMapper.toRow({ ...f.visualFinding, resultId: f.testResult.id })).toThrow(
+      /owned by a page/,
+    );
+    expect(() => findingMapper.toRow({ ...f.visualFinding, pageId: null })).toThrow(
+      /owned by a page/,
+    );
+  });
+
+  it('toRow validates every mapper, not only findings', () => {
+    expect(() => runMapper.toRow({ ...f.run, mode: 'turbo' as 'quick' })).toThrow();
+  });
+});
