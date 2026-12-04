@@ -1,6 +1,6 @@
 import type { RunState } from '../engine/run-state';
 import { clock } from '../ui/format';
-import { PHASE_SLOTS, skipReason } from '../ui/modes';
+import { type ModelRoles, PHASE_SLOTS, skipReason } from '../ui/modes';
 import { CheckIcon } from './icons';
 
 type SegmentState = 'done' | 'active' | 'skipped' | 'pending';
@@ -9,7 +9,16 @@ type SegmentState = 'done' | 'active' | 'skipped' | 'pending';
  * Phase progress: segments weighted by their sub-budget (SPEC §3.1). Done segments are full,
  * the active one fills with time spent against its sub-budget, skipped ones are dashed.
  */
-export function PhaseBar({ run, elapsed }: { run: RunState; elapsed: number }) {
+export function PhaseBar({
+  run,
+  elapsed,
+  models,
+}: {
+  run: RunState;
+  elapsed: number;
+  /** Which roles have a model, for the reason under a skipped model phase. */
+  models?: ModelRoles;
+}) {
   const finished = run.status !== 'running';
   return (
     <ol aria-label="Run phases" className="flex w-full gap-1.5">
@@ -28,7 +37,7 @@ export function PhaseBar({ run, elapsed }: { run: RunState; elapsed: number }) {
               : 0;
         const fill =
           state === 'done' ? 1 : state === 'active' ? Math.min(1, spent / slot.quickBudgetMs) : 0;
-        const reason = skipReason(slot, run.mode, run.target.kind === 'attach');
+        const reason = skipReason(slot, run.mode, run.target.kind === 'attach', models);
         const stateWord =
           state === 'done'
             ? `done in ${clock(spent)}`

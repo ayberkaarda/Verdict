@@ -1,17 +1,21 @@
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { errorMessage, startRun, useBackend } from '../app/backend';
 import { useNav } from '../app/nav';
+import { type RoleView, plannerCalibration, useRoleViews } from '../app/provider-views';
 import { Button } from '../components/Button';
 import { FolderIcon, LinkIcon, PlayIcon, ShieldIcon } from '../components/icons';
 import { Panel, SectionLabel, StatusChip } from '../components/primitives';
+import { ConnectionDot, LocalityBadge, TONE_TEXT } from '../components/ProviderBadges';
 import { ScoreRing } from '../components/ScoreRing';
 import { WorkspaceTrustDialog } from '../components/WorkspaceTrustDialog';
 import type { RunMode, RunTarget, WorkspaceTrustStatus } from '../engine/run-events';
 import { countTests, elapsedMs, folderName } from '../engine/run-state';
+import { calibrationKey, useProviders } from '../engine/providers-store';
 import { type RecentProject, runStore, useRunStore } from '../engine/run-store';
 import { checkAttachUrl } from '../ui/attach-url';
 import { clock, relativeDay, runDuration, runLabel, startedLabel } from '../ui/format';
 import { MODES, type ModeInfo } from '../ui/modes';
+import { ROLE_INFO, estimateLine, hostOf, modeEstimate, tokensPerSecText } from '../ui/providers';
 import { BAND_FILL, scoreBand } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
 
@@ -37,6 +41,9 @@ export function DashboardScreen() {
           name: folderName(chosenPath),
           trusted: null,
         });
+
+  const hasPlanner = useProviders((state) => state.roles.planner !== null);
+  const calibration = useProviders(plannerCalibration);
 
   const [mode, setMode] = useState<RunMode>('quick');
   const [starting, setStarting] = useState(false);
@@ -204,7 +211,7 @@ export function DashboardScreen() {
           <section aria-labelledby="mode-label" className="mt-10">
             <div className="flex items-center justify-between gap-4">
               <SectionLabel id="mode-label">Mode</SectionLabel>
-              <span className="text-small text-text-3">Phase 1 runs Quick without a model</span>
+              <CalibrationNote />
             </div>
             <div
               role="radiogroup"
@@ -215,6 +222,8 @@ export function DashboardScreen() {
                 <ModeCard
                   key={info.mode}
                   info={info}
+                  planner={hasPlanner}
+                  estimate={hasPlanner ? modeEstimate(calibration, info.mode) : undefined}
                   selected={mode === info.mode}
                   onSelect={() => {
                     setMode(info.mode);
@@ -435,10 +444,16 @@ function ModeCard({
   info,
   selected,
   onSelect,
+  planner,
+  estimate,
 }: {
   info: ModeInfo;
   selected: boolean;
   onSelect: () => void;
+  /** Whether the Planner role has a model. */
+  planner: boolean;
+  /** Calibrated generated-test estimate on this machine (SPEC §3.5). */
+  estimate: number | undefined;
 }) {
   const disabled = !info.available;
   return (
@@ -487,9 +502,24 @@ function ModeCard({
         <span className="text-small text-text-3">budget</span>
       </p>
       <ul className={`mt-3 space-y-1 ${disabled ? 'text-text-3' : 'text-text-2'}`}>
-        <li>up to {String(info.maxTests)} tests</li>
-        <li>{info.available ? 'no model calls in Phase 1' : info.extras}</li>
-        {info.available ? <li>{info.extras}</li> : <li>Comes with a later phase</li>}
+        <li data-testid={`mode-${info.mode}-estimate`}>
+          {estimate === undefined ? (
+            `up to ${String(info.maxTests)} tests`
+          ) : (
+            <span
+              className={disabled ? '' : 'text-text'}
+              title={`Calibrated estimate; the mode caps at ${String(info.maxTests)} tests`}
+            >
+              {estimateLine(estimate)}
+            </span>
+          )}
+        </li>
+        <li>{planner ? `up to ${String(info.llmCalls)} model calls` : 'no model calls'}</li>
+        {info.available ? (
+          <li>{planner ? 'Crawl, smoke and generated tests' : 'Crawl and smoke tests only'}</li>
+        ) : (
+          <li>{info.extras}</li>
+        )}
       </ul>
     </div>
   );
@@ -497,23 +527,138 @@ function ModeCard({
 
 function ModelsPanel() {
   const titleId = useId();
+  const views = useRoleViews();
+  const go = useNav((state) => state.go);
+  const status = useProviders((state) => state.status);
+  const calibrations = useProviders((state) => state.calibrations);
   return (
-    <Panel title="Models" titleId={titleId}>
-      {(['Planner', 'Analyzer'] as const).map((role) => (
-        <div key={role} className="border-b border-line px-5 py-3.5">
-          <div className="flex items-center gap-3">
-            <span className="text-text-2">{role}</span>
-            <span className="rounded-chip border border-line-2 px-1.5 py-px text-small text-text-2">
-              No model (Phase 1)
-            </span>
-          </div>
-        </div>
-      ))}
-      <p className="px-5 py-3.5 text-small text-text-3">
-        Quick runs crawl the app and run smoke tests without a model. Planning, generated tests and
-        failure analysis come with Phase 2.
-      </p>
+    <Panel
+      title="Models"
+      titleId={titleId}
+      right={
+        <button
+          type="button"
+          className="link text-small"
+          onClick={() => {
+            go('settings');
+          }}
+        >
+          Providers
+        </button>
+      }
+    >
+      {views.map((view) => {
+        const entry =
+          view.profile === undefined || view.model === undefined
+            ? undefined
+            : calibrations[calibrationKey(view.profile.id, view.model)];
+        const speed = entry?.status === 'ready' ? entry.value?.tokensPerSec : undefined;
+        return <ModelRow key={view.role} view={view} speed={speed} />;
+      })}
+      {status === 'error' ? (
+        <p className="px-5 py-3.5 text-small text-failed">
+          Provider settings are unavailable. Quick runs deterministic checks only.
+        </p>
+      ) : views.every((view) => view.model === undefined) ? (
+        <p className="px-5 py-3.5 text-small text-text-3">
+          Without a model, Quick crawls the app and runs smoke tests. Choose a Planner in Providers
+          to add generated tests.
+        </p>
+      ) : null}
     </Panel>
+  );
+}
+
+function ModelRow({ view, speed }: { view: RoleView; speed: number | undefined }) {
+  const where =
+    view.profile === undefined
+      ? undefined
+      : [
+          view.profile.label,
+          hostOf(view.profile.baseUrl),
+          ...(speed === undefined ? [] : [tokensPerSecText(speed)]),
+        ].join(' · ');
+  return (
+    <div
+      className="border-b border-line px-5 py-3.5 last:border-b-0"
+      data-testid={`models-${view.role}`}
+    >
+      <div className="flex items-center gap-3">
+        <span className="text-text-2">{ROLE_INFO[view.role].label}</span>
+        {view.locality === undefined ? null : <LocalityBadge locality={view.locality} />}
+      </div>
+      {view.model === undefined ? (
+        <p className="mt-1.5 flex items-center gap-2 text-text-3">
+          <ConnectionDot tone="idle" />
+          No model
+        </p>
+      ) : (
+        <>
+          <p className="mt-1.5 flex items-center gap-2">
+            <ConnectionDot tone={view.status.tone} />
+            <span className="truncate font-mono text-[13px] text-text">{view.model}</span>
+            {view.status.tone === 'passed' ? null : (
+              <span className={`shrink-0 text-small ${TONE_TEXT[view.status.tone]}`}>
+                {view.status.word}
+              </span>
+            )}
+          </p>
+          {where === undefined ? null : (
+            <p className="mt-0.5 truncate pl-4 text-small text-text-3">{where}</p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The mode header note: when the estimates were calibrated, with a way to refresh them. */
+function CalibrationNote() {
+  const go = useNav((state) => state.go);
+  const planner = useProviders((state) => state.roles.planner);
+  const calibration = useProviders(plannerCalibration);
+  const busy = useProviders((state) =>
+    planner === null
+      ? false
+      : state.calibrations[calibrationKey(planner.profileId, planner.model)]?.status === 'loading',
+  );
+  const recalibrate = useProviders((state) => state.recalibrate);
+  const now = useNow(false);
+  if (planner === null) {
+    return (
+      <span className="text-small text-text-3">
+        No Planner model: Quick runs deterministic checks only ·{' '}
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            go('settings');
+          }}
+        >
+          Choose a model
+        </button>
+      </span>
+    );
+  }
+  return (
+    <span className="text-small text-text-3" aria-live="polite">
+      {busy
+        ? 'Calibrating on this machine…'
+        : calibration === undefined
+          ? 'Not calibrated on this machine yet'
+          : `Estimates calibrated on this machine ${relativeDay(calibration.measuredAt, now)}`}{' '}
+      <button
+        type="button"
+        className="link ml-1.5"
+        disabled={busy}
+        data-testid="dashboard-recalibrate"
+        onClick={() => {
+          void recalibrate(planner.profileId, planner.model);
+        }}
+      >
+        {calibration === undefined ? 'Calibrate' : 'Recalibrate'}
+      </button>
+    </span>
   );
 }
 

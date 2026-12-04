@@ -9,6 +9,7 @@ import { PhaseBar } from '../components/PhaseBar';
 import { ServiceChip, StatusChip, Tag } from '../components/primitives';
 import { TestTable } from '../components/TestTable';
 import { type RunState, elapsedMs, endReason, projectNameOf } from '../engine/run-state';
+import { useProviders } from '../engine/providers-store';
 import { useRunStore } from '../engine/run-store';
 import { clock, runLabel, wallTime } from '../ui/format';
 import { modeInfo } from '../ui/modes';
@@ -66,6 +67,7 @@ const OUTCOME: Record<
 
 function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   const backend = useBackend();
+  const roles = useProviders((state) => state.roles);
   const go = useNav((state) => state.go);
   const live = run.status === 'running';
   const now = useNow(live);
@@ -85,12 +87,19 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
     }
   };
 
+  const models = {
+    planner: roles.planner !== null,
+    analyzer: roles.analyzer !== null,
+  };
   const attach = run.target.kind === 'attach';
   const reason = endReason(run);
+  // A run used a model when its Plan phase ran (SPEC §4.7); skipped means smoke tests only.
+  const planStatus = run.phases.planning?.status;
+  const planned = planStatus === 'active' || planStatus === 'done';
   const meta = [
     `Started ${wallTime(run.startedAt)}`,
     projectNameOf(run.target),
-    'no model (Phase 1)',
+    planned ? 'model-planned' : 'no model',
   ];
   const outcome =
     run.status === 'running'
@@ -178,7 +187,7 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
       )}
 
       <div className="mt-6">
-        <PhaseBar run={run} elapsed={elapsed} />
+        <PhaseBar run={run} elapsed={elapsed} models={models} />
       </div>
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line pb-5">
@@ -197,8 +206,8 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
           )}
         </div>
         <p className="text-small text-text-2 tabular-nums">
-          {String(run.pages.length)} {run.pages.length === 1 ? 'page' : 'pages'} crawled · no model
-          calls
+          {String(run.pages.length)} {run.pages.length === 1 ? 'page' : 'pages'} crawled ·{' '}
+          {planned ? 'smoke and generated tests' : 'no model calls'}
         </p>
       </div>
 
