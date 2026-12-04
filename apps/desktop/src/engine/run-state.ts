@@ -55,6 +55,12 @@ export interface TestRow {
   priority?: TestPriority;
   durationMs?: number;
   message?: string;
+  /** 2 when a failure was retried and passed (flaky). */
+  attempts?: number;
+  /** A healed locator: `pending` approval ("passed with heal") or a new `revision`. */
+  heal?: 'pending' | 'revision';
+  /** The stored result, once known; opens its failure bundle. */
+  resultId?: string;
 }
 
 export interface RunState {
@@ -200,6 +206,12 @@ function withResult(tests: TestRow[], event: TestFinished): TestRow[] {
       if (event.result.errorMessage !== null) {
         row.message = event.result.errorMessage;
       }
+      if (event.result.attempts !== undefined && event.result.attempts > 1) {
+        row.attempts = event.result.attempts;
+      }
+      if (event.result.heal !== undefined) {
+        row.heal = event.result.heal;
+      }
       return row;
     },
   );
@@ -299,6 +311,7 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
         partial: event.partial,
         summary: event.summary,
         llm: event.summary.llm ?? next.llm,
+        findings: withSummaryFindings(state.findings, event.summary.findings),
         // The start parameters may carry a raw attach URL; the record keeps the display target.
         target: event.summary.target,
         score: event.summary.score ?? next.score,
@@ -345,6 +358,23 @@ export function llmFallbackMessage(run: RunState): string | null {
     return null;
   }
   return run.llm.message ?? 'The model provider cannot be used.';
+}
+
+/** The summary's finding list adds locations and fills in findings whose event was missed. */
+function withSummaryFindings(
+  findings: FindingSummary[],
+  listed: readonly FindingSummary[] | undefined,
+): FindingSummary[] {
+  if (listed === undefined) {
+    return findings;
+  }
+  const byId = new Map(listed.map((finding) => [finding.id, finding]));
+  const merged = findings.map((finding) => {
+    const entry = byId.get(finding.id);
+    return entry === undefined ? finding : { ...finding, ...entry };
+  });
+  const known = new Set(findings.map((finding) => finding.id));
+  return [...merged, ...listed.filter((finding) => !known.has(finding.id))];
 }
 
 function closeOpenPhases(

@@ -1,7 +1,8 @@
 import { useId, useMemo, useState } from 'react';
+import type { RunResultInfo } from '../engine/history-types';
 import { type TestCounts, type TestRow, countTests } from '../engine/run-state';
 import { seconds } from '../ui/format';
-import { STATUS_STYLE } from '../ui/status-style';
+import { type DisplayStatus, STATUS_STYLE } from '../ui/status-style';
 import { Panel, StatusIcon } from './primitives';
 
 type Filter = 'all' | 'passed' | 'failed' | 'flaky' | 'running' | 'skipped';
@@ -31,14 +32,76 @@ function bucket(state: TestRow['state']): Exclude<Filter, 'all'> {
 
 const PRIORITY_CLASS = { p0: 'font-medium text-text', p1: 'text-text-2', p2: 'text-text-3' };
 
+/** A row as shown: the live row plus what the stored result adds (attempts, heal, result id). */
+export interface ShownTest {
+  row: TestRow;
+  status: DisplayStatus;
+  note: { text: string; className: string } | null;
+  resultId: string | undefined;
+}
+
+/**
+ * What a test row says: "passed with heal (pending approval)" in the healed colour, a flaky
+ * row's retry, or the failure message. The stored result wins over the live event where both
+ * exist.
+ */
+export function shownTest(row: TestRow, stored: RunResultInfo | undefined): ShownTest {
+  const attempts = stored?.attempts ?? row.attempts ?? 1;
+  const heal =
+    stored === undefined
+      ? row.heal
+      : stored.healPending
+        ? 'pending'
+        : stored.healed
+          ? 'revision'
+          : undefined;
+  const resultId = stored?.id ?? row.resultId;
+  if (row.state === 'passed' && heal === 'pending') {
+    return {
+      row,
+      status: 'healed',
+      note: { text: 'passed with heal (pending approval)', className: 'text-healed' },
+      resultId,
+    };
+  }
+  if (row.state === 'flaky') {
+    return {
+      row,
+      status: 'flaky',
+      note: {
+        text: `failed once, passed on retry · ${String(Math.max(2, attempts))} attempts`,
+        className: 'text-flaky',
+      },
+      resultId,
+    };
+  }
+  return {
+    row,
+    status: row.state,
+    note:
+      row.message === undefined
+        ? heal === 'revision' && row.state === 'passed'
+          ? { text: 'passed with heal · new revision', className: 'text-text-3' }
+          : null
+        : { text: row.message, className: 'text-text-2' },
+    resultId,
+  };
+}
+
 export function TestTable({
   tests,
   live,
   className,
+  stored,
+  onOpen,
 }: {
   tests: readonly TestRow[];
   live: boolean;
   className?: string;
+  /** Stored results by test id, once the engine has them. */
+  stored?: ReadonlyMap<string, RunResultInfo> | undefined;
+  /** Opens a result's TestDetail. */
+  onOpen?: ((resultId: string) => void) | undefined;
 }) {
   const titleId = useId();
   const [filter, setFilter] = useState<Filter>('all');
@@ -114,22 +177,44 @@ export function TestTable({
           </thead>
           <tbody>
             {rows.map((row) => {
-              const style = STATUS_STYLE[row.state];
+              const shown = shownTest(row, stored?.get(row.id));
+              const style = STATUS_STYLE[shown.status];
+              const { resultId } = shown;
               return (
                 <tr
                   key={row.id}
-                  className={`status-colour h-8 border-b border-line last:border-b-0 ${style.row}`}
+                  data-testid="test-row"
+                  data-status={shown.status}
+                  className={`status-colour relative h-8 border-b border-line last:border-b-0 ${style.row} ${
+                    resultId !== undefined && onOpen !== undefined ? 'row-action' : ''
+                  }`}
                 >
                   <td className="pl-4">
-                    <StatusIcon status={row.state} />
+                    <StatusIcon status={shown.status} />
                   </td>
                   <td className="min-w-0 py-1.5 pr-3">
-                    <div className="truncate text-text" title={row.title}>
-                      {row.title}
-                    </div>
-                    {row.message === undefined ? null : (
-                      <div className="truncate text-small text-text-2" title={row.message}>
-                        {row.message}
+                    {resultId !== undefined && onOpen !== undefined ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpen(resultId);
+                        }}
+                        className="block w-full truncate text-left text-text after:absolute after:inset-0 after:content-['']"
+                        title={row.title}
+                      >
+                        {row.title}
+                      </button>
+                    ) : (
+                      <div className="truncate text-text" title={row.title}>
+                        {row.title}
+                      </div>
+                    )}
+                    {shown.note === null ? null : (
+                      <div
+                        className={`truncate text-small ${shown.note.className}`}
+                        title={shown.note.text}
+                      >
+                        {shown.note.text}
                       </div>
                     )}
                   </td>
