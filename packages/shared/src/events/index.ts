@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { RunTargetSchema, type ContractRunModeSchema } from '../contract/methods.js';
 import { FindingSchema, IdSchema, TimestampSchema } from '../domain/entities.js';
 import {
+  AxeStatusSchema,
   LogLevelSchema,
   PhaseEventStatusSchema,
   RunModeSchema,
@@ -96,6 +97,16 @@ export const PageSummarySchema = z.object({
 });
 export type PageSummary = z.infer<typeof PageSummarySchema>;
 
+/** axe result of one crawled page as carried by `page_discovered`: violated rules per impact. */
+export const PageAxeCountsSchema = z.object({
+  status: AxeStatusSchema,
+  minor: Count,
+  moderate: Count,
+  serious: Count,
+  critical: Count,
+});
+export type PageAxeCounts = z.infer<typeof PageAxeCountsSchema>;
+
 /** Why a completed run is partial: global deadline or a startup that consumed its sub-budget. */
 export const PartialReasonValues = ['deadline', 'startup', 'cancelled'] as const;
 export const PartialReasonSchema = z.enum(PartialReasonValues);
@@ -157,6 +168,8 @@ export const RunEventSchema = z.discriminatedUnion('type', [
     url: z.string(),
     status: z.int().min(0).max(999),
     errors: Count,
+    /** The page's axe scan: violated rules per impact (absent from producers that predate it). */
+    axe: PageAxeCountsSchema.optional(),
   }),
   z.object({ type: z.literal('test_started'), testId: z.string(), title: z.string() }),
   z.object({
