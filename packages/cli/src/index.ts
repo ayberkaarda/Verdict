@@ -24,6 +24,7 @@ export {
   type RunCommandOptions,
   type RunStages,
 } from './run.js';
+export { buildLlmStage, parseRoleFlag, type LlmFlags, type LlmIo } from './llm.js';
 export const CLI_VERSION = ENGINE_VERSION;
 
 /** Runs still emitting events; the engine waits for them to finish teardown on shutdown. */
@@ -151,6 +152,21 @@ export function createProgram(): Command {
       [] as string[],
     )
     .option('--allow-non-loopback', 'permit a non-loopback --attach URL (still confirmed per run)')
+    .option(
+      '--planner <profile[:model]>',
+      'provider profile and model for planning and generation (default: the stored role)',
+    )
+    .option(
+      '--analyzer <profile[:model]>',
+      'provider profile and model for failure analysis (default: the stored role)',
+    )
+    .option(
+      '--allow-cloud-provider <origin>',
+      'allow sending redacted prompts to this exact cloud provider origin for this run (repeat for each)',
+      (value: string, previous: string[]) => [...previous, value],
+      [] as string[],
+    )
+    .option('--no-llm', 'run without the LLM: smoke tests only')
     .option('--data-dir <dir>', 'directory holding the database and run evidence')
     .action(
       async (
@@ -164,6 +180,10 @@ export function createProgram(): Command {
           reuseUnidentified: string[];
           allowNonLoopback?: boolean;
           dataDir?: string;
+          planner?: string;
+          analyzer?: string;
+          allowCloudProvider: string[];
+          llm: boolean;
         },
       ) => {
         const interactive = process.stdin.isTTY;
@@ -197,6 +217,10 @@ export function createProgram(): Command {
               reuseUnidentified: options.reuseUnidentified,
               allowNonLoopback: options.allowNonLoopback === true,
               dataDir: options.dataDir ?? defaultDataDir(),
+              planner: options.planner,
+              analyzer: options.analyzer,
+              allowCloudProvider: options.allowCloudProvider,
+              noLlm: !options.llm,
             },
             {
               stdout: process.stdout,

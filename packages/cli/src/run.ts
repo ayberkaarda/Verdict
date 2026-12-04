@@ -2,7 +2,13 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Writable } from 'node:stream';
-import { createEngineHandlers, realpathNative, type EngineHandlerOptions } from '@verdict/core';
+import {
+  createDefaultStages,
+  createEngineHandlers,
+  realpathNative,
+  type EngineHandlerOptions,
+  type SecretStore,
+} from '@verdict/core';
 import {
   RunModeSchema,
   type RunEvent,
@@ -11,6 +17,7 @@ import {
   type WorkspaceTrustStatus,
 } from '@verdict/shared';
 import { openDataDirDatabase } from './db-check.js';
+import { buildLlmStage, type LlmFlags } from './llm.js';
 
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
 export type RunStages = NonNullable<EngineRunOptions['stages']>;
@@ -34,6 +41,14 @@ export interface RunCommandOptions {
   readonly reuseUnidentified?: readonly string[] | undefined;
   readonly allowNonLoopback: boolean;
   readonly dataDir: string;
+  /** `--planner <profile[:model]>`; default: the role stored by the desktop app. */
+  readonly planner?: string | undefined;
+  /** `--analyzer <profile[:model]>`; default: the role stored by the desktop app. */
+  readonly analyzer?: string | undefined;
+  /** `--allow-cloud-provider <origin>`, repeatable; each grants exactly one origin. */
+  readonly allowCloudProvider?: readonly string[] | undefined;
+  /** `--no-llm`: smoke tests only. */
+  readonly noLlm?: boolean | undefined;
 }
 
 export interface RunCommandIo {
@@ -45,6 +60,10 @@ export interface RunCommandIo {
   readonly ask?: ((question: string) => Promise<string>) | undefined;
   /** Aborting (Ctrl+C) cancels the run. */
   readonly signal?: AbortSignal | undefined;
+  /** Where provider API keys may come from besides the keyring (the profile's variable). */
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Opens the OS keyring for provider keys; default `createSecretStore()`. */
+  readonly secrets?: (() => Promise<SecretStore>) | undefined;
   /** Overrides for tests and tuning (stages, budgets, workers). */
   readonly engine?: Partial<
     Omit<EngineRunOptions, 'dataDir' | 'onEvent' | 'onRunDone' | 'confirm'>
@@ -167,7 +186,28 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
       waiting = { runId, resolve };
     });
   };
+  // The CLI falls back to LLM-free runs automatically, with a warning (SPEC Phase 2).
+  let llmWarned = false;
+  const warnLlm = (message: string | null | undefined): void => {
+    if (llmWarned) return;
+    llmWarned = true;
+    line(
+      stderr,
+      `verdict: warning: ${message ?? 'the LLM provider cannot be used'}; continuing without the LLM (smoke tests only)`,
+    );
+  };
   const onEvent = (event: RunEvent): void => {
+    if (
+      event.type === 'phase' &&
+      event.phase === 'planning' &&
+      event.status === 'skipped' &&
+      event.llm?.status === 'unavailable'
+    ) {
+      warnLlm(event.llm.message);
+    }
+    if (event.type === 'run_finished' && event.summary.llm?.status === 'unavailable') {
+      warnLlm(event.summary.llm.message);
+    }
     if (options.json) line(stdout, JSON.stringify(event));
     else describe(stdout, event);
   };
@@ -175,10 +215,29 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
   mkdirSync(options.dataDir, { recursive: true });
   const db = openDataDirDatabase(options.dataDir);
   try {
+    const flags: LlmFlags = {
+      planner: options.planner,
+      analyzer: options.analyzer,
+      allowCloudProvider: options.allowCloudProvider,
+      noLlm: options.noLlm,
+    };
+    const llm = await buildLlmStage(db, flags, {
+      env: io.env ?? process.env,
+      secrets: io.secrets,
+      ask: io.ask,
+      stderr,
+    });
+    if ('error' in llm) return fail(llm.error);
+    const baseStages = io.engine?.stages ?? createDefaultStages({ db });
+    const stages =
+      llm.stage === undefined || baseStages.llm !== undefined
+        ? baseStages
+        : { ...baseStages, llm: llm.stage };
     const handlers = createEngineHandlers({
       db,
       runs: {
         ...io.engine,
+        stages,
         dataDir: options.dataDir,
         confirm,
         onEvent,
@@ -369,6 +428,20 @@ function printSummary(out: Writable, summary: RunSummary): void {
     line(
       out,
       `  score ${percent(s.overall)} (functional ${percent(s.functional)}, stability ${percent(s.stability)}, a11y ${percent(s.a11y)})`,
+    );
+  }
+  const llm = summary.llm;
+  if (llm !== undefined && llm.status !== 'disabled') {
+    const roles = llm.roles
+      .map(
+        (role) =>
+          `${role.role} ${role.profileId}/${role.model}${role.cloud ? ' [Cloud model]' : ''}`,
+      )
+      .join(', ');
+    const calls = Object.values(llm.calls ?? {}).reduce((sum, n) => sum + n, 0);
+    line(
+      out,
+      `  LLM ${llm.status}: ${roles}; ${String(calls)} call(s); ${String(summary.metrics.generatedSpecs)} generated, ${String(summary.metrics.acceptedSpecs)} accepted, ${String(summary.metrics.executedSpecs)} executed`,
     );
   }
   if (summary.error !== null) line(out, `  error: ${summary.error}`);
