@@ -16,7 +16,12 @@ import { isInsideRoot, realpathNative } from '../policy/path-policy.js';
 import type { LaunchPlanInput, LaunchServiceInput } from './launch-plan.js';
 import { detectPorts } from './port-detection.js';
 import { systemSignaller } from './process-table.js';
-import { ProcessTracker, type OwnedProcess, type TeardownReport } from './process-tracker.js';
+import {
+  ProcessTracker,
+  type OwnedProcess,
+  type TeardownOptions,
+  type TeardownReport,
+} from './process-tracker.js';
 import {
   LineRingBuffer,
   type OutputLine,
@@ -324,10 +329,13 @@ export class AppLauncher {
     return { services };
   }
 
-  /** Stops every process this launcher started; reused services are never touched. */
-  teardown(): Promise<TeardownReport> {
+  /**
+   * Stops every process this launcher started; reused services are never touched. With
+   * `timeoutMs`, returns by then and reports what it could not verify.
+   */
+  teardown(options: TeardownOptions = {}): Promise<TeardownReport> {
     this.closed = true;
-    return this.tracker.teardown();
+    return this.tracker.teardown(options);
   }
 
   private emit(event: ServiceStatusEvent): void {

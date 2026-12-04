@@ -14,6 +14,10 @@
 //   is reported as unverifiable.
 // - Verification: each owned PID must be gone (or carry another start time) and each owned port
 //   must be free. Survivors and unverifiable processes are reported, never ignored.
+// - Deadline: the caller may bound teardown (the orchestrator passes what is left of its cancel
+//   budget). At the deadline the report is returned with every owned process not yet verified
+//   gone as unverifiable and every owned port not yet verified free as busy; the kill steps
+//   already under way still finish in the background.
 
 import type { ChildProcess } from 'node:child_process';
 import { systemSignaller } from './process-table.js';
@@ -65,9 +69,16 @@ export interface TeardownReport {
   readonly survivors: readonly Survivor[];
   /** Owned PIDs whose identity could not be established; never signalled, possibly alive. */
   readonly unverifiable: readonly Survivor[];
-  /** Owned ports still listening after teardown. */
+  /** Owned ports still listening after teardown (or not verified free by its deadline). */
   readonly busyPorts: readonly number[];
   readonly durationMs: number;
+  /** The deadline passed before every target was verified; see `unverifiable`, `busyPorts`. */
+  readonly timedOut: boolean;
+}
+
+export interface TeardownOptions {
+  /** Longest teardown may take, in milliseconds. Default: no limit beyond its own timeouts. */
+  readonly timeoutMs?: number;
 }
 
 export interface ProcessTrackerOptions {
@@ -128,6 +139,8 @@ export class ProcessTracker {
   private timer: NodeJS.Timeout | undefined;
   private sampling: Promise<void> | undefined;
   private closed = false;
+  /** Epoch milliseconds at which a running teardown stops waiting. */
+  private deadline = Number.POSITIVE_INFINITY;
 
   constructor(options: ProcessTrackerOptions) {
     this.table = options.table;
@@ -278,11 +291,59 @@ export class ProcessTracker {
     return result;
   }
 
-  /** Stops sampling, kills every owned process and verifies that they and their ports are gone. */
-  async teardown(): Promise<TeardownReport> {
+  /**
+   * Stops sampling, kills every owned process and verifies that they and their ports are gone.
+   * With `timeoutMs`, returns at the deadline even if a process-table read hangs: what was not
+   * verified by then is reported as unverifiable (processes) or busy (ports), never as gone.
+   */
+  async teardown(options: TeardownOptions = {}): Promise<TeardownReport> {
     const started = Date.now();
+    this.deadline =
+      options.timeoutMs === undefined
+        ? Number.POSITIVE_INFINITY
+        : started + Math.max(0, options.timeoutMs);
     this.stop();
     this.closed = true;
+    const signalled: number[] = [];
+    const unverifiable: Unverifiable = new Map();
+    const work = this.runTeardown(signalled, unverifiable);
+    if (this.deadline === Number.POSITIVE_INFINITY) {
+      const { survivors, busyPorts } = await work;
+      return this.report(started, signalled, survivors, unverifiable, busyPorts, false);
+    }
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<undefined>((resolve) => {
+      timer = setTimeout(
+        () => {
+          resolve(undefined);
+        },
+        Math.max(0, this.deadline - Date.now()),
+      );
+    });
+    const result = await Promise.race([work, expired]);
+    clearTimeout(timer);
+    if (result !== undefined) {
+      return this.report(
+        started,
+        signalled,
+        result.survivors,
+        unverifiable,
+        result.busyPorts,
+        false,
+      );
+    }
+    // The kill steps under way keep running; their errors are reported, not thrown.
+    work.catch(this.onError);
+    for (const record of this.records) {
+      if (!record.gone) this.markUnverifiable(record, unverifiable);
+    }
+    return this.report(started, signalled, [], unverifiable, [...this.ports.keys()], true);
+  }
+
+  private async runTeardown(
+    signalled: number[],
+    unverifiable: Unverifiable,
+  ): Promise<{ survivors: Survivor[]; busyPorts: number[] }> {
     try {
       await this.sample();
     } catch (error) {
@@ -293,17 +354,26 @@ export class ProcessTracker {
     } catch (error) {
       this.onError(error);
     }
-    const signalled: number[] = [];
-    const unverifiable: Unverifiable = new Map();
     if (this.platform === 'win32') await this.killWindows(signalled, unverifiable);
     else await this.killPosix(signalled, unverifiable);
-    const { survivors, busyPorts } = await this.verify(unverifiable);
+    return this.verify(unverifiable);
+  }
+
+  private report(
+    started: number,
+    signalled: readonly number[],
+    survivors: readonly Survivor[],
+    unverifiable: Unverifiable,
+    busyPorts: readonly number[],
+    timedOut: boolean,
+  ): TeardownReport {
     return {
-      signalled,
+      signalled: [...signalled],
       survivors,
       unverifiable: [...unverifiable.values()],
       busyPorts,
       durationMs: Date.now() - started,
+      timedOut,
     };
   }
 
@@ -555,7 +625,7 @@ export class ProcessTracker {
       await this.signalVerified(record, 'SIGTERM', signalled, unverifiable);
     }
 
-    const deadline = Date.now() + this.termGraceMs;
+    const deadline = Math.min(Date.now() + this.termGraceMs, this.deadline);
     let current = await this.freshScan();
     while (Date.now() < deadline && this.anyAlive(current, unverifiable)) {
       await delay(100);
@@ -630,7 +700,7 @@ export class ProcessTracker {
   private async verify(
     unverifiable: Unverifiable,
   ): Promise<{ survivors: Survivor[]; busyPorts: number[] }> {
-    const deadline = Date.now() + this.verifyTimeoutMs;
+    const deadline = Math.min(Date.now() + this.verifyTimeoutMs, this.deadline);
     let alive: OwnedRecord[];
     let busyPorts: number[];
     for (;;) {

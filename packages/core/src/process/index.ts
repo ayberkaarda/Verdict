@@ -30,6 +30,7 @@ export {
   type OwnedProcess,
   type ProcessTrackerOptions,
   type Survivor,
+  type TeardownOptions,
   type TeardownReport,
 } from './process-tracker.js';
 export {

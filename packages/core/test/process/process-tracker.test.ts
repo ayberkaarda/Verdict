@@ -13,12 +13,15 @@ class FakeTable implements ProcessTable {
   processes: ProcessInfo[] = [];
   ports: ListenerInfo[] = [];
   failSnapshots = false;
+  /** Every read after this is set never answers (a hung `ps` or CIM query). */
+  hang = false;
   /** PIDs that exist but whose identity cannot be read. */
   unreadable = new Set<number>();
   /** Runs at the start of every get(): lets a test change the OS state at the last moment. */
   beforeGet: ((pid: number) => void) | undefined;
 
   snapshot(): Promise<ProcessInfo[]> {
+    if (this.hang) return new Promise<never>(() => undefined);
     if (this.failSnapshots) return Promise.reject(new Error('access denied'));
     return Promise.resolve([...this.processes]);
   }
@@ -26,6 +29,7 @@ class FakeTable implements ProcessTable {
     return { processes: await this.snapshot(), unreadable: new Set(this.unreadable) };
   }
   get(pid: number): Promise<ProcessInfo | undefined> {
+    if (this.hang) return new Promise<never>(() => undefined);
     this.beforeGet?.(pid);
     if (this.failSnapshots || this.unreadable.has(pid)) {
       return Promise.reject(new Error('identity unreadable'));
@@ -33,6 +37,7 @@ class FakeTable implements ProcessTable {
     return Promise.resolve(this.processes.find((info) => info.pid === pid));
   }
   listeners(): Promise<ListenerInfo[]> {
+    if (this.hang) return new Promise<never>(() => undefined);
     return Promise.resolve([...this.ports]);
   }
   commandLine(): Promise<string | undefined> {
@@ -273,5 +278,43 @@ describe('ProcessTracker', () => {
     const report = await tracker.teardown();
     expect(report.busyPorts).toEqual([5173]);
     expect(report.survivors.map((entry) => entry.pid)).toEqual([10]);
+  });
+
+  it.each(platforms)(
+    'returns at its deadline with the targets it could not verify, instead of blocking (%s)',
+    async (platform) => {
+      const table = new FakeTable();
+      table.processes = [{ pid: 4242, ppid: 1, startTime: '100', pgid: 4242 }];
+      table.ports = [{ port: 5173, pid: 4242 }];
+      const { signaller, calls } = recordingSignaller(table);
+      const tracker = new ProcessTracker({ table, platform, signaller });
+      tracker.adoptRecorded({ pid: 4242, startTime: '100', pgid: 4242 }, 'web');
+      await tracker.ownedListeners();
+      table.hang = true;
+
+      const started = Date.now();
+      const report = await tracker.teardown({ timeoutMs: 150 });
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(report.timedOut).toBe(true);
+      expect(report.unverifiable).toEqual([
+        { pid: 4242, startTime: '100', service: 'web', commandLine: undefined },
+      ]);
+      expect(report.survivors).toEqual([]);
+      // The port could not be checked either: it is reported, not assumed free.
+      expect(report.busyPorts).toEqual([5173]);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it('reports no timeout when teardown finishes before its deadline', async () => {
+    const table = new FakeTable();
+    table.processes = [{ pid: 4242, ppid: 1, startTime: '100', pgid: 4242 }];
+    const { signaller } = recordingSignaller(table);
+    const tracker = new ProcessTracker({ table, platform: 'win32', signaller });
+    tracker.adoptRecorded({ pid: 4242, startTime: '100', pgid: 4242 }, 'web');
+    const report = await tracker.teardown({ timeoutMs: 5_000 });
+    expect(report.timedOut).toBe(false);
+    expect(report.unverifiable).toEqual([]);
+    expect(table.processes).toEqual([]);
   });
 });
