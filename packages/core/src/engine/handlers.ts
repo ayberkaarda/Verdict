@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { MethodHandlers, RunSummary } from '@verdict/shared';
 import { DbCalibrationCache } from '../ai/calibrator.js';
 import { DbSettingsStore, DynamicSecretSet } from '../ai/profiles/index.js';
-import { TestCredentialStore } from '../auth/credentials.js';
+import { TestCredentialStore, type TestCredentialSource } from '../auth/credentials.js';
 import type { DatabaseService } from '../db/database.js';
 import { settings } from '../db/schema.js';
 import type { PhaseBudgets } from '../orchestrator/budgets.js';
@@ -15,7 +15,11 @@ import { createStoredLlmStage } from '../orchestrator/llm-stage.js';
 import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
-import { createSecretStore, type SecretStore } from '../secrets/secret-store.js';
+import {
+  createSecretStore,
+  type SecretPersistence,
+  type SecretStore,
+} from '../secrets/secret-store.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
 import { buildLaunchPreview } from '../trust/launch-preview.js';
 import { TrustChangedError, WorkspaceTrustStore } from '../trust/trust-store.js';
@@ -37,7 +41,15 @@ export interface LlmFallbackRequest {
   readonly runId: string;
   /** Why the provider cannot be used; redacted with the run's and the prompts' secrets. */
   readonly message: string;
+  /** Time left before the run's deadline when the question was asked. */
+  readonly remainingMs: number;
 }
+
+/**
+ * How a front end decides a run whose model provider cannot be used: a function asked directly,
+ * or `'answer'`, the question the front end answers with `engine.run.llmFallback.answer`.
+ */
+export type LlmFallbackDecision = ((request: LlmFallbackRequest) => Promise<boolean>) | 'answer';
 
 /** Configuration of the run and workspace-trust methods. */
 export interface EngineRunOptions {
@@ -55,10 +67,16 @@ export interface EngineRunOptions {
    */
   readonly confirm?: ConfirmationPort;
   /**
-   * Asked once per run whose model provider cannot be used. Without it the run continues
-   * LLM-free and reports why (`summary.llm`, a skipped `planning` phase event).
+   * Asked once per run whose model provider cannot be used, after the phase event that reports
+   * it (`llm.status: 'unavailable'`): `true` continues without a model, anything else
+   * stops the run (`cancelled`, with the reason). `'answer'`: the run waits for the front end's
+   * `engine.run.llmFallback.answer`, at most until its deadline; without an answer by then it
+   * continues without a model and `onLlmFallbackTimeout` is told. Without it the run continues
+   * LLM-free and reports why (`summary.llm`, the phase event).
    */
-  readonly confirmLlmFallback?: (request: LlmFallbackRequest) => Promise<boolean>;
+  readonly confirmLlmFallback?: LlmFallbackDecision;
+  /** An awaited fallback answer did not come before the run's deadline (a warning). */
+  readonly onLlmFallbackTimeout?: (request: LlmFallbackRequest) => void;
   /** The explicit non-loopback attach setting; default: the `attach.allowNonLoopback` setting. */
   readonly allowNonLoopback?: boolean;
   /** Receives every redacted run event (front ends forward them as `engine.event`). */
@@ -133,8 +151,27 @@ export interface EngineRunStagesOptions {
 }
 
 /**
+ * The test credentials stored through `engine.auth.credentials.*`, read from the keyring (or the
+ * session-only store without one) when a run loads them, not when the stages are built.
+ */
+function storedCredentials(secrets: () => Promise<SecretStore>): TestCredentialSource {
+  let store: TestCredentialStore | undefined;
+  return {
+    async load() {
+      store ??= new TestCredentialStore(await secrets());
+      return store.load();
+    },
+    // Before the first load nothing is known: session-only, so nothing derived is written.
+    get persistence(): SecretPersistence {
+      return store?.persistence ?? 'session';
+    },
+  };
+}
+
+/**
  * The stages of a desktop run: the real ones over this database, with planning and generation by
- * the roles, consents and keys stored through `engine.providers.*` (SPEC §3.5, §4.8).
+ * the roles, consents and keys stored through `engine.providers.*` (SPEC §3.5, §4.8), and
+ * AuthBootstrap over the stored test credentials (SPEC §3.3, §10).
  */
 export function createEngineRunStages(options: EngineRunStagesOptions): RunStages {
   const { db, secrets, env } = options;
@@ -142,6 +179,7 @@ export function createEngineRunStages(options: EngineRunStagesOptions): RunStage
     db,
     ...(env === undefined ? {} : { env }),
     llm: createStoredLlmStage({ db, secrets }),
+    auth: { credentials: storedCredentials(secrets) },
   });
 }
 
@@ -165,6 +203,22 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
   const promptRedactor = () => createRedactor({ dynamicSecrets: [...promptSecrets] });
   const providerOptions = options.providers ?? {};
   const secrets = secretsSource(providerOptions.secrets);
+  // Runs waiting for `engine.run.llmFallback.answer`, by run id.
+  const fallbackAnswers = new Map<string, (proceed: boolean) => void>();
+  const awaitFallbackAnswer = (request: LlmFallbackRequest): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      const settle = (proceed: boolean): void => {
+        clearTimeout(timer);
+        fallbackAnswers.delete(request.runId);
+        resolve(proceed);
+      };
+      // No answer before the run's deadline: continue without a model, with a warning.
+      const timer = setTimeout(() => {
+        settle(true);
+        runs?.onLlmFallbackTimeout?.(request);
+      }, request.remainingMs);
+      fallbackAnswers.set(request.runId, settle);
+    });
   const orchestrator =
     runs === undefined
       ? undefined
@@ -258,21 +312,26 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
               ? {}
               : {
                   // The run redacted the message with its secrets; mask the prompts' ones too.
-                  confirmLlmFallback: async (message: string) =>
-                    askFallback({
+                  confirmLlmFallback: async (message: string, remainingMs: number) => {
+                    const request: LlmFallbackRequest = {
                       runId: await runId,
                       message: promptRedactor().redact(message),
-                    }),
+                      remainingMs,
+                    };
+                    return askFallback === 'answer'
+                      ? awaitFallbackAnswer(request)
+                      : askFallback(request);
+                  },
                 }),
           },
         );
         accepted(handle.runId);
         const { onRunDone } = runs ?? {};
-        if (onRunDone !== undefined) {
-          void handle.done.then((summary) => {
-            onRunDone(handle.runId, summary);
-          });
-        }
+        void handle.done.then((summary) => {
+          // A question still open when the run ended is dropped.
+          fallbackAnswers.get(handle.runId)?.(false);
+          onRunDone?.(handle.runId, summary);
+        });
         return { ok: true as const, runId: handle.runId };
       } catch (error) {
         if (error instanceof RunRefusedError) {
@@ -285,6 +344,13 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
     'engine.run.cancel': ({ runId }) => {
       if (orchestrator === undefined) return unavailable();
       return Promise.resolve({ cancelled: orchestrator.cancel(runId) });
+    },
+
+    'engine.run.llmFallback.answer': ({ runId, proceed }) => {
+      if (orchestrator === undefined) return unavailable();
+      const settle = fallbackAnswers.get(runId);
+      settle?.(proceed);
+      return Promise.resolve({ accepted: settle !== undefined });
     },
 
     'engine.workspace.trustStatus': ({ path }) => {

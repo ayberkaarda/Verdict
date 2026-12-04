@@ -7,6 +7,7 @@ export {
   type EngineProviderOptions,
   type EngineRunOptions,
   type EngineRunStagesOptions,
+  type LlmFallbackDecision,
   type LlmFallbackRequest,
 } from './handlers.js';
 export {
