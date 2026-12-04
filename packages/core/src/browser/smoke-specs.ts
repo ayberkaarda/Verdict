@@ -5,6 +5,12 @@ import type { CrawledPage } from './crawler.js';
 // SmokeSpecFactory (SPEC §3.2): one smoke spec per discovered page. The slug is derived from the
 // page path alone (readable part plus a short hash), so the same page gets the same slug in
 // every run regardless of which other pages were found.
+//
+// The target is the URL the crawler requested, not the final URL after redirects: the crawler
+// only requests links on the entry origin, so the path resolves against the right origin, and
+// the runner re-walks (and re-checks) the same redirect chain. A final URL on a sibling origin
+// would otherwise be resolved against the entry origin and test a different endpoint, and a
+// homepage that redirects to `/home` would lose its p0 priority.
 
 /** SPEC §3.2: the observation window of the smoke assertions. */
 export const SMOKE_OBSERVATION_WINDOW_MS = 2000;
@@ -37,7 +43,7 @@ export function buildSmokeSpecs(pages: readonly CrawledPage[]): TestSpec[] {
   const specs: TestSpec[] = [];
   const paths = new Set<string>();
   for (const page of [...pages].sort((a, b) => a.index - b.index)) {
-    const path = appPath(page.url);
+    const path = appPath(page.requestedUrl);
     if (path === null || paths.has(path)) continue;
     const parsed = TestSpecSchema.safeParse({
       slug: smokeSlug(path),

@@ -11,6 +11,7 @@ import {
   type CrawledPage,
   type CrawlResult,
   type RunSpecOptions,
+  EvidenceWriter,
 } from '../../src/browser/index.js';
 import { OriginSet } from '../../src/network/index.js';
 import { createRedactor } from '../../src/security/index.js';
@@ -26,6 +27,7 @@ let other: TestServer;
 let foreign: TestServer;
 let pool: BrowserPool;
 let evidenceDir: string;
+let evidence: EvidenceWriter;
 let result: CrawlResult;
 
 function redirect(location: () => string): Routes[string] {
@@ -57,7 +59,7 @@ function options(): RunSpecOptions {
   return {
     baseUrl: app.origin,
     originSet: new OriginSet([app.origin, other.origin]),
-    evidenceDir,
+    evidence,
     redactor,
     signal: new AbortController().signal,
     actionTimeoutMs: 5000,
@@ -67,6 +69,7 @@ function options(): RunSpecOptions {
 
 beforeAll(async () => {
   evidenceDir = await mkdtemp(join(tmpdir(), 'verdict-redirects-'));
+  evidence = (await EvidenceWriter.open(evidenceDir)).scope('runs', 'test-run');
   foreign = await startServer({
     '/landing': (_req, res) => {
       html(res, page('Foreign', '<p>not the app</p>'));
@@ -99,7 +102,7 @@ beforeAll(async () => {
     originSet: new OriginSet([app.origin, other.origin]),
     maxDepth: 2,
     maxPages: 40,
-    evidenceDir,
+    evidence,
     redactor,
     signal: new AbortController().signal,
     onPage: () => undefined,

@@ -2,12 +2,12 @@ import { TestSpecSchema } from '@verdict/shared';
 import { describe, expect, it } from 'vitest';
 import { buildSmokeSpecs, smokeSlug, type CrawledPage } from '../../src/browser/index.js';
 
-function crawled(index: number, url: string): CrawledPage {
+function crawled(index: number, url: string, requestedUrl = url): CrawledPage {
   return {
     index,
     depth: index === 0 ? 0 : 1,
     url,
-    requestedUrl: url,
+    requestedUrl,
     status: 200,
     navigationError: null,
     title: null,
@@ -63,5 +63,20 @@ describe('buildSmokeSpecs', () => {
       crawled(2, `${origin}/x?token=[REDACTED:dynamic]`),
     ]);
     expect(specs).toHaveLength(1);
+  });
+
+  it('targets the requested same-origin URL and keeps the entry priority after a redirect', () => {
+    const sibling = 'http://127.0.0.1:4001';
+    const specs = buildSmokeSpecs([
+      // The homepage redirects to /home: still the p0 entry page, tested from `/`.
+      crawled(0, `${origin}/home`, `${origin}/`),
+      // A link that redirects to a sibling service: the runner follows the chain from the link.
+      crawled(1, `${sibling}/api-home`, `${origin}/sibling`),
+    ]);
+    expect(specs.map((s) => [s.steps[0], s.priority])).toEqual([
+      [{ action: 'goto', path: '/' }, 'p0'],
+      [{ action: 'goto', path: '/sibling' }, 'p1'],
+    ]);
+    expect(specs[0]?.slug).toBe(smokeSlug('/'));
   });
 });
