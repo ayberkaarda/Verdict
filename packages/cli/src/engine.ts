@@ -16,12 +16,14 @@ export interface EngineIo {
   readonly stdout: Writable;
   /** Diagnostics only. */
   readonly stderr: Writable;
-  readonly engineVersion: string;
+  /** The contract handlers (from core's `createEngineHandlers`); shutdown is handled here. */
+  readonly handlers: Omit<MethodHandlers, 'engine.shutdown'>;
   /** Optional external stop signal (for example SIGTERM). */
   readonly signal?: AbortSignal;
 }
 
-function isShutdownRequest(frame: unknown): boolean {
+/** A frame that names `engine.shutdown`; whether it is a valid request is decided by dispatch. */
+function namesShutdown(frame: unknown): boolean {
   return (
     typeof frame === 'object' &&
     frame !== null &&
@@ -29,12 +31,22 @@ function isShutdownRequest(frame: unknown): boolean {
   );
 }
 
-/** Runs the NDJSON JSON-RPC server until `engine.shutdown`, end of stdin or abort. Resolves to the exit code. */
+/**
+ * Runs the NDJSON JSON-RPC server until `engine.shutdown`, end of stdin or abort. Resolves to the
+ * exit code.
+ *
+ * Requests are dispatched as they arrive, except that a frame naming `engine.shutdown` is a
+ * barrier: later frames wait until it is answered. Shutdown is committed only by the handler, which
+ * runs after JSON-RPC and params validation; a rejected shutdown releases the waiting frames in
+ * order, an accepted one drops them.
+ */
 export function runEngine(io: EngineIo): Promise<number> {
-  const { stdin, stdout, stderr, engineVersion, signal } = io;
+  const { stdin, stdout, stderr, signal } = io;
   const decoder = new FrameDecoder();
   const pending = new Set<Promise<void>>();
+  const queue: unknown[] = [];
   let stopping = false;
+  let barrier = false;
 
   return new Promise<number>((resolve) => {
     let finished = false;
@@ -49,14 +61,14 @@ export function runEngine(io: EngineIo): Promise<number> {
     const finish = async (): Promise<void> => {
       if (finished) return;
       finished = true;
+      queue.length = 0;
       stdin.removeListener('data', onData);
       await Promise.allSettled([...pending]);
       resolve(0);
     };
 
     const handlers: MethodHandlers = {
-      'engine.ping': ({ message }) =>
-        Promise.resolve({ message, engineVersion, receivedAt: Date.now() }),
+      ...io.handlers,
       'engine.shutdown': () => {
         stopping = true;
         return Promise.resolve({ ok: true as const });
@@ -78,19 +90,46 @@ export function runEngine(io: EngineIo): Promise<number> {
       if (stopping) void finish();
     };
 
-    const onData = (chunk: string): void => {
-      for (const frame of decoder.push(chunk)) {
-        if (stopping) break;
-        // Frames queued behind a shutdown request are not served.
-        if (isShutdownRequest(frame)) stopping = true;
-        const task = handle(frame).finally(() => pending.delete(task));
-        pending.add(task);
+    const track = (task: Promise<void>): void => {
+      const tracked = task.finally(() => pending.delete(tracked));
+      pending.add(tracked);
+    };
+
+    const pump = (): void => {
+      while (!barrier && !stopping && !finished && queue.length > 0) {
+        const frame = queue.shift();
+        if (namesShutdown(frame)) {
+          barrier = true;
+          track(
+            handle(frame).finally(() => {
+              barrier = false;
+              pump();
+            }),
+          );
+        } else {
+          track(handle(frame));
+        }
       }
+    };
+
+    const onData = (chunk: string): void => {
+      if (stopping || finished) return;
+      queue.push(...decoder.push(chunk));
+      pump();
     };
 
     stdin.setEncoding('utf8');
     stdin.on('data', onData);
-    stdin.on('end', () => void finish());
+    stdin.on('end', () => {
+      // Frames held behind a pending shutdown are still served (or dropped) before exiting.
+      const drain = async (): Promise<void> => {
+        while (!finished && (barrier || queue.length > 0)) {
+          await Promise.allSettled([...pending]);
+        }
+        await finish();
+      };
+      void drain();
+    });
     stdin.on('error', (error) => {
       stderr.write(`engine: stdin error: ${error.message}\n`);
       void finish();
