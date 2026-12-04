@@ -12,6 +12,8 @@ import {
   RunEventSchema,
   RunOptionsSchema,
   isDiagnosticEvent,
+  type AxeImpact,
+  type Finding,
   type HealthScore,
   type PartialReason,
   type RunEvent,
@@ -24,6 +26,7 @@ import {
   type RunSummary,
   type RunTarget,
   type ServiceSummary,
+  type Severity,
   type TestPriority,
   type TestResultStatus,
   type TestSpec,
@@ -33,7 +36,11 @@ import { computeHealthScore, type ScorePage } from '../analysis/scorer.js';
 import { defaultWorkerCount } from '../browser/pool.js';
 import type { DatabaseService } from '../db/database.js';
 import { OriginSet } from '../network/origin-set.js';
-import { declineAll, type ConfirmationPort } from '../policy/confirmation.js';
+import {
+  declineAll,
+  type ConfirmationPort,
+  type ConfirmationRequest,
+} from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
 import type { LaunchPlan } from '../project/types.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
@@ -298,6 +305,39 @@ export class RunOrchestrator {
   }
 }
 
+/**
+ * The confirmation port handed to the launcher (SPEC §3.4). Reusing an unidentified listener is
+ * approved only by an explicit `true` for the `reuse-listener` kind; a front end's general
+ * approval (such as the CLI's `--yes`) never covers it. A declined reuse is remembered so the
+ * failed service reports why it did not start.
+ */
+class ReuseConsent implements ConfirmationPort {
+  private readonly port: ConfirmationPort;
+  private readonly declined = new Map<string, number>();
+
+  constructor(port: ConfirmationPort) {
+    this.port = port;
+  }
+
+  async confirm(request: ConfirmationRequest): Promise<boolean> {
+    // Front ends may be untyped (desktop, MCP): only a literal `true` counts as consent.
+    const answer: unknown = await this.port.confirm(request);
+    const approved = answer === true;
+    if (request.kind === 'reuse-listener') {
+      if (approved) this.declined.delete(request.service);
+      else this.declined.set(request.service, request.port);
+    }
+    return approved;
+  }
+
+  /** The failure reason of `service`: the declined reuse when there was one. */
+  reason(service: string, detail: string | undefined): string | undefined {
+    const port = this.declined.get(service);
+    if (port === undefined) return detail;
+    return `port ${String(port)} is held by an unidentified process; it is not reused without an explicit confirmation (free the port, or confirm reusing it)`;
+  }
+}
+
 interface ExecutionInit {
   readonly runId: string;
   readonly projectId: string;
@@ -482,20 +522,23 @@ class RunExecution {
       return undefined;
     }
     const signal = this.phaseSignal(this.budgets.startMs);
+    const reuse = new ReuseConsent(this.init.prompts.confirm ?? declineAll);
     const app = this.init.orchestrator.stages.createApp({
       plan,
       paths,
       trust: this.init.trust,
-      confirm: this.init.prompts.confirm ?? declineAll,
+      confirm: reuse,
       redactor: this.redactor,
       onStatus: (update) => {
-        this.recordService(update.service, update.status, update.url, update.detail);
+        const detail =
+          update.status === 'failed' ? reuse.reason(update.service, update.detail) : update.detail;
+        this.recordService(update.service, update.status, update.url, detail);
         this.emit({
           type: 'service_status',
           service: update.service,
           status: update.status,
           ...(update.url === undefined ? {} : { url: update.url }),
-          ...(update.detail === undefined ? {} : { detail: update.detail }),
+          ...(detail === undefined ? {} : { detail }),
         });
       },
       timeoutMs: Math.min(this.budgets.startMs, this.remainingMs()),
@@ -515,16 +558,18 @@ class RunExecution {
     }
     for (const service of started) {
       const summary = this.services.get(service.name);
+      const error =
+        service.status === 'failed' ? reuse.reason(service.name, service.error) : service.error;
       this.services.set(service.name, {
         name: service.name,
         status: service.status,
         url: service.origin ?? summary?.url ?? null,
-        detail: service.error ?? summary?.detail ?? null,
+        detail: error === undefined ? (summary?.detail ?? null) : this.redactor.redact(error),
         stderrTail: service.stderrTail.map((line) => this.redactor.redact(line)),
       });
       if (service.status === 'failed') {
         this.diagnosis.push(
-          this.redactor.redact(diagnoseService(service.name, service.error, service.stderrTail)),
+          this.redactor.redact(diagnoseService(service.name, error, service.stderrTail)),
         );
       }
     }
@@ -841,15 +886,39 @@ class RunExecution {
       screenshotPath: crawled.screenshotPath,
     };
     const id = this.init.store.insertPage(this.init.runId, page);
-    this.init.store.insertEvidence(this.init.runId, 'page', id, pageEvidence(crawled));
+    const rows = pageEvidence(crawled);
+    const evidenceIds = this.init.store.insertEvidence(this.init.runId, 'page', id, rows);
     const errors = pageErrorCount(crawled);
     this.pages.push({ id, page, errors });
+    const byImpact = crawled.axe.byImpact;
     this.emit({
       type: 'page_discovered',
       url: page.url,
       status: page.documentStatus ?? 0,
       errors,
+      axe: {
+        status: crawled.axe.status,
+        minor: byImpact.minor,
+        moderate: byImpact.moderate,
+        serious: byImpact.serious,
+        critical: byImpact.critical,
+      },
     });
+    if (page.axeStatus !== 'ok') return;
+    const screenshot = evidenceIds[rows.findIndex((row) => row.kind === 'screenshot')];
+    const finding = a11yFinding(this.init.runId, id, page, screenshot);
+    if (finding !== null) {
+      const event = this.emit({ type: 'finding', finding });
+      if (event.type === 'finding') {
+        const emitted = event.finding;
+        this.safely(() => {
+          this.init.store.insertFinding(emitted);
+        });
+      }
+    }
+    // axe violations count toward the a11y score as soon as the page is scanned (SPEC §7).
+    this.score = this.computeScore();
+    this.emit({ type: 'score_updated', score: this.score });
   }
 
   private recordService(
@@ -1107,6 +1176,84 @@ class RunExecution {
       // The event still reaches subscribers; the row is lost.
     }
   }
+}
+
+/** Only these impacts become findings; minor and moderate ones still count in the axe totals. */
+const FINDING_SEVERITY: Partial<Record<AxeImpact, Severity>> = {
+  // axe impact describes the barrier for affected users, not the app's functional health, so a
+  // critical axe rule ranks below a crash: critical -> high, serious -> medium.
+  critical: 'high',
+  serious: 'medium',
+};
+const MAX_A11Y_OBSERVATIONS = 8;
+const AXE_RULE_HELP = 'https://dequeuniversity.com/rules/axe/';
+
+/**
+ * One a11y finding per page with serious or critical axe violations (SPEC §3.2, §8.4). axe is
+ * deterministic, so it is a scanner finding with full confidence; its observations name the
+ * violated rules and point at the page's evidence.
+ */
+function a11yFinding(
+  runId: string,
+  pageId: string,
+  page: PageRecord,
+  screenshotEvidenceId: string | undefined,
+): Finding | null {
+  const relevant = page.axeViolations
+    .filter((violation) => FINDING_SEVERITY[violation.impact] !== undefined)
+    .sort((a, b) => impactRank(b.impact) - impactRank(a.impact));
+  const worst = relevant[0];
+  if (worst === undefined) return null;
+  const path = pagePath(page.url);
+  const ruleIds = relevant.map((violation) => violation.ruleId);
+  const evidenceIds = [
+    `page:${pageId}`,
+    ...(screenshotEvidenceId === undefined ? [] : [screenshotEvidenceId]),
+  ];
+  const count = relevant.length;
+  return {
+    id: randomUUID(),
+    runId,
+    resultId: null,
+    pageId,
+    source: 'scanner',
+    severity: FINDING_SEVERITY[worst.impact] ?? 'medium',
+    confidence: 1,
+    category: 'a11y',
+    title: `${String(count)} serious accessibility violation${count === 1 ? '' : 's'} on ${clip(path, 60)}`,
+    observations: relevant.slice(0, MAX_A11Y_OBSERVATIONS).map((violation) => ({
+      text: clip(
+        `axe rule ${violation.ruleId} (${violation.impact}): ${String(violation.nodes)} element${violation.nodes === 1 ? '' : 's'} on ${path}`,
+        300,
+      ),
+      evidenceIds,
+    })),
+    hypothesis: clip(
+      `The page at ${path} fails the axe-core rules ${ruleIds.join(', ')}; users of assistive technology may not be able to perceive or operate the affected elements.`,
+      600,
+    ),
+    recommendation: `Fix the elements each rule flags; every rule is explained at ${AXE_RULE_HELP}<rule id>.`,
+    reproductionSteps: [`Open ${clip(path, 180)}`, 'Run an axe-core scan of the loaded page'],
+    patchDiff: null,
+    patchStatus: 'none',
+    files: [],
+    critic: {},
+    groupKey: `axe:${path}`,
+    ruleId: ruleIds.join(','),
+    target: page.url,
+  };
+}
+
+function impactRank(impact: AxeImpact): number {
+  return ['minor', 'moderate', 'serious', 'critical'].indexOf(impact);
+}
+
+function pagePath(url: string): string {
+  return URL.canParse(url) ? new URL(url).pathname : url;
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 3)}...` : text;
 }
 
 function emptyResult(status: ResultRecord['status'], errorMessage: string | null): ResultRecord {

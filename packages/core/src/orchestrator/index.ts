@@ -25,11 +25,13 @@ export {
 } from './browser-stage.js';
 export {
   createDefaultStages,
+  createLoopbackHealthCheck,
   type AppStage,
   type AppStageInput,
   type DefaultStagesOptions,
   type DiscoveryInput,
   type DiscoveryResult,
+  type LoopbackHealthCheck,
   type ReachabilityResult,
   type RunStages,
   type ServiceStatusUpdate,
