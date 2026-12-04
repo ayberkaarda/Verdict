@@ -1,8 +1,11 @@
-import { Command } from 'commander';
+import { createInterface } from 'node:readline/promises';
+import { Command, Option } from 'commander';
 import { createEngineHandlers, ENGINE_VERSION } from '@verdict/core';
+import { ENGINE_EVENT_METHOD, encodeFrame, type RunEvent } from '@verdict/shared';
 import { redirectConsoleToStderr } from './console-guard.js';
 import { checkDatabase, openDataDirDatabase } from './db-check.js';
 import { runEngine } from './engine.js';
+import { defaultDataDir, runCommand } from './run.js';
 
 export { runEngine, type EngineIo } from './engine.js';
 export { redirectConsoleToStderr } from './console-guard.js';
@@ -13,7 +16,46 @@ export {
   listTables,
   openDataDirDatabase,
 } from './db-check.js';
+export {
+  defaultDataDir,
+  RUN_EXIT_CODES,
+  runCommand,
+  type RunCommandIo,
+  type RunCommandOptions,
+  type RunStages,
+} from './run.js';
 export const CLI_VERSION = ENGINE_VERSION;
+
+/** Runs still emitting events; the engine waits for them to finish teardown on shutdown. */
+const SHUTDOWN_WAIT_MS = 3_000;
+
+function trackRuns(): {
+  readonly onEvent: (event: RunEvent, runId: string) => void;
+  readonly settled: () => Promise<void>;
+} {
+  const active = new Set<string>();
+  let idle: (() => void) | undefined;
+  return {
+    onEvent(event, runId) {
+      if (event.type === 'run_finished') {
+        active.delete(runId);
+        if (active.size === 0) idle?.();
+      } else {
+        active.add(runId);
+      }
+    },
+    settled() {
+      if (active.size === 0) return Promise.resolve();
+      return new Promise((resolve) => {
+        const timer = setTimeout(resolve, SHUTDOWN_WAIT_MS);
+        idle = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    },
+  };
+}
 
 export function createProgram(): Command {
   const program = new Command();
@@ -45,20 +87,120 @@ export function createProgram(): Command {
       process.once('SIGINT', () => {
         controller.abort();
       });
+      // Runs are cancelled once the protocol loop ends (shutdown, end of stdin or a signal).
+      const runsStop = new AbortController();
+      const runs = trackRuns();
       let code: number;
       try {
         code = await runEngine({
           stdin: process.stdin,
           stdout: process.stdout,
           stderr: process.stderr,
-          handlers: createEngineHandlers({ db: database, engineVersion: ENGINE_VERSION }),
+          handlers: createEngineHandlers({
+            db: database,
+            engineVersion: ENGINE_VERSION,
+            runs: {
+              dataDir: options.dataDir,
+              signal: runsStop.signal,
+              onEvent: (event, seq, runId) => {
+                runs.onEvent(event, runId);
+                // Run events are JSON-RPC notifications; each frame is one write, so frames
+                // never interleave with responses.
+                process.stdout.write(
+                  encodeFrame({
+                    jsonrpc: '2.0',
+                    method: ENGINE_EVENT_METHOD,
+                    params: { runId, seq, event },
+                  }),
+                );
+              },
+            },
+          }),
           signal: controller.signal,
         });
+        runsStop.abort();
+        await runs.settled();
       } finally {
         database.close();
       }
       process.exit(code);
     });
+
+  program
+    .command('run')
+    .description(
+      'discover, launch, crawl and smoke-test a project, or an app that is already running',
+    )
+    .argument('[path]', 'project folder (managed launch, or read-only discovery with --attach)')
+    .option('--attach <url>', 'test an app that is already running at this URL')
+    .addOption(
+      new Option('--mode <mode>', 'run depth')
+        .choices(['quick', 'standard', 'deep'])
+        .default('quick'),
+    )
+    .option('--json', 'print the RunEvent stream as NDJSON; the last line is run_finished')
+    .option('--trust-workspace', "trust the folder: install and launch run the project's code")
+    .option(
+      '--yes',
+      'confirm reuse of running servers and highlighted scripts (does not grant trust)',
+    )
+    .option('--allow-non-loopback', 'permit a non-loopback --attach URL (still confirmed per run)')
+    .option('--data-dir <dir>', 'directory holding the database and run evidence')
+    .action(
+      async (
+        path: string | undefined,
+        options: {
+          attach?: string;
+          mode: string;
+          json?: boolean;
+          trustWorkspace?: boolean;
+          yes?: boolean;
+          allowNonLoopback?: boolean;
+          dataDir?: string;
+        },
+      ) => {
+        const interactive = process.stdin.isTTY;
+        const readline = interactive
+          ? createInterface({ input: process.stdin, output: process.stderr })
+          : undefined;
+        const controller = new AbortController();
+        const onSigint = (): void => {
+          controller.abort();
+        };
+        process.once('SIGINT', onSigint);
+        let code: number;
+        try {
+          code = await runCommand(
+            {
+              path,
+              attach: options.attach,
+              mode: options.mode,
+              json: options.json === true,
+              trustWorkspace: options.trustWorkspace === true,
+              yes: options.yes === true,
+              allowNonLoopback: options.allowNonLoopback === true,
+              dataDir: options.dataDir ?? defaultDataDir(),
+            },
+            {
+              stdout: process.stdout,
+              stderr: process.stderr,
+              ask: readline === undefined ? undefined : (question) => readline.question(question),
+              signal: controller.signal,
+            },
+          );
+        } finally {
+          readline?.close();
+          process.removeListener('SIGINT', onSigint);
+        }
+        // Let a piped NDJSON stream drain before exiting.
+        await new Promise<void>((done) =>
+          process.stdout.write('', () => {
+            done();
+          }),
+        );
+        process.exit(code);
+      },
+    );
 
   const db = program.command('db').description('database tools');
   db.command('check')

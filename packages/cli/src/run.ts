@@ -1,0 +1,283 @@
+import { mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { Writable } from 'node:stream';
+import { createEngineHandlers, type EngineHandlerOptions } from '@verdict/core';
+import {
+  RunModeSchema,
+  type RunEvent,
+  type RunSummary,
+  type RunTarget,
+  type WorkspaceTrustStatus,
+} from '@verdict/shared';
+import { openDataDirDatabase } from './db-check.js';
+
+type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
+export type RunStages = NonNullable<EngineRunOptions['stages']>;
+type ConfirmationPort = NonNullable<EngineRunOptions['confirm']>;
+
+/** Exit codes of `verdict run`. A partial report is still a completed run. */
+export const RUN_EXIT_CODES = Object.freeze({ completed: 0, failed: 2, cancelled: 130 });
+
+export interface RunCommandOptions {
+  readonly path?: string | undefined;
+  readonly attach?: string | undefined;
+  readonly mode: string;
+  readonly json: boolean;
+  readonly trustWorkspace: boolean;
+  readonly yes: boolean;
+  readonly allowNonLoopback: boolean;
+  readonly dataDir: string;
+}
+
+export interface RunCommandIo {
+  /** NDJSON events with `--json`, a readable log otherwise. */
+  readonly stdout: Writable;
+  /** Prompts, refusals and diagnostics. */
+  readonly stderr: Writable;
+  /** Asks a question in a TTY; undefined when nobody can answer. */
+  readonly ask?: ((question: string) => Promise<string>) | undefined;
+  /** Aborting (Ctrl+C) cancels the run. */
+  readonly signal?: AbortSignal | undefined;
+  /** Overrides for tests and tuning (stages, budgets, workers). */
+  readonly engine?: Partial<Omit<EngineRunOptions, 'dataDir' | 'onEvent' | 'confirm'>>;
+}
+
+/** The directory the desktop app uses (Tauri's app data directory), shared with the CLI. */
+export function defaultDataDir(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const id = 'dev.verdict.desktop';
+  if (platform === 'win32')
+    return join(env['APPDATA'] ?? join(homedir(), 'AppData', 'Roaming'), id);
+  if (platform === 'darwin') return join(homedir(), 'Library', 'Application Support', id);
+  return join(env['XDG_DATA_HOME'] ?? join(homedir(), '.local', 'share'), id);
+}
+
+const yes = (answer: string): boolean => /^\s*y(?:es)?\s*$/i.test(answer);
+
+function line(stream: Writable, text: string): void {
+  stream.write(`${text}\n`);
+}
+
+/** `verdict run <path> | --attach <url>`. Resolves to the process exit code. */
+export async function runCommand(options: RunCommandOptions, io: RunCommandIo): Promise<number> {
+  const { stdout, stderr } = io;
+  const fail = (text: string): number => {
+    line(stderr, `verdict: ${text}`);
+    return RUN_EXIT_CODES.failed;
+  };
+  if (options.path === undefined && options.attach === undefined) {
+    return fail('give a project folder or --attach <url>');
+  }
+  const mode = RunModeSchema.safeParse(options.mode);
+  if (!mode.success) return fail(`unknown mode "${options.mode}" (quick, standard or deep)`);
+  const projectPath = options.path === undefined ? undefined : resolve(options.path);
+  const target: RunTarget =
+    options.attach === undefined
+      ? { kind: 'managed', projectPath: projectPath ?? '' }
+      : {
+          kind: 'attach',
+          url: options.attach,
+          ...(projectPath === undefined ? {} : { projectPath }),
+        };
+
+  const confirm: ConfirmationPort = {
+    confirm: async (request) => {
+      if (options.yes) return true;
+      if (io.ask === undefined) return false;
+      const question =
+        request.kind === 'reuse-listener'
+          ? `Port ${String(request.port)} for service "${request.service}" is already in use by a process Verdict did not start. Reuse the app on :${String(request.port)} for this run? [y/N] `
+          : `Script "${request.script}" in ${request.cwd} contains ${request.markers.join(', ')}:\n  ${request.body}\nRun it? [y/N] `;
+      return yes(await io.ask(question));
+    },
+  };
+
+  let finish: ((summary: RunSummary) => void) | undefined;
+  const finished = new Promise<RunSummary>((done) => {
+    finish = done;
+  });
+  const onEvent = (event: RunEvent): void => {
+    if (options.json) line(stdout, JSON.stringify(event));
+    else describe(stdout, event);
+    if (event.type === 'run_finished') finish?.(event.summary);
+  };
+
+  mkdirSync(options.dataDir, { recursive: true });
+  const db = openDataDirDatabase(options.dataDir);
+  try {
+    const handlers = createEngineHandlers({
+      db,
+      runs: {
+        ...io.engine,
+        dataDir: options.dataDir,
+        confirm,
+        onEvent,
+        ...(options.allowNonLoopback ? { allowNonLoopback: true } : {}),
+      },
+    });
+
+    if (target.kind === 'managed') {
+      const trusted = await ensureTrust(target.projectPath, options, io, handlers);
+      if (trusted !== true) return fail(trusted);
+    }
+
+    let started = await handlers['engine.run.start']({ target, mode: mode.data });
+    if (!started.ok && started.code === 'non_loopback_refused' && options.allowNonLoopback) {
+      const origin = target.kind === 'attach' ? target.url : '';
+      const confirmed =
+        options.yes ||
+        (io.ask !== undefined &&
+          yes(
+            await io.ask(`${origin} is not a loopback address. Attach to it for this run? [y/N] `),
+          ));
+      if (confirmed) {
+        started = await handlers['engine.run.start']({
+          target,
+          mode: mode.data,
+          confirmNonLoopback: true,
+        });
+      }
+    }
+    if (!started.ok) return fail(started.message);
+
+    const { runId } = started;
+    const cancel = (): void => {
+      line(stderr, 'verdict: cancelling the run');
+      void handlers['engine.run.cancel']({ runId });
+    };
+    if (io.signal?.aborted === true) cancel();
+    io.signal?.addEventListener('abort', cancel, { once: true });
+    const summary = await finished;
+    io.signal?.removeEventListener('abort', cancel);
+    if (!options.json) printSummary(stdout, summary);
+    return RUN_EXIT_CODES[summary.status];
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error));
+  } finally {
+    db.close();
+  }
+}
+
+/** SPEC §4.8: managed launch needs trust; `--trust-workspace` grants it, a TTY asks, `--yes` does not. */
+async function ensureTrust(
+  path: string,
+  options: RunCommandOptions,
+  io: RunCommandIo,
+  handlers: ReturnType<typeof createEngineHandlers>,
+): Promise<true | string> {
+  const status = await handlers['engine.workspace.trustStatus']({ path });
+  if (status.state === 'trusted') return true;
+  let approved = options.trustWorkspace;
+  if (!approved && io.ask !== undefined) {
+    io.stderr.write(trustPrompt(status));
+    approved = yes(await io.ask('Trust this folder? [y/N] '));
+  }
+  if (!approved) {
+    return status.state === 'changed'
+      ? `the scripts or lockfile of ${status.canonicalPath} changed since it was trusted; review them and run again with --trust-workspace, or use --attach`
+      : `${status.canonicalPath} is not trusted; managed launch runs its code. Run again with --trust-workspace, or use --attach`;
+  }
+  const granted = await handlers['engine.workspace.trust']({
+    path,
+    scriptsHash: status.scriptsHash,
+    lockfileHash: status.lockfileHash,
+  });
+  return granted.state === 'trusted'
+    ? true
+    : 'the folder changed while it was being trusted; run again';
+}
+
+function trustPrompt(status: WorkspaceTrustStatus): string {
+  const lines = [
+    '',
+    `Workspace: ${status.canonicalPath}`,
+    "Install and launch run this project's code with your privileges; Verdict does not sandbox it.",
+  ];
+  if (status.state === 'changed') {
+    lines.push(
+      `Changed since it was trusted: ${[
+        status.scriptsChanged ? 'package.json scripts' : '',
+        status.lockfileChanged ? 'lockfile' : '',
+      ]
+        .filter(Boolean)
+        .join(' and ')}`,
+    );
+  }
+  if (status.launchPlan !== null) {
+    lines.push('Launch plan:');
+    for (const service of status.launchPlan.services) {
+      lines.push(`  ${service.name}: ${service.command}  (in ${service.cwd})`);
+    }
+  }
+  if (status.scripts.length > 0) {
+    lines.push('Scripts:');
+    for (const script of status.scripts) {
+      const where = script.package === '' ? '' : `${script.package}: `;
+      const flag = script.markers.length > 0 ? `  [contains ${script.markers.join(', ')}]` : '';
+      lines.push(`  ${where}${script.name} = ${script.body}${flag}`);
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function describe(out: Writable, event: RunEvent): void {
+  switch (event.type) {
+    case 'phase':
+      if (event.status === 'started') line(out, `> ${event.phase.replace('_', ' ')}`);
+      else if (event.status === 'skipped')
+        line(out, `> ${event.phase.replace('_', ' ')} (skipped)`);
+      return;
+    case 'log':
+      if (event.level !== 'info') line(out, `  ${event.level}: ${event.message}`);
+      else line(out, `  ${event.message}`);
+      return;
+    case 'service_status':
+      line(
+        out,
+        `  service ${event.service}: ${event.status}${event.url === undefined ? '' : ` ${event.url}`}${event.detail === undefined ? '' : ` (${event.detail})`}`,
+      );
+      return;
+    case 'page_discovered':
+      line(
+        out,
+        `  page ${String(event.status)} ${event.url}${event.errors > 0 ? ` (${String(event.errors)} error(s))` : ''}`,
+      );
+      return;
+    case 'test_finished':
+      line(
+        out,
+        `  test ${event.result.status.toUpperCase()} ${event.result.slug}${event.result.errorMessage === null ? '' : `: ${event.result.errorMessage}`}`,
+      );
+      return;
+    default:
+      return;
+  }
+}
+
+function percent(value: number | null): string {
+  return value === null ? 'n/a' : String(Math.round(value * 100));
+}
+
+function printSummary(out: Writable, summary: RunSummary): void {
+  const seconds = (summary.metrics.totalMs / 1000).toFixed(1);
+  const partial = summary.partial ? ` (partial: ${summary.partialReason ?? 'incomplete'})` : '';
+  line(out, '');
+  line(out, `Run ${summary.status}${partial} in ${seconds} s`);
+  for (const text of summary.diagnosis) line(out, `  diagnosis: ${text}`);
+  const t = summary.tests;
+  line(
+    out,
+    `  ${String(summary.pages.length)} page(s), ${String(t.total)} test(s): ${String(t.passed)} passed, ${String(t.failed)} failed, ${String(t.timeout)} timed out, ${String(t.skipped)} skipped`,
+  );
+  if (summary.score !== null) {
+    const s = summary.score;
+    line(
+      out,
+      `  score ${percent(s.overall)} (functional ${percent(s.functional)}, stability ${percent(s.stability)}, a11y ${percent(s.a11y)})`,
+    );
+  }
+  if (summary.error !== null) line(out, `  error: ${summary.error}`);
+}
