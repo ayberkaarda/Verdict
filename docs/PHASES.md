@@ -40,22 +40,28 @@ Each phase ends with working, released code on `main`. The product and technical
 ## Phase 0 — Skeleton
 
 **Scope**
-- pnpm workspace: `apps/desktop` (electron-vite + React 18 + TS strict + Tailwind v4), `packages/shared`, `packages/core`, `packages/cli` (§4.1).
-- `packages/shared/src/ipc-contract.ts`, preload bridge and one `ping` channel that proves end-to-end type safety (request and response validated with Zod at runtime).
-- Drizzle schema (§6), first migration, `DatabaseService` (WAL, foreign keys ON) inside `packages/core`.
-- Spike and decision for [ADR-0002](adr/0002-sqlite-driver-abi.md) (SQLite driver usable from both Electron and plain Node), with pinned Node, Electron, drizzle and driver versions.
-- IPC handler wrapper with sender-frame validation, navigation and `window.open` denial, the packaged renderer served from the privileged `app://verdict` scheme, and the production CSP (§4.3).
+- pnpm workspace: `apps/desktop` (Tauri v2: `src/` renderer with Vite + React 18 + TS strict + Tailwind v4, `src-tauri/` Rust shell), `packages/shared`, `packages/core`, `packages/cli` (§4.1, [ADR-0005](adr/0005-tauri-shell-node-sidecar.md)).
+- Engine contract in `packages/shared` (`defineMethod`: params and result as Zod schemas, plus the method's exposure: `renderer`, `internal` or `shell-local`, §4.3) with one `ping` method that proves end-to-end type safety (request and response validated with Zod at runtime in the engine).
+- `packages/cli`: `--version` and `verdict engine --stdio` (NDJSON JSON-RPC over stdio, `ping`, stdout reserved for the protocol, shutdown on end of stdin).
+- Rust shell (§4.3): the single `engine_call` command with window and origin check, the method allowlist generated at build time from the `packages/shared` contract (CI fails if it is stale), the size caps, the JSON-RPC envelope with per-instance ids and reply correlation, event forwarding to `engine://event`; one capability file (`allow-engine-call`, event listen/unlisten, `main` window only, no remote URLs); production CSP; navigation and new-window denial; `shell.pickFolder` through the dialog plugin on the Rust side, with its params validated in Rust.
+- Sidecar supervision (§4.5): start, restart with back-off, `engine.shutdown` on close; Windows kill-on-close Job Object (unnamed, non-inheritable handle held only by the shell, explicit handle-inheritance list, suspended start); Linux own process group and `PR_SET_PDEATHSIG` with the parent-PID recheck, killing only that group. In development the shell starts the sidecar with the host Node and the workspace build.
+- Drizzle schema (§6), first migration, `DatabaseService` (WAL, foreign keys ON) inside `packages/core`, on `better-sqlite3`.
+- Verification of [ADR-0002](adr/0002-sqlite-driver-abi.md) (`better-sqlite3` + `drizzle-orm/better-sqlite3`), with pinned Node, drizzle and driver versions.
+- `SecretStore` in core with `@napi-rs/keyring`, with the Secret Service backend selected explicitly on Linux and the session-only fallback, and a unit test against an in-memory backend.
 - Shared domain enums and row mappers for the §6 schema, with round-trip tests.
-- ESLint flat config: strict TS, `no-explicit-any`, `import/no-cycle`, no `electron` in core/shared, no Node globals in the renderer. Vitest. Prettier.
-- Root scripts: `typecheck`, `lint`, `test`, `build`.
-- GitHub Actions CI: Windows + Ubuntu, Node LTS, pnpm cache, all four gates. Electron tests run under Xvfb (`xvfb-run`) on Ubuntu; on Windows the hosted runner's interactive desktop session is used. Windows are created with `show: false`.
+- ESLint flat config: strict TS, `no-explicit-any`, `import/no-cycle`, no `@tauri-apps/*` in core/shared, no `@verdict/core` or Node built-ins or globals in the renderer. Vitest. Prettier. Rust: `rustfmt`, `cargo clippy -- -D warnings`.
+- Root scripts: `typecheck`, `lint`, `test`, `build` (the desktop build includes `cargo build`; `test` includes `cargo test`).
+- GitHub Actions CI: Windows + Ubuntu, Node LTS, pnpm cache, stable Rust toolchain with a cargo cache, on Ubuntu the WebKitGTK 4.1 development packages (`libwebkit2gtk-4.1-dev` and the other Tauri prerequisites); all four gates plus `cargo clippy -- -D warnings` and `cargo test`. Desktop tests create the window hidden: under Xvfb (`xvfb-run`) on Ubuntu, and with the window hidden on the hosted Windows runner.
 
 **Acceptance**
-- `pnpm install && pnpm typecheck && pnpm lint && pnpm test && pnpm build` succeeds on a clean clone, on Windows and Ubuntu, in CI.
-- The desktop app starts in development and the `ping` round trip is shown (verified by a test with a hidden window, under Xvfb on Ubuntu; no visible window is needed in CI).
-- A test sends a `ping` from a non-main frame (an `iframe` loaded into the app window) and from a navigated-away window; both are rejected.
-- The CLI (`pnpm --filter @verdict/cli start -- --version`) and the desktop main process both open the same database file and read the migrated schema.
-- ADR-0002 is accepted with measured numbers from the spike.
+- `pnpm install && pnpm typecheck && pnpm lint && pnpm test && pnpm build` plus `cargo clippy -- -D warnings` and `cargo test` succeed on a clean clone, on Windows and Ubuntu, in CI.
+- The `ping` round trip works end to end: renderer → `engine_call` → Rust shell → sidecar → core → back, shown in the app (verified by a test with a hidden window: on Windows through WebView2 CDP, on Ubuntu under Xvfb; no visible window is needed in CI).
+- Rust tests: a method outside the allowlist is rejected without reaching the sidecar; adding an `internal` method to the contract leaves the generated allowlist unchanged; a request over 1 MiB is rejected before it is forwarded; a sidecar line over 8 MiB is discarded without being buffered whole and fails every outstanding call; with several calls outstanding, replies are matched by `id`, and an uncorrelatable frame or a sidecar exit rejects all of them; invalid `shell.pickFolder` params are rejected in Rust; a job-assignment failure terminates the suspended child; a call whose webview is not `main` or whose URL is not the app's origin is rejected; the resolved capability set is exactly the one in §4.3.
+- Windows Job Object test: a test sidecar (a fixture script started in place of the engine) starts a child that starts a grandchild; the shell process is killed; the sidecar, the child and the grandchild are all gone. Linux: the same fixture with the child and grandchild in the sidecar's process group; after the sidecar is killed, the group is gone, and an unrelated child of the shell survives the engine restart; after the shell is killed, the sidecar is gone (`PR_SET_PDEATHSIG`). Survivors outside the group are a documented limit (§4.5), not a test failure.
+- On Ubuntu CI with the Secret Service absent and kernel keyutils available, `SecretStore` reports session-only storage and writes nothing to keyutils.
+- A sidecar crash is detected, reported as `engine://status` and followed by a restart; the next `ping` succeeds.
+- The CLI (`pnpm --filter @verdict/cli start -- --version`) and the desktop sidecar both open the same database file and read the migrated schema.
+- ADR-0002 is accepted with the measured numbers (install and load on Windows and Ubuntu, migration, 10 000 batched inserts and a paginated read).
 
 ---
 
@@ -102,16 +108,18 @@ Each phase ends with working, released code on `main`. The product and technical
 ## Phase 2 — LLM: plan and generate
 
 **Scope**
-- `AIProvider` interface, `OllamaProvider` and `OpenAICompatibleProvider`: chat, streaming, structured output from `z.toJSONSchema()` with the complete payloads in §3.5, keep-alive warm-up, abort, missing-`usage` handling, capability fallback. A shared contract test suite runs against a recorded HTTP mock for both providers.
-- Provider endpoint through `SafeHttpClient`, loopback by default, "remote provider" consent (§4.8).
+- `AIProvider` interface, `OllamaProvider`, `OpenAICompatibleProvider` and `AnthropicProvider` (native Messages API, structured output through a forced tool call with fine-grained tool streaming or the native JSON-schema output mode, streaming, model list from `/v1/models`): chat, streaming, structured output from `z.toJSONSchema()` with the complete payloads in §3.5, `keep_alive` warm-up for Ollama profiles only, abort, missing-`usage` handling, the per-profile and per-model capability table with its fallback, and non-overlapped generation where no mode streams incrementally. A shared contract test suite runs against a recorded HTTP mock for all three adapters.
+- Provider profiles (§3.5): the built-in profiles, custom profiles, a profile and model per role (`planner`, `analyzer`).
+- API keys in the OS keyring through `SecretStore`, never persisted elsewhere, added to the redactor's dynamic set, each binding tied to its canonical origin and cleared when the profile's origin changes; CLI reads them from the keyring or the profile's environment variable (§3.5, §11.1).
+- Provider endpoint through `SafeHttpClient`: local profiles loopback-only, cloud profiles `https:` only and behind the cloud provider consent bound to their origin for every request, Ollama cloud-backed models classified cloud, custom loopback profiles labelled user-trusted endpoints, "Cloud model" badge (§3.5, §4.8); `--allow-cloud-provider <origin>` in the CLI.
 - `LlmCallBudget` (§3.2): one counter per run, debited before every inference request including calibration and retries.
 - `Calibrator`: tokens/s measurement during warm-up with the units in §3.5, cached per provider, model and machine; calibrated `maxTests` (§3.5).
 - `PromptRegistry`: versioned `planner.system.md`, `planner.user.md`, `generator.*`; the prompt hash goes to `ai_runs`.
 - `Planner` (analysis + crawl inventory → `TestPlan`), streaming `SpecGenerator` with `StreamingJsonParser` and mid-stream failure handling (§3.5), `SpecValidator` (Zod, route existence check, duplicate elimination by slug, normalised steps and title similarity).
 - Redaction extended to LLM payloads, `ai_runs` and streamed `llm_token` output (§11.1).
-- `AuthBootstrap`: if credentials exist, run the login spec first and share `storageState` (used only on `OriginSet` origins). Session-only credentials when `safeStorage` has no protected backend (§10).
+- `AuthBootstrap`: if credentials exist, run the login spec first and share `storageState` (used only on `OriginSet` origins). Credentials stored through `SecretStore`; session-only when no keyring is available (§10).
 - Orchestrator: `PLANNING → GENERATING → RUNNING` with the overlaps in §4.7.
-- Settings page: provider, base URL, model pickers, connection test, recalibrate.
+- Settings page (§10): provider profiles, API key entry with the subscription note, per-role profile and model pickers, cloud consents, connection test, recalibrate.
 - **Structured-output probe** (`pnpm probe:providers`, run manually and before each release, not in CI): sends the real Zod-generated planner and generator schemas to pinned versions of LM Studio, llama.cpp `llama-server` and vLLM, and records per server whether `json_schema` is accepted, whether output validates, and whether `usage` is reported in streams. Versions and results go into the phase report.
 
 **Acceptance**
@@ -121,8 +129,11 @@ Each phase ends with working, released code on `main`. The product and technical
 - Contract tests: the exact request body of each provider adapter (including `json_schema.name` and `json_schema.schema`), a stream without `usage`, a stream that fails after two validated specs (both keep running, no duplicates after the debited retry), a global-deadline abort (queued specs cancelled, accepted specs recorded as `skipped`), and a slow but healthy stream that outlives the 10 s `SafeHttpClient` default (not cut off; the idle timeout fires only when bytes stop).
 - The first generated spec starts running before generation has finished (visible in the event log).
 - With the provider unreachable, the user gets a clear error and the option to continue LLM-free (Phase 1 behaviour); the CLI falls back automatically with a warning.
-- A non-loopback base URL is refused without consent, and a provider redirect to another origin is refused.
-- A test asserts that a seeded secret in a fixture never appears in a recorded provider request or in emitted `llm_token` events.
+- A cloud profile is refused without consent for its exact origin (and asked again after its base URL changes to another origin), a plain `http:` non-loopback base URL is refused, and a provider redirect to another origin is refused. Before consent, model listing, connection test and calibration send **no** request to the cloud origin (asserted on the recorded HTTP mock). After a profile's origin changes, its old key is not sent to the new origin, not even for model listing. An Ollama model named with a `-cloud` suffix requires consent and shows the badge.
+- `AnthropicProvider` contract tests: the exact request body (forced tool call with the Zod-generated `input_schema` and fine-grained tool streaming), streamed `input_json_delta` fragments feeding the incremental parser with the first spec emitted while later specs are still arriving, `usage.output_tokens` from `message_delta` for calibration, and model-list pagination.
+- Groq contract test: the generation request uses streaming JSON mode with the schema in the system prompt (never streaming plus strict `json_schema`), and the output is validated with Zod. LM Studio, llama.cpp and vLLM profiles send no `keep_alive` request.
+- A mixed run (planner on a local profile, analyzer on a mocked cloud profile) records both profiles in `ai_runs` and shows the "Cloud model" badge.
+- A test asserts that a seeded secret in a fixture never appears in a recorded provider request or in emitted `llm_token` events, and that a seeded API key appears only in the auth header of requests to its own origin, never in the DB, logs, `run_events`, `ai_runs` or engine responses to the renderer.
 
 ---
 
@@ -199,8 +210,9 @@ Each phase ends with working, released code on `main`. The product and technical
 ## Phase 7 — Verdict's own E2E, packaging, demo
 
 **Scope**
-- End-to-end tests of the desktop app with Playwright's Electron support, with hidden windows: under Xvfb on Ubuntu, and in the runner's interactive desktop session on Windows.
-- Packaging with `electron-builder` for Windows (NSIS) and Linux (AppImage), built in CI and attached to a draft release.
+- End-to-end tests of the desktop app with hidden windows ([ADR-0005](adr/0005-tauri-shell-node-sidecar.md)): on Windows, an E2E build that starts WebView2 with a remote-debugging port, driven by Playwright through `chromium.connectOverCDP`; on Ubuntu, `tauri-driver` (WebDriver) under Xvfb. Scenarios are written once against a small page-driver interface with these two back ends.
+- Packaging with the Tauri bundler for Windows (NSIS) and Linux (AppImage), built in CI and attached to a draft release. The pinned official Node binary is staged with the target-triple suffix and bundled as `externalBin`; the CLI entry point with core and its production `node_modules` (installed for that Node version) as resources. The packaged supervisor launches `<bundled-node> <absolute-cli-entry> engine --stdio`, and a packaged attach run works on a host without `verdict` on `PATH` (§4.5).
+- A release-build check: the packaged app passes no debugging flag and does not open a WebView2 debugging port even when `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` requests one. Administrator-set WebView2 registry policy is outside the app's control and documented as such (§4.3).
 - First-run provisioning (§1.1): host prerequisite check (Node and package manager found outside any project, with a clear message and attach-only fallback when missing) and download of the matching Playwright Chromium into the app data directory with progress.
 - README: demo recording, host prerequisites, and the latest evaluation numbers from `eval/results`.
 
@@ -217,7 +229,8 @@ Each phase ends with working, released code on `main`. The product and technical
 - Nothing is installed or launched from an untrusted workspace (§4.8). Verdict's own requests stay within the destinations permitted for each caller, asserted per caller: browser and app-facing HTTP within the run's `OriginSet` plus the network allowlist (§4.4), LLM calls to the provider endpoint (§3.5), the browser download and the consented audit registry only as listed in §11.3.
 - No seeded secret reaches the database, evidence files, NDJSON output or a provider request unredacted (§11.1).
 - Nothing produced by the LLM is `eval`ed, spawned or used as a path or URL without a policy; policy tests prove it.
-- No `require`, `process` or `fs` in the renderer (ESLint). No `electron` import in `packages/core` or `packages/shared`.
+- No `require`, `process` or `fs` in the renderer (ESLint), and no Tauri capability beyond `engine_call` and event listening (§4.3). No `@tauri-apps/*` import in `packages/core` or `packages/shared`.
+- Local-first: no request of any kind reaches a cloud provider without consent for its exact origin, and API keys exist only in the OS keyring (or the session) and in requests to the origin they are bound to (§3.5, §4.8, §11.1).
 - Typecheck, lint, test and build are green at the end of every phase, locally and in CI.
 - Every LLM call is traceable in `ai_runs`.
 - When the deadline expires, a partial report is produced, never an empty result.

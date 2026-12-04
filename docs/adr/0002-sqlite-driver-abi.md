@@ -1,55 +1,50 @@
-# ADR-0002: SQLite driver usable from both Electron and Node
+# ADR-0002: SQLite driver
 
-- Status: Proposed (to be decided by the Phase 0 spike)
+- Status: Accepted (pending Phase 0 CI verification)
 - Date: 2026-12-04
 
 ## Context
 
-`packages/core` owns the database ([ADR-0001](0001-monorepo-core-package.md)) and runs in two runtimes:
+`packages/core` owns the database ([ADR-0001](0001-monorepo-core-package.md)). The first version of this ADR had to find a driver that loads in two runtimes at once: the desktop shell's embedded JavaScript runtime and plain Node. A native addon built for one runtime's ABI does not load in the other, and a pnpm workspace has one installed copy per version, so a rebuild for one side broke the other on the same checkout.
 
-- the Electron main process (desktop app)
-- plain Node (CLI, MCP server, CI)
+[ADR-0005](0005-tauri-shell-node-sidecar.md) removes that problem. The desktop shell is Rust and never opens the database; the engine runs in Node everywhere:
 
-The original plan named `better-sqlite3`. It is a native addon compiled against a specific runtime ABI. A build for Electron does not load in Node, and the other way round. In a pnpm workspace there is one installed copy per version, so rebuilding it for Electron (for example with `@electron/rebuild`) breaks the CLI on the same checkout, and the reverse.
+- the desktop sidecar (`verdict engine --stdio`, on the bundled Node)
+- the CLI and the MCP server (on the host Node)
+- CI (on the pinned Node LTS line)
+
+The bundled Node is pinned to the same major version as CI, so one installed set of prebuilt binaries serves all of them.
 
 Requirements:
 
-1. One `pnpm install` gives a working desktop app **and** a working CLI on Windows and Linux.
+1. One `pnpm install` gives a working desktop sidecar **and** a working CLI on Windows and Linux.
 2. drizzle-orm support, with drizzle-kit migrations.
 3. WAL mode and foreign keys.
 4. Acceptable write throughput for event logging (thousands of `run_events` rows per run, batched).
-5. Packaged with `electron-builder` without special steps beyond the usual native-module handling.
+5. Packaged as a resource of the Tauri bundle without a rebuild step: the production `node_modules` are installed for the bundled Node version.
 
-## Options
+## Decision
 
-**A. `better-sqlite3` + run the CLI through Electron (`ELECTRON_RUN_AS_NODE=1`).**
-Keeps the synchronous API and the most mature drizzle driver (`drizzle-orm/better-sqlite3`). The dev workflow needs a rebuild step for Electron. This option **changes requirement 1 and the runtime list above**: the CLI, the MCP server and CI no longer run on plain Node but on the Electron binary (about 100 MB) in Node mode. If chosen, the ADR must record that requirement change explicitly, and the CLI package must depend on `electron`.
+Use **`better-sqlite3`** with **`drizzle-orm/better-sqlite3`** and drizzle-kit migrations.
 
-**B. libSQL through drizzle's libSQL driver.**
-Two packages are involved and must not be confused:
+- It is the most mature drizzle driver, synchronous (no promise overhead per statement in batched inserts) and ships prebuilt binaries for current Node versions on Windows and Linux.
+- Its ABI is specific to the Node major version. That is acceptable now that only Node loads it: CI, development and the bundled sidecar Node share one pinned major version, and packaging installs the production dependencies for exactly that version.
+- Repositories in `packages/core/src/db` keep an async interface regardless of the driver, so a later switch touches only the connection module.
 
-- `libsql` (libsql-js) is the native binding: a Node-API addon (built with napi-rs, prebuilt per platform) with a synchronous, `better-sqlite3`-style API. Node-API is ABI-stable, so the same binary loads in Node and in Electron without a rebuild.
-- `@libsql/client` is an asynchronous client. For `file:` URLs it uses the `libsql` binding underneath; for remote URLs it speaks HTTP/WebSocket to a libSQL server.
+**Phase 0 verification.** The status becomes "Accepted" without qualification when Phase 0 CI shows, on Windows and Ubuntu:
 
-`drizzle-orm/libsql` is built on `@libsql/client`, so Verdict would use the async client with a local `file:` URL and never a remote URL. libSQL reads and writes ordinary SQLite files and supports WAL. The engine is async anyway.
+- a clean `pnpm install` loads `better-sqlite3` in the CLI and in the sidecar (both started from the build output, the sidecar with the Node version that will be bundled);
+- the drizzle-kit migration runs, WAL mode and foreign keys are on;
+- 10 000 batched `run_events` inserts in WAL mode complete, plus a paginated read; the times are recorded here.
 
-**C. `node:sqlite` (alone, or behind an adapter with `better-sqlite3` in Electron).**
-`node:sqlite` needs no native build. It was experimental in Node 22 and is a release candidate in recent Node lines (25.7 and later). Whether it is usable inside Electron depends on the Node version embedded in the pinned Electron release, and on whether that build exposes the module without a flag. Drizzle documents a `node:sqlite` driver on its 1.0 release-candidate line, not on the stable line at the time of writing. If both pinned runtimes expose a usable `node:sqlite`, one driver suffices; otherwise this becomes two drivers behind one repository interface, which doubles the test surface.
+The pinned versions (Node, `better-sqlite3`, `drizzle-orm`, `drizzle-kit`) are recorded here at the same time. If the verification fails, this ADR returns to "Proposed" and the alternatives below are measured.
 
-## Decision criteria for the spike
+## Alternatives (not chosen)
 
-The spike pins exact versions before measuring, and records them here: Node (the CI LTS line), Electron (and the Node version it embeds), `drizzle-orm`, `drizzle-kit`, and the driver packages (`libsql`, `@libsql/client`, `better-sqlite3`). It implements the `run_events` insert and query path with each candidate that remains viable, using the exact client drizzle would use (for B: `@libsql/client` with a `file:` URL), and measures:
-
-- Installs and loads from one `pnpm install` in Node and in Electron, on Windows and Ubuntu CI
-- For C: `node:sqlite` availability and behaviour in **both** pinned runtimes (Node and Electron's embedded Node), before any two-driver design is considered
-- drizzle-kit migration run in both runtimes
-- 10 000 batched `run_events` inserts in WAL mode (time) and a paginated read
-- Packaged app size delta and `electron-builder` configuration needed (for B: unpacking the platform-specific `libsql` binary from the asar archive)
-
-Preferred outcome: **Option B**, if it meets every requirement, because it removes the ABI problem instead of working around it. Option C with a single driver is the second choice if `node:sqlite` works in both pinned runtimes with a stable drizzle driver. Option A is the fallback, together with the recorded change to the plain-Node CLI requirement.
+- **libSQL** (`libsql` Node-API binding, used through `@libsql/client` with a local `file:` URL by `drizzle-orm/libsql`). Node-API is ABI-stable, which was its main advantage when two runtimes had to load the driver. With a single runtime that advantage no longer applies, and it adds an async client layer and a second SQLite implementation to track. It remains the first alternative if `better-sqlite3` prebuilds become a problem.
+- **`node:sqlite`.** No native build at all. It is a release candidate only on recent Node lines, and drizzle's `node:sqlite` driver exists only on its 1.0 release-candidate line, not on the stable line at the time of writing. Worth revisiting once both are stable on the pinned Node LTS.
 
 ## Consequences
 
-- Repositories in `packages/core/src/db` are written against drizzle and an async interface regardless of the driver, so the decision only touches the connection module.
-- This ADR is updated to "Accepted" with the pinned versions and the measured numbers before Phase 0 is merged.
-- Upgrading Electron (and with it the embedded Node) or the driver re-runs the load and migration checks in CI.
+- Upgrading the pinned Node major version (CI and bundled sidecar together) or the driver re-runs the load, migration and throughput checks in CI.
+- The CLI on a user's machine runs on the host Node; `better-sqlite3` prebuilds for that version are fetched at install time like for any Node package.

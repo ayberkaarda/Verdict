@@ -6,7 +6,7 @@ English: [README.md](README.md)
 
 ## Neden?
 
-- **Önce yerel:** kaynak kod makinenizden çıkmaz; yerel bir model sağlayıcısı kullanılır.
+- **Önce yerel:** kaynak kod varsayılan olarak makinenizde kalır ve yerel model kullanılır; bulut modelleri (Anthropic, OpenAI, Google Gemini, Groq, OpenRouter ve OpenAI uyumlu diğer uç noktalar) kendi API anahtarınızla ve açık onayınızdan sonra kullanılabilir.
 - **Hızlı:** Hızlı mod, ilk sonucu beş dakika içinde vermek üzere tasarlanmıştır.
 - **Kod değil, test tanımları:** model, kısıtlı `TestSpec` belgeleri yazar; bunları deterministik bir çalıştırıcı yürütür.
 - **Regresyon belleği:** daha önce başarılı olan test tanımları önce çalışır; böylece dün çalışan akışları yeniden doğrulamak kolaylaşır.
@@ -23,7 +23,7 @@ keşfet → başlat/bağlan → tara + temel denetimler → planla → akışlı
 
 - **Önce deterministik yöntemler:** model çağrısı yapmadan öğrenilebilecek her şey önce toplanır.
 - **Politika katmanı:** model çıktısı doğrulanır; dosya sistemi, gezinme ve yama işlemleri açık politikalardan geçirilir.
-- **Yalnızca yerel:** proje kaynakları ve çalıştırma verileri makinede kalır; varsayılan sağlayıcı yereldir.
+- **Varsayılan olarak yerel:** proje verileri makinenizde kalır; bulut sağlayıcıları yalnızca açık onayınızdan sonra kullanılabilir ve makinenizden yalnızca hassas bilgilerden arındırılmış alıntılar çıkar.
 - **Gizleme, katmanlı bir savunmadır:** sırlar model yüklerinde, kanıtlarda ve dışa aktarımlarda maskelenir; ancak bu işlem garanti değildir.
 - **Açık güven ilkesi:** Verdict bir projeyi yalnızca klasör güvenilir olarak işaretlendikten sonra kurar veya başlatır; güvenilmeyen projeler yine de bağlanma modunda test edilebilir. Verdict kendi uygulamanızı yalıtımlı bir ortamda çalıştırmaz.
 
@@ -32,18 +32,18 @@ keşfet → başlat/bağlan → tara + temel denetimler → planla → akışlı
 | Alan | Teknoloji |
 |---|---|
 | Çalışma alanı | pnpm workspaces monorepo |
-| Masaüstü | Electron, electron-vite, React, TypeScript |
+| Masaüstü | Tauri v2 (Rust) kabuğu, React, TypeScript; Node motoru yan süreç olarak |
 | Çekirdek | TypeScript, Playwright |
 | Veritabanı | SQLite, Drizzle ORM |
 | Doğrulama | Zod |
-| Yerel model sağlayıcıları | Ollama ve OpenAI uyumlu yerel sunucular |
+| Model sağlayıcıları | Ollama, LM Studio ve diğer OpenAI uyumlu sunucular (yerel); Anthropic, OpenAI, Gemini, Groq, OpenRouter (bulut, isteğe bağlı) |
 | Testler | Vitest; Verdict'in kendi uçtan uca testleri için Playwright (7. Aşama) |
 
 ## Depo yapısı
 
 | Yol | Amaç |
 |---|---|
-| `apps/desktop` | Electron masaüstü uygulaması |
+| `apps/desktop` | Tauri masaüstü uygulaması (React arayüzü + Rust kabuğu) |
 | `packages/core` | Test düzenleme ve analiz motoru |
 | `packages/shared` | Paylaşılan türler ve sözleşmeler |
 | `packages/cli` | Komut satırı arayüzü |
@@ -57,12 +57,12 @@ keşfet → başlat/bağlan → tara + temel denetimler → planla → akışlı
 |---|---|
 | 0 | Monorepo iskeleti, tür denetimli IPC sözleşmesi, veritabanı, katı lint, testler, CI (Windows + Ubuntu) |
 | 1 | Çalışma alanı güveni, keşif, çok servisli başlatma ve bağlanma modu, tarayıcı, Web Vitals, temel testler, gizli bilgi maskeleme, CLI, değerlendirme düzeneği v0 |
-| 2 | Yerel LLM sağlayıcıları, donanım kalibrasyonu, planlama, akışlı test tanımı üretimi |
+| 2 | Yerel ve bulut LLM sağlayıcıları, donanım kalibrasyonu, planlama, akışlı test tanımı üretimi |
 | 3 | Bilinen hata kataloğu, source map ile yığın eşleme, LLM ile hata analizi, deterministik eleştiri, regresyon belleği, kararsız (flaky) testlerin yeniden denenmesi, onaylı otomatik düzeltme |
 | 4 | Uyarlamalı test, test tanımı dışa aktarımı, OpenAPI temel denetimi, görsel regresyon, MCP sunucusu |
 | 5 | Statik güvenlik tarayıcısı |
 | 6 | Etkin güvenlik sondaları (yalnızca localhost) |
-| 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri, demo |
+| 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri (Tauri bundler), demo |
 
 **Durum:** Alfa öncesi: teknik şartname tamamlandı, 0. Aşama henüz başlamadı.
 
