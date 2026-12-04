@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Recorded provider streams keep their exact bytes on every OS
+packages/core/test/ai/providers/fixtures/** text eol=lf

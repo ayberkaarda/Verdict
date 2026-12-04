@@ -14,6 +14,7 @@ export function Dialog({
   onClose,
   icon,
   title,
+  description,
   children,
   footer,
   initialFocus,
@@ -24,6 +25,8 @@ export function Dialog({
   onClose: () => void;
   icon?: ReactNode;
   title: ReactNode;
+  /** One or two lines under the title, aligned with it; also the dialog's description. */
+  description?: ReactNode;
   children: ReactNode;
   footer: ReactNode;
   initialFocus?: RefObject<HTMLElement | null>;
@@ -31,6 +34,7 @@ export function Dialog({
   testId?: string;
 }) {
   const titleId = useId();
+  const descriptionId = useId();
   const panel = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -92,6 +96,7 @@ export function Dialog({
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          aria-describedby={description === undefined ? undefined : descriptionId}
           tabIndex={-1}
           data-testid={testId}
           className="mx-auto overflow-hidden rounded-dialog border border-line-2 bg-bg-1 shadow-dialog outline-none"
@@ -108,6 +113,11 @@ export function Dialog({
                 <h2 id={titleId} className="pt-1.5 text-[18px] leading-6 font-semibold">
                   {title}
                 </h2>
+                {description === undefined ? null : (
+                  <p id={descriptionId} className="mt-1.5 text-[14px] leading-[22px] text-text-2">
+                    {description}
+                  </p>
+                )}
               </div>
             </div>
             {children}

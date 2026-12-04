@@ -82,6 +82,38 @@ export interface SafeHttpRequest {
   readonly signal?: AbortSignal;
 }
 
+/**
+ * A streamed exchange (LLM providers, SPEC §3.5). Instead of the client's total timeout it has its
+ * own total deadline and an idle timeout that fires only when no byte arrives (the wait for the
+ * response headers included), so a slow but healthy stream is never cut off. Redirects are never
+ * followed: a 3xx answer is returned as is, with its body discarded.
+ */
+export interface SafeHttpStreamRequest {
+  readonly url: string | URL;
+  readonly method?: SafeHttpMethod;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: string | Uint8Array;
+  readonly signal?: AbortSignal;
+  /** Total deadline for the whole exchange, body included. */
+  readonly deadlineMs: number;
+  /** Abort when no byte arrives for this long. */
+  readonly idleTimeoutMs: number;
+  readonly maxResponseBytes?: number;
+}
+
+export interface SafeHttpStreamResponse {
+  readonly status: number;
+  /** Lowercase header names; repeated headers joined with ", ". */
+  readonly headers: Readonly<Record<string, string>>;
+  readonly url: string;
+  /** Body chunks in arrival order; iterate once. Failures are thrown as `SafeHttpError`. */
+  readonly body: AsyncIterable<Buffer>;
+  /** Reads the rest of the body (at most `limit` bytes) as UTF-8 text. */
+  text(limit?: number): Promise<string>;
+  /** Stops reading and releases the connection. */
+  cancel(): void;
+}
+
 export interface SafeHttpResponse {
   readonly status: number;
   /** Lowercase header names; repeated headers joined with ", ". */
@@ -305,6 +337,147 @@ export class SafeHttpClient {
     } catch (error) {
       throw toSafeHttpError(error, timeoutSignal, req.signal);
     }
+  }
+
+  /** Performs a streamed request; see `SafeHttpStreamRequest`. */
+  async stream(req: SafeHttpStreamRequest): Promise<SafeHttpStreamResponse> {
+    const maxBytes = req.maxResponseBytes ?? this.#maxResponseBytes;
+    const url = this.#checkUrl(req.url);
+    const headers: Record<string, string> = { 'accept-encoding': 'identity' };
+    for (const [name, value] of Object.entries(req.headers ?? {})) {
+      const lower = name.toLowerCase();
+      if (!DROPPED_REQUEST_HEADERS.has(lower) && lower !== 'accept-encoding') {
+        headers[lower] = value;
+      }
+    }
+
+    const idle = new AbortController();
+    const deadline = AbortSignal.timeout(req.deadlineMs);
+    const signals = [idle.signal, deadline];
+    if (req.signal !== undefined) signals.push(req.signal);
+    const signal = AbortSignal.any(signals);
+    let idleTimer: NodeJS.Timeout | undefined;
+    const stopIdle = (): void => {
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = undefined;
+    };
+    const armIdle = (): void => {
+      stopIdle();
+      idleTimer = setTimeout(() => {
+        idle.abort();
+      }, req.idleTimeoutMs);
+      idleTimer.unref();
+    };
+    const mapError = (error: unknown): SafeHttpError => {
+      const known = findSafeHttpError(error);
+      if (known !== null) return known;
+      if (req.signal?.aborted === true)
+        return new SafeHttpError('aborted', 'Request aborted', { cause: error });
+      if (deadline.aborted)
+        return new SafeHttpError('timeout', 'Request deadline exceeded', { cause: error });
+      if (idle.signal.aborted) {
+        return new SafeHttpError(
+          'timeout',
+          `No data received for ${String(req.idleTimeoutMs)} ms`,
+          { cause: error },
+        );
+      }
+      return toSafeHttpError(error, deadline, req.signal);
+    };
+
+    armIdle();
+    let response: Dispatcher.ResponseData;
+    try {
+      response = await undiciRequest(url, {
+        dispatcher: this.#agent,
+        method: req.method ?? 'GET',
+        headers,
+        ...(req.body === undefined ? {} : { body: req.body }),
+        signal,
+        // The idle timer above replaces undici's own header and body timeouts.
+        headersTimeout: 0,
+        bodyTimeout: 0,
+      });
+    } catch (error) {
+      stopIdle();
+      throw mapError(error);
+    }
+    armIdle();
+
+    const responseHeaders = flattenHeaders(response.headers);
+    const body = response.body;
+    const fail = (error: SafeHttpError): never => {
+      stopIdle();
+      body.destroy();
+      throw error;
+    };
+    if (REDIRECT_STATUSES.has(response.statusCode)) {
+      stopIdle();
+      body.destroy();
+    } else {
+      const encoding = (responseHeaders['content-encoding'] ?? '').trim().toLowerCase();
+      if (encoding !== '' && encoding !== 'identity') {
+        fail(new SafeHttpError('unsupported_encoding', `Unsupported content-encoding ${encoding}`));
+      }
+      const declared = Number(responseHeaders['content-length']);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        fail(
+          new SafeHttpError('response_too_large', `Response larger than ${String(maxBytes)} bytes`),
+        );
+      }
+    }
+
+    let consumed = false;
+    let size = 0;
+    async function* chunks(): AsyncGenerator<Buffer> {
+      try {
+        for await (const chunk of body as AsyncIterable<unknown>) {
+          const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+          armIdle();
+          size += buffer.length;
+          if (size > maxBytes) {
+            throw new SafeHttpError(
+              'response_too_large',
+              `Response larger than ${String(maxBytes)} bytes`,
+            );
+          }
+          yield buffer;
+        }
+      } catch (error) {
+        throw mapError(error);
+      } finally {
+        stopIdle();
+        body.destroy();
+      }
+    }
+    const take = (): AsyncGenerator<Buffer> => {
+      if (consumed) throw new SafeHttpError('network', 'The response body was already read');
+      consumed = true;
+      return chunks();
+    };
+
+    return {
+      status: response.statusCode,
+      headers: responseHeaders,
+      url: url.href,
+      get body(): AsyncIterable<Buffer> {
+        return take();
+      },
+      text: async (limit = maxBytes): Promise<string> => {
+        const parts: Buffer[] = [];
+        let length = 0;
+        for await (const chunk of take()) {
+          parts.push(chunk);
+          length += chunk.length;
+          if (length >= limit) break;
+        }
+        return Buffer.concat(parts, length).subarray(0, limit).toString('utf8');
+      },
+      cancel: () => {
+        stopIdle();
+        body.destroy();
+      },
+    };
   }
 
   /** Closes pooled connections. */

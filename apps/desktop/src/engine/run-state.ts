@@ -4,6 +4,7 @@ import type {
   LogLevel,
   PartialReason,
   RunEvent,
+  RunLlmInfo,
   RunMode,
   RunOutcome,
   RunPhase,
@@ -73,6 +74,8 @@ export interface RunState {
   findings: FindingSummary[];
   score: HealthScore | null;
   summary: RunSummary | null;
+  /** The run's LLM roles and call counts, from the `planning` event and the summary. */
+  llm: RunLlmInfo | null;
   /** Run-relative time of the last event; the final duration once the run has finished. */
   lastEventMs: number;
 }
@@ -96,6 +99,7 @@ export function createRunState(init: {
     findings: [],
     score: null,
     summary: null,
+    llm: null,
     lastEventMs: 0,
   };
 }
@@ -234,6 +238,9 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
               }
             : { status: 'skipped' };
       next = { ...next, phases: { ...state.phases, [event.phase]: phase } };
+      if (event.llm !== undefined) {
+        next = { ...next, llm: event.llm };
+      }
       break;
     }
     case 'service_status':
@@ -291,6 +298,7 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
         status: event.summary.status,
         partial: event.partial,
         summary: event.summary,
+        llm: event.summary.llm ?? next.llm,
         // The start parameters may carry a raw attach URL; the record keeps the display target.
         target: event.summary.target,
         score: event.summary.score ?? next.score,
@@ -321,6 +329,22 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
     next = { ...next, logs, nextLogId: state.nextLogId + 1 };
   }
   return next;
+}
+
+/** Model calls a run has used so far (calibration and retries included). */
+export function llmCallsUsed(llm: RunLlmInfo | null | undefined): number {
+  return Object.values(llm?.calls ?? {}).reduce((sum, calls) => sum + calls, 0);
+}
+
+/**
+ * Why the run's model cannot be used, while the run is live and the user may still choose
+ * between continuing without a model and stopping; `null` otherwise.
+ */
+export function llmFallbackMessage(run: RunState): string | null {
+  if (run.status !== 'running' || run.llm?.status !== 'unavailable') {
+    return null;
+  }
+  return run.llm.message ?? 'The model provider cannot be used.';
 }
 
 function closeOpenPhases(

@@ -1,19 +1,27 @@
 import {
   matchUrlPattern,
-  SmokeStepActions,
   type EvidenceKind,
+  type Locator as DslLocator,
   type Step,
   type StepAction,
   type TestSpec,
   TestSpecSlugSchema,
 } from '@verdict/shared';
-import type { Page } from 'playwright';
+import type { Locator, Page } from 'playwright';
 import type { BlockedRequest, NetworkPolicy, OriginSet } from '../network/index.js';
 import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
 import { captureScreenshot, type EvidenceWriter } from './evidence.js';
-import { navigate } from './navigate.js';
-import { logUrl } from './redaction.js';
+import {
+  FILL_REDACTION_MARKER,
+  FillSecrets,
+  looksLikeSecretField,
+  looksLikeSecretFieldText,
+  type FieldTraits,
+} from './fill-secrets.js';
+import { buildLocator, describeLocator, hasExactVariant, locatorText } from './locators.js';
+import { followPageRedirects, navigate, type RedirectFollower } from './navigate.js';
+import { logUrl, redactCapped } from './redaction.js';
 import {
   observeContext,
   type ConsoleRecord,
@@ -22,11 +30,14 @@ import {
   type PageErrorRecord,
   type TransportFailureRecord,
 } from './observer.js';
-import { BrowserPoolClosedError, type BrowserPool } from './pool.js';
+import { BrowserPoolClosedError, type BrowserPool, type StorageState } from './pool.js';
 
-// SpecRunner, Phase 1 subset (SPEC §5.2): `goto` and the observation assertions. Listeners are
+// SpecRunner (SPEC §5.2): every TestSpec step except the internal `api_get`. Listeners are
 // installed on the context before its first page exists; every step is recorded in the
 // ActionHistory before and after it runs; a failing or timed-out test leaves redacted evidence.
+// Each step is bounded by `actionTimeoutMs`, the whole test by `testTimeoutMs`. Values typed into
+// secret fields are masked everywhere (see `fill-secrets.ts`). Self-heal (SPEC §9.2) is not
+// implemented here: a locator that does not resolve fails its step.
 
 export interface RunSpecOptions {
   /** Entry origin that `goto` paths are resolved against. */
@@ -40,7 +51,11 @@ export interface RunSpecOptions {
   readonly actionTimeoutMs: number;
   /** Per test (SPEC: 30 000 ms). */
   readonly testTimeoutMs: number;
-  readonly storageState?: string;
+  /**
+   * Session state for specs that require authentication (the state file's path, or the state
+   * itself); without it they are skipped.
+   */
+  readonly storageState?: string | StorageState;
 }
 
 export interface ActionHistoryEntry {
@@ -49,7 +64,10 @@ export interface ActionHistoryEntry {
   readonly phase: 'before' | 'after';
   readonly stepIndex: number;
   readonly action: StepAction;
-  /** Redacted description of the step's target (path, pattern), if it has one. */
+  /**
+   * Redacted description of the step's target (path, pattern, locator), if it has one. A `fill`
+   * value is shown only for a successful fill of a field that is not secret.
+   */
   readonly target: string | null;
   /** `null` on the `before` entry. */
   readonly ok: boolean | null;
@@ -64,11 +82,16 @@ export interface SpecEvidence {
 
 export type SpecResultStatus = 'passed' | 'failed' | 'timeout' | 'skipped';
 
+/** Why a spec was skipped without opening a browser context. */
+export type SpecSkipReason = 'auth_unavailable' | 'unsupported_step';
+
 export interface SpecResult {
   readonly slug: string;
   readonly status: SpecResultStatus;
   /** The run was cancelled; status is `skipped` and no evidence was captured. */
   readonly cancelled: boolean;
+  /** Set when the spec was skipped before it ran (not when it was cancelled). */
+  readonly skipReason?: SpecSkipReason;
   readonly durationMs: number;
   readonly failedStepIndex: number | null;
   /** Redacted. */
@@ -86,8 +109,11 @@ export interface SpecResult {
 }
 
 const CONSOLE_TAIL = 20;
-const RESPONSE_POLL_MS = 100;
-const SUPPORTED = new Set<StepAction>(SmokeStepActions);
+const POLL_MS = 100;
+/** The text an `expect_text` failure quotes from the element it found. */
+const FOUND_TEXT_MAX = 200;
+/** `api_get` is executed by the OpenAPI smoke stage (SPEC §9.4), not in a browser page. */
+const UNSUPPORTED = new Set<StepAction>(['api_get']);
 
 class StepFailure extends Error {
   override readonly name = 'StepFailure';
@@ -97,10 +123,39 @@ class TestTimeout extends Error {
   override readonly name = 'TestTimeout';
 }
 
-function describeTarget(step: Step): string | null {
+function isPlaywrightTimeout(error: unknown): boolean {
+  return error instanceof Error && error.name === 'TimeoutError';
+}
+
+function firstLine(text: string): string {
+  const end = text.indexOf('\n');
+  return (end < 0 ? text : text.slice(0, end)).trim();
+}
+
+/**
+ * The step's target for the ActionHistory, before redaction. `fillOk` is whether the fill
+ * succeeded: a value is shown only then, and only for a field that is not secret.
+ */
+function describeTarget(step: Step, secrets: FillSecrets, fillOk: boolean): string | null {
   switch (step.action) {
     case 'goto':
       return step.path;
+    case 'click':
+    case 'expect_visible':
+      return describeLocator(step.target);
+    case 'fill': {
+      const shown = fillOk && !secrets.has(step.value);
+      return `${describeLocator(step.target)} = ${shown ? JSON.stringify(step.value) : FILL_REDACTION_MARKER}`;
+    }
+    case 'select':
+      return `${describeLocator(step.target)} = ${JSON.stringify(step.value)}`;
+    case 'expect_text':
+      return `${describeLocator(step.target)} has ${JSON.stringify(step.text)}`;
+    case 'press':
+      return step.key;
+    case 'wait_for_url':
+    case 'expect_url':
+      return step.pattern;
     case 'expect_response':
       return `${step.urlPattern} -> ${String(step.status)}`;
     case 'expect_document_status':
@@ -139,9 +194,18 @@ interface StepContext {
   readonly page: Page;
   readonly observations: Observations;
   readonly policy: NetworkPolicy;
+  readonly follower: RedirectFollower;
+  readonly secrets: FillSecrets;
+  /** The run's redactor extended with the test's secret fill values. */
+  readonly redactor: Redactor;
   readonly opts: RunSpecOptions;
   /** Aborts on cancel or test timeout. */
   readonly signal: AbortSignal;
+}
+
+/** Time left until `deadline`, at least 1 ms (Playwright treats 0 as "no timeout"). */
+function remaining(deadline: number): number {
+  return Math.max(1, deadline - Date.now());
 }
 
 function summarise(count: number, noun: string, first: string | undefined): string {
@@ -191,18 +255,225 @@ async function observe(
   if (again !== null) throw new StepFailure(again);
 }
 
+/** Re-evaluates `check` until it holds or `deadline` passes; returns whether it held. */
+async function poll(ctx: StepContext, deadline: number, check: () => boolean): Promise<boolean> {
+  for (;;) {
+    if (check()) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(Math.min(POLL_MS, deadline - Date.now()), ctx.signal);
+  }
+}
+
+/** `pathname + search` of an OriginSet URL that matches `pattern` (SPEC §5.1). */
+function urlMatches(ctx: StepContext, url: string, pattern: string): boolean {
+  if (!URL.canParse(url) || !ctx.opts.originSet.has(url)) return false;
+  const parsed = new URL(url);
+  return matchUrlPattern(pattern, `${parsed.pathname}${parsed.search}`);
+}
+
+/** The page's path for a failure message (no origin, credentials or fragment). */
+function currentPath(page: Page): string {
+  const url = page.url();
+  if (!URL.canParse(url)) return url;
+  const parsed = new URL(url);
+  return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    ? `${parsed.pathname}${parsed.search}`
+    : `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+}
+
+/** Waits until `locator` (already narrowed to visible elements) has a match. */
+async function waitVisible(
+  ctx: StepContext,
+  locator: Locator,
+  target: DslLocator,
+  deadline: number,
+): Promise<void> {
+  try {
+    await locator.first().waitFor({ state: 'visible', timeout: remaining(deadline) });
+  } catch (error) {
+    if (!isPlaywrightTimeout(error)) throw error;
+    throw new StepFailure(
+      `No visible element matches ${describeLocator(target)} within ${String(ctx.opts.actionTimeoutMs)} ms`,
+    );
+  }
+}
+
+/**
+ * The one visible element `target` names. An ambiguous label, placeholder or text locator is
+ * narrowed to its exact match; an element that is still ambiguous fails the step.
+ */
+async function resolveOne(
+  ctx: StepContext,
+  target: DslLocator,
+  deadline: number,
+): Promise<Locator> {
+  const visible = buildLocator(ctx.page, target).filter({ visible: true });
+  await waitVisible(ctx, visible, target, deadline);
+  const count = await visible.count();
+  if (count <= 1) return visible;
+  if (hasExactVariant(target)) {
+    const exact = buildLocator(ctx.page, target, true).filter({ visible: true });
+    if ((await exact.count()) === 1) return exact;
+  }
+  throw new StepFailure(`${describeLocator(target)} matches ${String(count)} visible elements`);
+}
+
+/** Runs a Playwright action and turns its error into a one-line step failure. */
+async function act(verb: string, target: DslLocator, action: () => Promise<void>): Promise<void> {
+  try {
+    await action();
+  } catch (error) {
+    if (error instanceof StepFailure) throw error;
+    throw new StepFailure(
+      `${verb} ${describeLocator(target)} failed: ${firstLine(errorMessage(error))}`,
+    );
+  }
+}
+
+/** The part of a DOM element the runner reads in the page (core is compiled without the DOM lib). */
+interface FieldElement {
+  readonly id: string;
+  getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
+}
+
+async function fieldTraits(field: Locator, deadline: number): Promise<FieldTraits> {
+  return field.evaluate(
+    (element: FieldElement) => ({
+      type: element.getAttribute('type') ?? '',
+      autocomplete: element.getAttribute('autocomplete') ?? '',
+      name: element.getAttribute('name') ?? '',
+      id: element.id,
+    }),
+    undefined,
+    { timeout: remaining(deadline) },
+  );
+}
+
+async function fill(
+  ctx: StepContext,
+  target: DslLocator,
+  value: string,
+  deadline: number,
+): Promise<void> {
+  const field = await resolveOne(ctx, target, deadline);
+  await act('fill', target, async () => {
+    if (looksLikeSecretField(await fieldTraits(field, deadline))) ctx.secrets.add(value);
+    if (ctx.secrets.has(value)) {
+      // Painted over in every screenshot, like a password input (SPEC §11.1).
+      await field.evaluate(
+        (element: FieldElement) => {
+          element.setAttribute('data-verdict-mask', '');
+        },
+        undefined,
+        { timeout: remaining(deadline) },
+      );
+    }
+    await field.fill(value, { timeout: remaining(deadline) });
+  });
+}
+
+async function expectText(
+  ctx: StepContext,
+  target: DslLocator,
+  text: string,
+  deadline: number,
+): Promise<void> {
+  const visible = buildLocator(ctx.page, target).filter({ visible: true });
+  try {
+    await visible
+      .filter({ hasText: text })
+      .first()
+      .waitFor({ state: 'visible', timeout: remaining(deadline) });
+    return;
+  } catch (error) {
+    if (!isPlaywrightTimeout(error)) throw error;
+  }
+  const description = describeLocator(target);
+  if ((await visible.count()) === 0) {
+    throw new StepFailure(
+      `No visible element matches ${description} within ${String(ctx.opts.actionTimeoutMs)} ms`,
+    );
+  }
+  let found = '';
+  try {
+    found = (await visible.first().innerText({ timeout: POLL_MS * 5 })).replace(/\s+/g, ' ');
+  } catch {
+    // The element went away; the message names what was expected.
+  }
+  throw new StepFailure(
+    `${description} does not contain ${JSON.stringify(text)}; found ${JSON.stringify(
+      redactCapped(found.trim(), ctx.redactor, FOUND_TEXT_MAX),
+    )}`,
+  );
+}
+
 async function executeStep(step: Step, ctx: StepContext): Promise<void> {
   const { page, observations, opts } = ctx;
+  const deadline = Date.now() + opts.actionTimeoutMs;
+  // A follow-up navigation started by the previous step settles before this one runs.
+  await ctx.follower.idle(opts.actionTimeoutMs);
   switch (step.action) {
     case 'goto': {
       const resolved = opts.originSet.resolveAppPath(step.path, opts.baseUrl);
       if (!resolved.ok) throw new StepFailure(resolved.message);
-      await navigate(page, ctx.policy, resolved.url.href, {
-        waitUntil: 'load',
-        timeout: opts.actionTimeoutMs,
+      await ctx.follower.own(() =>
+        navigate(page, ctx.policy, resolved.url.href, {
+          waitUntil: 'load',
+          timeout: opts.actionTimeoutMs,
+        }),
+      );
+      return;
+    }
+    case 'click': {
+      const element = await resolveOne(ctx, step.target, deadline);
+      await act('click', step.target, () => element.click({ timeout: remaining(deadline) }));
+      return;
+    }
+    case 'fill':
+      await fill(ctx, step.target, step.value, deadline);
+      return;
+    case 'select': {
+      const element = await resolveOne(ctx, step.target, deadline);
+      await act('select', step.target, async () => {
+        await element.selectOption(step.value, { timeout: remaining(deadline) });
       });
       return;
     }
+    case 'press':
+      await page.keyboard.press(step.key);
+      return;
+    case 'wait_for_url':
+      try {
+        await page.waitForURL((url) => urlMatches(ctx, url.href, step.pattern), {
+          timeout: remaining(deadline),
+          waitUntil: 'load',
+        });
+      } catch (error) {
+        if (!isPlaywrightTimeout(error)) throw error;
+        throw new StepFailure(
+          `URL did not match ${step.pattern} within ${String(opts.actionTimeoutMs)} ms; the page is at ${currentPath(page)}`,
+        );
+      }
+      return;
+    case 'expect_url':
+      if (!(await poll(ctx, deadline, () => urlMatches(ctx, page.url(), step.pattern)))) {
+        throw new StepFailure(
+          `Expected a URL matching ${step.pattern}; the page is at ${currentPath(page)}`,
+        );
+      }
+      return;
+    case 'expect_visible':
+      await waitVisible(
+        ctx,
+        buildLocator(page, step.target).filter({ visible: true }),
+        step.target,
+        deadline,
+      );
+      return;
+    case 'expect_text':
+      await expectText(ctx, step.target, step.text, deadline);
+      return;
     case 'expect_document_status': {
       const status = observations.documentStatus();
       if (status === null) throw new StepFailure('No document response was recorded');
@@ -236,23 +507,37 @@ async function executeStep(step: Step, ctx: StepContext): Promise<void> {
       });
       return;
     case 'expect_response': {
-      const deadline = Date.now() + opts.actionTimeoutMs;
-      for (;;) {
-        const found = observations.responses.some((response) => {
-          if (!response.fromOriginSet || response.status !== step.status) return false;
-          const url = new URL(response.rawUrl);
-          return matchUrlPattern(step.urlPattern, `${url.pathname}${url.search}`);
-        });
-        if (found) return;
-        if (Date.now() >= deadline) {
-          throw new StepFailure(`No ${String(step.status)} response matching ${step.urlPattern}`);
-        }
-        await sleep(RESPONSE_POLL_MS, ctx.signal);
+      const found = await poll(ctx, deadline, () =>
+        observations.responses.some(
+          (response) =>
+            response.fromOriginSet &&
+            response.status === step.status &&
+            urlMatches(ctx, response.rawUrl, step.urlPattern),
+        ),
+      );
+      if (!found) {
+        throw new StepFailure(`No ${String(step.status)} response matching ${step.urlPattern}`);
       }
+      return;
     }
-    default:
-      throw new StepFailure(`Step ${step.action} is not supported by the smoke runner`);
+    case 'api_get':
+      throw new StepFailure('Step api_get is not supported by the browser runner');
   }
+}
+
+/** Fill values known to be secret before the test runs: by their locator or the redactor. */
+function knownSecrets(spec: TestSpec, redactor: Redactor): FillSecrets {
+  const secrets = new FillSecrets();
+  for (const step of spec.steps) {
+    if (step.action !== 'fill') continue;
+    if (
+      looksLikeSecretFieldText(locatorText(step.target)) ||
+      redactor.redact(step.value) !== step.value
+    ) {
+      secrets.add(step.value);
+    }
+  }
+  return secrets;
 }
 
 function baseResult(spec: TestSpec, started: number): SpecResult {
@@ -281,15 +566,24 @@ export async function runSpec(
   opts: RunSpecOptions,
 ): Promise<SpecResult> {
   const started = Date.now();
-  const { redactor } = opts;
-  const unsupported = spec.steps.find((step) => !SUPPORTED.has(step.action));
+  const unsupported = spec.steps.find((step) => UNSUPPORTED.has(step.action));
   if (unsupported !== undefined) {
     return {
       ...baseResult(spec, started),
-      errorMessage: `Step ${unsupported.action} is not supported by the smoke runner`,
+      skipReason: 'unsupported_step',
+      errorMessage: `Step ${unsupported.action} is not supported by the browser runner`,
+    };
+  }
+  if (spec.requiresAuth && opts.storageState === undefined) {
+    return {
+      ...baseResult(spec, started),
+      skipReason: 'auth_unavailable',
+      errorMessage: 'The test requires authentication and no session state is available',
     };
   }
 
+  const secrets = knownSecrets(spec, opts.redactor);
+  const redactor = secrets.redactor(opts.redactor);
   const timeout = new AbortController();
   const timer = setTimeout(() => {
     timeout.abort(new TestTimeout(`Test exceeded ${String(opts.testTimeoutMs)} ms`));
@@ -302,34 +596,54 @@ export async function runSpec(
         const observations = observeContext(context, redactor, opts.originSet);
         const page = await context.newPage();
         observations.track(page);
-        const ctx: StepContext = { page, observations, policy, opts, signal };
+        const follower = followPageRedirects(page, policy, { timeoutMs: opts.actionTimeoutMs });
+        const ctx: StepContext = {
+          page,
+          observations,
+          policy,
+          follower,
+          secrets,
+          redactor,
+          opts,
+          signal,
+        };
         const history: ActionHistoryEntry[] = [];
 
         let failedStepIndex: number | null = null;
         let failure: string | null = null;
         let timedOut = false;
-        for (const [index, step] of spec.steps.entries()) {
-          const target = describeTarget(step);
-          const entry = {
-            stepIndex: index,
-            action: step.action,
-            target: target === null ? null : redactor.redact(target),
-          };
-          const stepStarted = Date.now();
-          history.push({ t: stepStarted, phase: 'before', ok: null, durationMs: null, ...entry });
-          let ok = true;
-          try {
-            await raceAbort(executeStep(step, ctx), signal);
-          } catch (error) {
-            if (opts.signal.aborted || pool.closed) throw new CancelledError();
-            ok = false;
-            timedOut = error instanceof TestTimeout;
-            failedStepIndex = index;
-            failure = redactor.redact(errorMessage(error));
+        try {
+          for (const [index, step] of spec.steps.entries()) {
+            const stepStarted = Date.now();
+            let ok = true;
+            try {
+              await raceAbort(executeStep(step, ctx), signal);
+            } catch (error) {
+              if (opts.signal.aborted || pool.closed) throw new CancelledError();
+              ok = false;
+              timedOut = error instanceof TestTimeout;
+              failedStepIndex = index;
+              const problem = step.action === 'goto' ? null : follower.lastProblem();
+              const text = errorMessage(error);
+              failure = redactor.redact(problem === null ? text : `${text} (${problem})`);
+            }
+            // Both entries are written once the step is over: whether a fill value is secret
+            // can depend on the field it resolved to.
+            const target = describeTarget(step, secrets, ok);
+            const entry = {
+              stepIndex: index,
+              action: step.action,
+              target: target === null ? null : redactor.redact(target),
+            };
+            const now = Date.now();
+            history.push(
+              { t: stepStarted, phase: 'before', ok: null, durationMs: null, ...entry },
+              { t: now, phase: 'after', ok, durationMs: now - stepStarted, ...entry },
+            );
+            if (!ok) break;
           }
-          const now = Date.now();
-          history.push({ t: now, phase: 'after', ok, durationMs: now - stepStarted, ...entry });
-          if (!ok) break;
+        } finally {
+          follower.dispose();
         }
 
         const status: SpecResultStatus =
@@ -337,7 +651,13 @@ export async function runSpec(
         const evidence =
           status === 'passed'
             ? []
-            : await captureEvidence(page, observations, spec.slug, opts, failure ?? '');
+            : await captureEvidence(
+                page,
+                observations,
+                spec.slug,
+                { ...opts, redactor },
+                failure ?? '',
+              );
         await observations.settle(500);
         return {
           ...baseResult(spec, started),

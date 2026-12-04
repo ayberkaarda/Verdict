@@ -1,17 +1,28 @@
 import { useState } from 'react';
-import { errorMessage, useBackend } from '../app/backend';
+import { answerLlmFallback, errorMessage, useBackend } from '../app/backend';
 import { useNav } from '../app/nav';
 import { Button } from '../components/Button';
 import { HealthPanel } from '../components/HealthPanel';
 import { BackIcon, PlayIcon, StopIcon } from '../components/icons';
 import { LiveLog } from '../components/LiveLog';
+import { LlmFallbackDialog } from '../components/LlmFallbackDialog';
 import { PhaseBar } from '../components/PhaseBar';
 import { ServiceChip, StatusChip, Tag } from '../components/primitives';
+import { LocalityBadge } from '../components/ProviderBadges';
 import { TestTable } from '../components/TestTable';
-import { type RunState, elapsedMs, endReason, projectNameOf } from '../engine/run-state';
+import {
+  type RunState,
+  elapsedMs,
+  endReason,
+  llmCallsUsed,
+  llmFallbackMessage,
+  projectNameOf,
+} from '../engine/run-state';
+import { useProviders } from '../engine/providers-store';
 import { useRunStore } from '../engine/run-store';
 import { clock, runLabel, wallTime } from '../ui/format';
 import { modeInfo } from '../ui/modes';
+import { ROLE_INFO } from '../ui/providers';
 import type { DisplayStatus } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
 
@@ -66,6 +77,7 @@ const OUTCOME: Record<
 
 function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   const backend = useBackend();
+  const roles = useProviders((state) => state.roles);
   const go = useNav((state) => state.go);
   const live = run.status === 'running';
   const now = useNow(live);
@@ -73,6 +85,12 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   const mode = modeInfo(run.mode);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  // Runs whose "model unreachable" question was answered in this view.
+  const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
+  const fallback = readOnly || answered.has(run.runId) ? null : llmFallbackMessage(run);
+  const markAnswered = () => {
+    setAnswered((prev) => new Set(prev).add(run.runId));
+  };
 
   const cancel = async () => {
     setCancelling(true);
@@ -85,12 +103,41 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
     }
   };
 
+  // The engine waits for this answer before the run goes on without a model or stops.
+  const answerFallback = async (proceed: boolean) => {
+    markAnswered();
+    if (!proceed) {
+      setCancelling(true);
+    }
+    setCancelError(null);
+    try {
+      await answerLlmFallback(backend, run.runId, proceed);
+    } catch (error) {
+      setCancelError(errorMessage(error));
+      setCancelling(false);
+    }
+  };
+
+  // The run's own roles once the engine reported them; the current settings before that.
+  const llm = run.llm;
+  const runRoles = llm?.roles ?? [];
+  const models =
+    llm === null
+      ? { planner: roles.planner !== null, analyzer: roles.analyzer !== null }
+      : {
+          planner: runRoles.some((usage) => usage.role === 'planner'),
+          analyzer: runRoles.some((usage) => usage.role === 'analyzer'),
+        };
+  const calls = llmCallsUsed(llm);
   const attach = run.target.kind === 'attach';
   const reason = endReason(run);
+  // A run used a model when its Plan phase ran (SPEC §4.7); skipped means smoke tests only.
+  const planStatus = run.phases.planning?.status;
+  const planned = planStatus === 'active' || planStatus === 'done';
   const meta = [
     `Started ${wallTime(run.startedAt)}`,
     projectNameOf(run.target),
-    'no model (Phase 1)',
+    planned ? 'model-planned' : 'no model',
   ];
   const outcome =
     run.status === 'running'
@@ -110,8 +157,24 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
             <Tag>{mode.label}</Tag>
             <Tag>{attach ? 'Attach' : 'Managed launch'}</Tag>
             {readOnly ? <Tag>Read-only</Tag> : null}
+            {llm?.cloudModel === true ? (
+              <LocalityBadge locality="cloud" testId="run-cloud-badge" />
+            ) : null}
           </div>
           <p className="mt-1.5 text-small text-text-3">{meta.join(' · ')}</p>
+          {runRoles.length === 0 ? null : (
+            <ul aria-label="Model roles" className="mt-2 flex flex-wrap gap-2">
+              {runRoles.map((usage) => (
+                <li key={usage.role}>
+                  <LocalityBadge
+                    locality={usage.cloud ? 'cloud' : usage.locality}
+                    detail={`${ROLE_INFO[usage.role].label} · ${usage.model}`}
+                    testId={`run-role-${usage.role}`}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
           {reason === undefined || run.status === 'cancelled' ? null : (
             <p className="mt-1 text-small text-warn">Ended early: {reason}</p>
           )}
@@ -178,7 +241,7 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
       )}
 
       <div className="mt-6">
-        <PhaseBar run={run} elapsed={elapsed} />
+        <PhaseBar run={run} elapsed={elapsed} models={models} />
       </div>
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line pb-5">
@@ -197,8 +260,17 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
           )}
         </div>
         <p className="text-small text-text-2 tabular-nums">
-          {String(run.pages.length)} {run.pages.length === 1 ? 'page' : 'pages'} crawled · no model
-          calls
+          {String(run.pages.length)} {run.pages.length === 1 ? 'page' : 'pages'} crawled ·{' '}
+          {planned ? 'smoke and generated tests' : 'smoke tests only'}
+          {llm === null || llm.status === 'disabled' ? null : (
+            <span data-testid="run-llm-calls">
+              {' '}
+              · {String(calls)} model {calls === 1 ? 'call' : 'calls'} used
+              {llm.analysisSlots === undefined
+                ? ''
+                : ` · ${String(llm.analysisSlots)} analysis ${llm.analysisSlots === 1 ? 'slot' : 'slots'} left`}
+            </span>
+          )}
         </p>
       </div>
 
@@ -215,6 +287,16 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
         />
         <HealthPanel run={run} className="lg:col-span-2 xl:col-span-1" />
       </div>
+      <LlmFallbackDialog
+        message={fallback}
+        stopping={cancelling}
+        onContinue={() => {
+          void answerFallback(true);
+        }}
+        onStop={() => {
+          void answerFallback(false);
+        }}
+      />
     </div>
   );
 }

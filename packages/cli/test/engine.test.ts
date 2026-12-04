@@ -18,6 +18,8 @@ import {
   listTables,
   openDataDirDatabase,
   runEngine,
+  STDIO_LLM_FALLBACK,
+  warnNoFallbackAnswer,
 } from '@verdict/cli';
 
 let database: DatabaseService;
@@ -167,65 +169,81 @@ describe('built CLI process', () => {
   });
 
   // Spawns child processes; CI runners need more than the 5 s default.
-  it.skipIf(!built)('exits 0 on stdin EOF and prints only frames', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
-    const result = await runCli(['engine', '--stdio', '--data-dir', dir], ping(1));
-    expect(result.code).toBe(0);
-    expect(result.stdout.trim().split('\n')).toHaveLength(1);
-  }, 30_000);
+  it.skipIf(!built)(
+    'exits 0 on stdin EOF and prints only frames',
+    async () => {
+      dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
+      const result = await runCli(['engine', '--stdio', '--data-dir', dir], ping(1));
+      expect(result.code).toBe(0);
+      expect(result.stdout.trim().split('\n')).toHaveLength(1);
+    },
+    30_000,
+  );
 
-  it.skipIf(!built)('requires --data-dir', async () => {
-    const result = await runCli(['engine', '--stdio'], '');
-    expect(result.code).not.toBe(0);
-    expect(result.stderr).toMatch(/--data-dir/);
-    expect(result.stdout).toBe('');
-  }, 30_000);
+  it.skipIf(!built)(
+    'requires --data-dir',
+    async () => {
+      const result = await runCli(['engine', '--stdio'], '');
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toMatch(/--data-dir/);
+      expect(result.stdout).toBe('');
+    },
+    30_000,
+  );
 
-  it.skipIf(!built)('keeps dependency console output off the protocol stdout', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
-    const result = await runCli(
-      ['engine', '--stdio', '--data-dir', dir],
-      ping(1, 'a') + ping(2, 'b'),
-      ['--import', pathToFileURL(noisy).href],
-    );
-    expect(result.code).toBe(0);
-    // The deliberate diagnostics were emitted, and went to stderr.
-    expect(result.stderr).toContain('noisy dependency: log');
-    expect(result.stderr).toContain('noisy dependency: info');
-    expect(result.stderr).toContain('noisy dependency: debug');
-    const lines = result.stdout.split('\n').filter(Boolean);
-    expect(lines).toHaveLength(2);
-    for (const line of lines) {
-      expect(JSON.parse(line)).toMatchObject({
-        jsonrpc: '2.0',
-        result: { engineVersion: ENGINE_VERSION },
-      });
-    }
-  }, 30_000);
+  it.skipIf(!built)(
+    'keeps dependency console output off the protocol stdout',
+    async () => {
+      dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
+      const result = await runCli(
+        ['engine', '--stdio', '--data-dir', dir],
+        ping(1, 'a') + ping(2, 'b'),
+        ['--import', pathToFileURL(noisy).href],
+      );
+      expect(result.code).toBe(0);
+      // The deliberate diagnostics were emitted, and went to stderr.
+      expect(result.stderr).toContain('noisy dependency: log');
+      expect(result.stderr).toContain('noisy dependency: info');
+      expect(result.stderr).toContain('noisy dependency: debug');
+      const lines = result.stdout.split('\n').filter(Boolean);
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        expect(JSON.parse(line)).toMatchObject({
+          jsonrpc: '2.0',
+          result: { engineVersion: ENGINE_VERSION },
+        });
+      }
+    },
+    30_000,
+  );
 
-  it.skipIf(!built)('engine and db check share one migrated database file', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
-    // The engine creates and migrates the file...
-    const engine = await runCli(['engine', '--stdio', '--data-dir', dir], ping(1) + shutdown);
-    expect(engine.code).toBe(0);
-    const frames = engine.stdout
-      .split('\n')
-      .filter(Boolean)
-      .map((l) => JSON.parse(l) as { id: number });
-    expect(frames.map((f) => f.id)).toEqual([1, 99]);
-    // ...and `db check` reads the same schema without migrating again.
-    const check = await runCli(['db', 'check', '--data-dir', dir], '');
-    expect(check.code).toBe(0);
-    const report = JSON.parse(check.stdout) as { filePath: string; tables: string[] };
-    expect(report.filePath).toBe(databasePath(dir));
-    expect(report.tables).toEqual(
-      expect.arrayContaining(['projects', 'findings', '__drizzle_migrations']),
-    );
-    // The engine again, on the file `db check` last touched.
-    const again = await runCli(['engine', '--stdio', '--data-dir', dir], ping(2));
-    expect(again.code).toBe(0);
-    expect(JSON.parse(again.stdout)).toMatchObject({ id: 2, result: { message: 'hi' } });
-  }, 30_000);
+  it.skipIf(!built)(
+    'engine and db check share one migrated database file',
+    async () => {
+      dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
+      // The engine creates and migrates the file...
+      const engine = await runCli(['engine', '--stdio', '--data-dir', dir], ping(1) + shutdown);
+      expect(engine.code).toBe(0);
+      const frames = engine.stdout
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { id: number });
+      expect(frames.map((f) => f.id)).toEqual([1, 99]);
+      // ...and `db check` reads the same schema without migrating again.
+      const check = await runCli(['db', 'check', '--data-dir', dir], '');
+      expect(check.code).toBe(0);
+      const report = JSON.parse(check.stdout) as { filePath: string; tables: string[] };
+      expect(report.filePath).toBe(databasePath(dir));
+      expect(report.tables).toEqual(
+        expect.arrayContaining(['projects', 'findings', '__drizzle_migrations']),
+      );
+      // The engine again, on the file `db check` last touched.
+      const again = await runCli(['engine', '--stdio', '--data-dir', dir], ping(2));
+      expect(again.code).toBe(0);
+      expect(JSON.parse(again.stdout)).toMatchObject({ id: 2, result: { message: 'hi' } });
+    },
+    30_000,
+  );
 });
 
 describe('shared data directory (in process)', () => {
@@ -276,5 +294,54 @@ describe('db check', () => {
     const result = checkDatabase(dir);
     expect(result.tables).toContain('projects');
     expect(checkDatabase(dir).tables).toEqual(result.tables);
+  });
+});
+
+describe('engine stdio host: an unusable model provider', () => {
+  it('waits for the desktop answer and warns on stderr when none came before the deadline', () => {
+    const stderr = new PassThrough();
+    let text = '';
+    stderr.on('data', (chunk: Buffer) => (text += chunk.toString('utf8')));
+    expect(STDIO_LLM_FALLBACK).toBe('answer');
+    warnNoFallbackAnswer(stderr)({
+      runId: 'run-1',
+      message: 'the planner provider Ollama (http://127.0.0.1:11434) cannot be used: refused',
+      remainingMs: 1_000,
+    });
+    expect(text).toContain('run run-1');
+    expect(text).toContain('cannot be used');
+    expect(text).toContain('no answer before the run deadline');
+    expect(text).toContain('continuing without a model');
+  });
+
+  it('serves the fallback answer method over stdio', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const chunks: string[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(c.toString('utf8')));
+    const dir = mkdtempSync(join(tmpdir(), 'verdict-answer-'));
+    try {
+      const handlers = createEngineHandlers({
+        db: database,
+        runs: { dataDir: dir, confirmLlmFallback: STDIO_LLM_FALLBACK },
+      });
+      const done = runEngine({ stdin, stdout, stderr: new PassThrough(), handlers });
+      stdin.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'engine.run.llmFallback.answer',
+          params: { runId: 'no-such-run', proceed: true },
+        }) + '\n',
+      );
+      await done;
+      expect(JSON.parse(chunks.join('').trim())).toEqual({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { accepted: false },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

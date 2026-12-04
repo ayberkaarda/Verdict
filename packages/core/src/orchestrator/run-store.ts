@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import type {
+  AiRun,
   AxeStatus,
   AxeViolation,
   EvidenceKind,
@@ -20,6 +21,7 @@ import type {
 } from '@verdict/shared';
 import type { DatabaseService } from '../db/database.js';
 import {
+  aiRuns,
   evidence,
   findings,
   pages,
@@ -348,6 +350,14 @@ export class RunStore {
         metricsJson: JSON.stringify(finish.metrics),
       })
       .where(eq(runs.id, runId))
+      .run();
+  }
+
+  /** One `ai_runs` row (SPEC §3.5): hashes and counters, never prompts or keys. */
+  insertAiRun(row: AiRun): void {
+    this.db
+      .insert(aiRuns)
+      .values({ ...row })
       .run();
   }
 }

@@ -1,0 +1,44 @@
+{
+  "models": [
+    {
+      "name": "qwen2.5-coder:7b",
+      "model": "qwen2.5-coder:7b",
+      "modified_at": "2026-11-20T09:00:00Z",
+      "size": 4683087332,
+      "digest": "sha256:2b0496514337",
+      "details": {
+        "family": "qwen2",
+        "parameter_size": "7.6B",
+        "quantization_level": "Q4_K_M"
+      }
+    },
+    {
+      "name": "gpt-oss:120b-cloud",
+      "model": "gpt-oss:120b-cloud",
+      "modified_at": "2026-11-21T09:00:00Z",
+      "size": 384,
+      "digest": "sha256:569662207105",
+      "remote_model": "gpt-oss:120b",
+      "remote_host": "https://ollama.com:443",
+      "details": {
+        "family": "gptoss",
+        "parameter_size": "116.8B",
+        "quantization_level": "MXFP4"
+      }
+    },
+    {
+      "name": "deepseek-v3.1:671b",
+      "model": "deepseek-v3.1:671b",
+      "modified_at": "2026-11-22T09:00:00Z",
+      "size": 384,
+      "digest": "sha256:d3749919e45f",
+      "remote_model": "deepseek-v3.1:671b",
+      "remote_host": "https://ollama.com:443",
+      "details": {
+        "family": "deepseek2",
+        "parameter_size": "671B",
+        "quantization_level": "FP8"
+      }
+    }
+  ]
+}

@@ -5,6 +5,12 @@
 import { basename } from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { ServiceStatus } from '@verdict/shared';
+import type {
+  AuthBootstrapResult,
+  BootstrapAuthOptions,
+  LoginSpecInput,
+} from '../auth/bootstrap.js';
+import type { TestCredentialSource } from '../auth/credentials.js';
 import type { DatabaseService } from '../db/database.js';
 import { projects } from '../db/schema.js';
 import { OriginSet, normaliseOrigin } from '../network/origin-set.js';
@@ -19,7 +25,8 @@ import { planLaunch } from '../project/launch-planner.js';
 import { analyzeProject } from '../project/project-analyzer.js';
 import type { LaunchPlan } from '../project/types.js';
 import type { Redactor } from '../security/redactor.js';
-import { playwrightBrowserStage, type BrowserStage } from './browser-stage.js';
+import { playwrightBrowserStage, type BrowserPool, type BrowserStage } from './browser-stage.js';
+import type { LlmStage } from './llm-stage.js';
 import { lookupHost, readDotEnvSecrets } from './run-helpers.js';
 
 export interface DiscoveryInput {
@@ -105,6 +112,22 @@ export interface ReachabilityResult {
   readonly error?: string;
 }
 
+/**
+ * Logging in for specs that require authentication (SPEC §3.3). The orchestrator logs in once,
+ * before the first such spec runs, and hands the state to those specs only.
+ */
+export interface AuthStage {
+  /** The test credentials (the keyring in the desktop engine, the environment in the CLI). */
+  readonly credentials: TestCredentialSource;
+  /**
+   * The login page (CLI `--login-spec`); its base URL defaults to the run's entry origin. Without
+   * it, the login of a generated `auth` spec is used.
+   */
+  readonly loginSpec?: LoginSpecInput;
+  /** Logs in; default `bootstrapAuth`. */
+  bootstrap?(pool: BrowserPool, options: BootstrapAuthOptions): Promise<AuthBootstrapResult>;
+}
+
 export interface RunStages {
   discover(input: DiscoveryInput): Promise<DiscoveryResult>;
   createApp(input: AppStageInput): AppStage;
@@ -121,6 +144,13 @@ export interface RunStages {
    */
   resolveHost?(hostname: string): Promise<readonly string[]>;
   readonly browser: BrowserStage;
+  /**
+   * Planning and streamed generation (SPEC §3.5, §4.7). Without it the run is LLM-free (smoke
+   * specs only), exactly as in Phase 1.
+   */
+  readonly llm?: LlmStage;
+  /** Without it, specs that require authentication are skipped with that reason. */
+  readonly auth?: AuthStage;
 }
 
 export interface DefaultStagesOptions {
@@ -131,6 +161,10 @@ export interface DefaultStagesOptions {
   readonly platform?: NodeJS.Platform;
   /** Defaults to `createProcessTable()`; disposed after teardown when created here. */
   readonly processTable?: () => ProcessTable;
+  /** The LLM stage (`createLlmStage`); omitted: LLM-free runs. */
+  readonly llm?: LlmStage;
+  /** Test credentials and the login page; omitted: authenticated specs are skipped. */
+  readonly auth?: AuthStage;
 }
 
 /** The stages over the real building blocks. */
@@ -139,6 +173,8 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
   const browser = options.browser ?? playwrightBrowserStage;
   return {
     browser,
+    ...(options.llm === undefined ? {} : { llm: options.llm }),
+    ...(options.auth === undefined ? {} : { auth: options.auth }),
 
     async discover({ paths }) {
       const previous = cachedFingerprint(db, paths.root);

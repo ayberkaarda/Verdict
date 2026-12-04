@@ -1,3 +1,4 @@
+import type { LlmRole } from '../engine/provider-types';
 import type { RunMode, RunPhase } from '../engine/run-events';
 
 /** Run budgets (SPEC §3.1) as the mode picker and RunView show them. */
@@ -6,8 +7,10 @@ export interface ModeInfo {
   label: string;
   totalMs: number;
   maxTests: number;
+  /** Inference requests per run, calibration and retries included (SPEC §3.1, §3.2). */
+  llmCalls: number;
   extras: string;
-  /** Phase 1 runs Quick only; the others come with later phases. */
+  /** Quick only for now; the others come with later phases. */
   available: boolean;
 }
 
@@ -17,6 +20,7 @@ export const MODES: readonly ModeInfo[] = [
     label: 'Quick',
     totalMs: 5 * 60_000,
     maxTests: 25,
+    llmCalls: 6,
     extras: 'Crawl and smoke tests',
     available: true,
   },
@@ -25,6 +29,7 @@ export const MODES: readonly ModeInfo[] = [
     label: 'Standard',
     totalMs: 15 * 60_000,
     maxTests: 80,
+    llmCalls: 20,
     extras: '+ 2 adaptive rounds, SAST',
     available: false,
   },
@@ -33,6 +38,7 @@ export const MODES: readonly ModeInfo[] = [
     label: 'Deep',
     totalMs: 45 * 60_000,
     maxTests: 200,
+    llmCalls: 60,
     extras: '+ 5 adaptive rounds, security probes',
     available: false,
   },
@@ -52,8 +58,8 @@ export interface PhaseSlot {
   label: string;
   /** Sub-budget in Quick mode; the bar's flex weight (SPEC §3.1). */
   quickBudgetMs: number;
-  /** Needs a model: skipped in Phase 1. */
-  needsModel: boolean;
+  /** The model role the phase needs; without it the phase is skipped. */
+  role?: LlmRole;
 }
 
 /**
@@ -62,21 +68,35 @@ export interface PhaseSlot {
  * sub-budget and get a short segment.
  */
 export const PHASE_SLOTS: readonly PhaseSlot[] = [
-  { phase: 'discovering', label: 'Discover', quickBudgetMs: 20_000, needsModel: false },
-  { phase: 'starting_app', label: 'Start app', quickBudgetMs: 60_000, needsModel: false },
-  { phase: 'crawling', label: 'Crawl', quickBudgetMs: 30_000, needsModel: false },
-  { phase: 'planning', label: 'Plan', quickBudgetMs: 45_000, needsModel: true },
-  { phase: 'generating', label: 'Generate', quickBudgetMs: 60_000, needsModel: true },
-  { phase: 'running', label: 'Run', quickBudgetMs: 120_000, needsModel: false },
-  { phase: 'analyzing', label: 'Analyze', quickBudgetMs: 45_000, needsModel: true },
-  { phase: 'scanning', label: 'Scan', quickBudgetMs: 30_000, needsModel: false },
-  { phase: 'reporting', label: 'Report', quickBudgetMs: 20_000, needsModel: false },
+  { phase: 'discovering', label: 'Discover', quickBudgetMs: 20_000 },
+  { phase: 'starting_app', label: 'Start app', quickBudgetMs: 60_000 },
+  { phase: 'crawling', label: 'Crawl', quickBudgetMs: 30_000 },
+  { phase: 'planning', label: 'Plan', quickBudgetMs: 45_000, role: 'planner' },
+  { phase: 'generating', label: 'Generate', quickBudgetMs: 60_000, role: 'planner' },
+  { phase: 'running', label: 'Run', quickBudgetMs: 120_000 },
+  { phase: 'analyzing', label: 'Analyze', quickBudgetMs: 45_000, role: 'analyzer' },
+  { phase: 'scanning', label: 'Scan', quickBudgetMs: 30_000 },
+  { phase: 'reporting', label: 'Report', quickBudgetMs: 20_000 },
 ];
 
+/** Which roles have a model, for the skip reasons of model phases. */
+export type ModelRoles = Readonly<Record<LlmRole, boolean>>;
+
+const NO_MODELS: ModelRoles = { planner: false, analyzer: false };
+
 /** Why a phase was skipped, for the label under its segment. */
-export function skipReason(slot: PhaseSlot, mode: RunMode, attach: boolean): string {
-  if (slot.needsModel) {
-    return 'no model';
+export function skipReason(
+  slot: PhaseSlot,
+  mode: RunMode,
+  attach: boolean,
+  models: ModelRoles = NO_MODELS,
+): string {
+  if (slot.role !== undefined) {
+    if (!models[slot.role]) {
+      return 'no model';
+    }
+    // Failure analysis arrives with Phase 3; with a model the phase still has nothing to run.
+    return slot.role === 'analyzer' ? 'later phase' : 'skipped';
   }
   if (slot.phase === 'scanning' && mode === 'quick') {
     return 'not in Quick';

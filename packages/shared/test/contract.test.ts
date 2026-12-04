@@ -36,8 +36,25 @@ describe('engine contract', () => {
       | 'engine.shutdown'
       | 'engine.run.start'
       | 'engine.run.cancel'
+      | 'engine.run.llmFallback.answer'
       | 'engine.workspace.trustStatus'
       | 'engine.workspace.trust'
+      | 'engine.providers.list'
+      | 'engine.providers.save'
+      | 'engine.providers.setKey'
+      | 'engine.providers.removeKey'
+      | 'engine.providers.models'
+      | 'engine.providers.test'
+      | 'engine.providers.roles.get'
+      | 'engine.providers.roles.set'
+      | 'engine.providers.consent.status'
+      | 'engine.providers.consent.grant'
+      | 'engine.providers.consent.revoke'
+      | 'engine.providers.recalibrate'
+      | 'engine.providers.calibration.get'
+      | 'engine.auth.credentials.get'
+      | 'engine.auth.credentials.set'
+      | 'engine.auth.credentials.clear'
       | 'shell.pickFolder'
     >();
     expectTypeOf(ping.name).toEqualTypeOf<'engine.ping'>();
@@ -65,6 +82,16 @@ describe('engine contract', () => {
     expect(folderParams.safeParse({}).success).toBe(true);
     expect(folderParams.safeParse({ title: 'a'.repeat(120) }).success).toBe(true);
     expect(folderParams.safeParse({ title: 'a'.repeat(121) }).success).toBe(false);
+  });
+
+  it('validates the LLM fallback answer and exposes it to the renderer', () => {
+    const answer = contract['engine.run.llmFallback.answer'];
+    expect(answer.exposure).toBe('renderer');
+    expect(answer.params.safeParse({ runId: 'r1', proceed: false }).success).toBe(true);
+    expect(answer.params.safeParse({ runId: 'r1' }).success).toBe(false);
+    expect(answer.params.safeParse({ runId: '', proceed: true }).success).toBe(false);
+    expect(answer.params.safeParse({ runId: 'r1', proceed: true, extra: 1 }).success).toBe(false);
+    expect(answer.result.safeParse({ accepted: true }).success).toBe(true);
   });
 
   it('generates the sorted shell manifest and excludes internal methods', () => {

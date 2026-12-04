@@ -17,15 +17,25 @@ import {
   type SpecResult,
 } from '../browser/index.js';
 import type { TestSpec } from '@verdict/shared';
+import type { StorageState } from '../auth/bootstrap.js';
 
 export { EvidenceWriter };
 export type { BrowserPool, CrawledPage, CrawlOptions, CrawlResult, RunSpecOptions, SpecResult };
+
+/**
+ * The authenticated state a spec runs with: the state file's path, or the state itself when it
+ * is kept in memory only (session-only credentials, SPEC §10).
+ */
+export type SharedStorageState = string | StorageState;
+
+/** `RunSpecOptions`: its storage state takes the path or the state as AuthBootstrap shares it. */
+export type StageRunSpecOptions = RunSpecOptions;
 
 export interface BrowserStage {
   createBrowserPool(options: BrowserPoolOptions): Promise<BrowserPool>;
   crawl(pool: BrowserPool, options: CrawlOptions): Promise<CrawlResult>;
   buildSmokeSpecs(pages: readonly CrawledPage[]): TestSpec[];
-  runSpec(pool: BrowserPool, spec: TestSpec, options: RunSpecOptions): Promise<SpecResult>;
+  runSpec(pool: BrowserPool, spec: TestSpec, options: StageRunSpecOptions): Promise<SpecResult>;
 }
 
 /** The real browser stage (headless Chromium through Playwright). */

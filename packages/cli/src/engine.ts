@@ -1,4 +1,5 @@
 import type { Readable, Writable } from 'node:stream';
+import type { LlmFallbackRequest } from '@verdict/core';
 import {
   FRAME_OVERSIZE,
   FrameDecoder,
@@ -20,6 +21,25 @@ export interface EngineIo {
   readonly handlers: Omit<MethodHandlers, 'engine.shutdown'>;
   /** Optional external stop signal (for example SIGTERM). */
   readonly signal?: AbortSignal;
+}
+
+/**
+ * How the stdio host decides a run whose model provider cannot be used: the desktop shows the
+ * question and answers with `engine.run.llmFallback.answer`; the run waits at most until its
+ * deadline.
+ */
+export const STDIO_LLM_FALLBACK = 'answer';
+
+/**
+ * The stdio host's warning when no answer came before the run's deadline and the run continues
+ * without a model (Phase 1 smoke tests). The message arrives redacted.
+ */
+export function warnNoFallbackAnswer(stderr: Writable): (request: LlmFallbackRequest) => void {
+  return (request) => {
+    stderr.write(
+      `engine: warning: run ${request.runId}: ${request.message}; no answer before the run deadline, continuing without a model (smoke tests only)\n`,
+    );
+  };
 }
 
 /** A frame that names `engine.shutdown`; whether it is a valid request is decided by dispatch. */

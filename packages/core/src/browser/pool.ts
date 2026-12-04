@@ -48,10 +48,16 @@ export function hostPinArgs(pins: Readonly<Record<string, string>> | undefined):
   return rules.length === 0 ? [] : [`--host-resolver-rules=${rules.join(', ')}`];
 }
 
+/** Playwright's storage state object (cookies and origin storage), as a context reports it. */
+export type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
+
 export interface WithContextOptions {
   readonly originSet: OriginSet;
-  /** Path of a Playwright storage state file shared by the run (SPEC §3.3). */
-  readonly storageState?: string;
+  /**
+   * The storage state shared by the run (SPEC §3.3): the state file's path, or the state itself
+   * when it is kept in memory only (session-only credentials, SPEC §10).
+   */
+  readonly storageState?: string | StorageState;
   /** The user's network allowlist (fetched without credentials). */
   readonly allowlist?: OriginSet;
   /** Aborting closes this context only. */

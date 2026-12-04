@@ -1,9 +1,11 @@
 import type { ComponentType, ReactNode, SVGProps } from 'react';
 import { StatusPill } from '../components/StatusPill';
 import { GridIcon, HistoryIcon, PlayCircleIcon, SlidersIcon } from '../components/icons';
-import { Dot } from '../components/primitives';
+import { ConnectionDot, LocalityBadge, TONE_TEXT } from '../components/ProviderBadges';
 import type { StatusView } from '../engine/types';
+import { ROLE_INFO } from '../ui/providers';
 import { type ViewName, useNav } from './nav';
+import { useRoleViews } from './provider-views';
 
 const NAV: { view: ViewName; label: string; Icon: ComponentType<SVGProps<SVGSVGElement>> }[] = [
   { view: 'dashboard', label: 'Dashboard', Icon: GridIcon },
@@ -67,6 +69,43 @@ function Rail({ runLive }: { runLive: boolean }) {
   );
 }
 
+/**
+ * Model status per role (dot + role + model, or a state word) and the persistent "Cloud model"
+ * badge while any role uses a cloud provider (SPEC §4.8).
+ */
+function ModelStatus() {
+  const views = useRoleViews();
+  const cloud = views.filter((view) => view.locality === 'cloud' && view.profile !== undefined);
+  const providers = [...new Set(cloud.map((view) => view.profile?.label ?? ''))];
+  return (
+    <div className="flex min-w-0 items-center gap-3" data-testid="model-status">
+      {views.map((view, index) => (
+        <div key={view.role} className="flex min-w-0 items-center gap-2">
+          {index > 0 ? <span aria-hidden className="mr-1 h-4 w-px bg-line-2" /> : null}
+          <ConnectionDot tone={view.status.tone} />
+          <span className="text-text-3">{ROLE_INFO[view.role].label}</span>
+          {view.status.tone === 'passed' ? (
+            <span className="max-w-44 truncate font-mono text-mono text-text">{view.model}</span>
+          ) : (
+            <span
+              className={`truncate ${view.status.tone === 'idle' ? 'text-text-2' : TONE_TEXT[view.status.tone]}`}
+            >
+              {view.status.word}
+            </span>
+          )}
+        </div>
+      ))}
+      {cloud.length === 0 ? null : (
+        <span
+          title={`${providers.join(', ')} used by ${cloud.map((view) => ROLE_INFO[view.role].label).join(' and ')}`}
+        >
+          <LocalityBadge locality="cloud" detail={providers.join(', ')} testId="cloud-badge" />
+        </span>
+      )}
+    </div>
+  );
+}
+
 /** Top bar: project name and path, model status per role, engine status. */
 function TopBar({
   projectName,
@@ -92,11 +131,7 @@ function TopBar({
         )}
       </div>
       <div className="flex shrink-0 items-center gap-4 text-small">
-        <div className="flex items-center gap-2" data-testid="model-status">
-          <Dot className="bg-text-3" />
-          <span className="text-text-3">Planner · Analyzer</span>
-          <span className="text-text-2">No model (Phase 1)</span>
-        </div>
+        <ModelStatus />
         <span aria-hidden className="h-4 w-px bg-line-2" />
         <StatusPill view={engine} />
       </div>

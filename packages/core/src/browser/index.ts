@@ -7,7 +7,13 @@ export {
   type CrawlOptions,
   type CrawlResult,
 } from './crawler.js';
-export { BlockedRedirectError, navigate } from './navigate.js';
+export { FILL_REDACTION_MARKER } from './fill-secrets.js';
+export {
+  BlockedRedirectError,
+  followPageRedirects,
+  navigate,
+  type RedirectFollower,
+} from './navigate.js';
 export {
   EvidencePathError,
   EvidenceWriter,
@@ -36,5 +42,6 @@ export {
   type SpecEvidence,
   type SpecResult,
   type SpecResultStatus,
+  type SpecSkipReason,
 } from './spec-runner.js';
 export { type Vitals } from './vitals.js';
