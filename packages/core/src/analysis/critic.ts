@@ -3,10 +3,12 @@
 //      files are read once through their verified handles.
 //   2. Observations: each must cite at least one evidence ID present in the bundle; IDs that are
 //      not are removed, and an observation left without any is dropped.
-//   3. Patch: parsed with `diff.parsePatch`; for every file patch both header paths must resolve to
-//      the same verified file. Creations, deletions, renames, copies, binary and `/dev/null`
-//      headers are rejected. Each file patch is applied in memory with `diff.applyPatch` (strict
-//      context, no fuzz) to that file's verified contents.
+//   3. Patch: parsed with `diff.parsePatch`; every header path must be portable and
+//      workspace-relative as written (no absolute path, drive, backslash, `.` or `..` component),
+//      checked before any resolution, and both header paths must resolve to the same verified
+//      file. Creations, deletions, renames, copies, binary and `/dev/null` headers are rejected,
+//      also when only a git extended header line announces them. Each file patch is applied in
+//      memory with `diff.applyPatch` (strict context, no fuzz) to that file's verified contents.
 //   4. Confidence: capped at 0.5 without a surviving observation, reduced by 0.2 when the patch
 //      does not apply or was rejected, reduced by 0.1 when every affected file was dropped.
 // The check results become `critic_json`.
@@ -55,7 +57,9 @@ export type FilePatchRejection =
   | 'header_mismatch'
   | 'unverified_file'
   | 'duplicate_file'
-  | 'no_hunks';
+  | 'no_hunks'
+  /** A header path is absolute, has a drive, a backslash, or a `.`/`..`/empty component. */
+  | 'unsafe_path';
 
 export interface FilePatchResult {
   /** Header paths as written in the patch (prefixes kept). */
@@ -147,6 +151,32 @@ function stripPrefix(name: string, prefix: 'a/' | 'b/'): string {
 
 function isDevNull(name: string): boolean {
   return name === '/dev/null' || name === 'dev/null' || name.toLowerCase() === 'nul';
+}
+
+/**
+ * Whether a header path, as written, is a portable workspace-relative path: no absolute or drive
+ * path, no backslash or colon, no empty, `.` or `..` component. Checked before resolution, so a
+ * path that would canonicalise back to a verified file is still refused.
+ */
+function portableHeader(name: string, prefix: 'a/' | 'b/'): boolean {
+  if (name.startsWith('/') || name.includes('\\') || name.includes(':')) return false;
+  const segments = stripPrefix(name, prefix).split('/');
+  return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+/** Git extended header lines that announce a change the critic never accepts. */
+const EXTENDED_MARKERS: readonly (readonly [RegExp, FilePatchRejection])[] = [
+  [/^GIT binary patch$/m, 'binary'],
+  [/^Binary files .* differ$/m, 'binary'],
+  [/^(?:rename (?:from|to)|similarity index|dissimilarity index) /m, 'rename'],
+  [/^copy (?:from|to) /m, 'copy'],
+  [/^new file mode /m, 'create'],
+  [/^deleted file mode /m, 'delete'],
+];
+
+function extendedMarker(text: string): FilePatchRejection | null {
+  for (const [pattern, reason] of EXTENDED_MARKERS) if (pattern.test(text)) return reason;
+  return null;
 }
 
 /** Structural reasons to reject one file patch before its paths are resolved. */
@@ -324,6 +354,10 @@ export class FindingCritic {
         reject(structural ?? 'missing_header');
         continue;
       }
+      if (!portableHeader(oldPath, 'a/') || !portableHeader(newPath, 'b/')) {
+        reject('unsafe_path');
+        continue;
+      }
       const from = await this.headerFile(stripPrefix(oldPath, 'a/'), verified);
       const to = await this.headerFile(stripPrefix(newPath, 'b/'), verified);
       if (from === null || to === null) {
@@ -358,6 +392,9 @@ export class FindingCritic {
     if (rejected !== undefined) {
       return { status: 'rejected', reason: rejected.reason ?? 'rejected', files: results };
     }
+    // A marker the parser did not attach to a file patch still rejects the whole patch.
+    const marker = extendedMarker(text);
+    if (marker !== null) return { status: 'rejected', reason: marker, files: results };
     const status: PatchStatus = results.every((result) => result.status === 'applies')
       ? 'applies'
       : 'does_not_apply';

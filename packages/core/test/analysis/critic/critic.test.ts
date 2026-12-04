@@ -250,6 +250,49 @@ describe('FindingCritic patch', () => {
     expect(result.finding.confidence).toBe(0.7);
   });
 
+  it.each([
+    [
+      'an absolute old header',
+      () => PATCH_A.replace('--- a/src/a.ts', `--- ${path.join(root, 'src', 'a.ts')}`),
+    ],
+    [
+      'an absolute new header',
+      () => PATCH_A.replace('+++ b/src/a.ts', `+++ ${path.join(root, 'src', 'a.ts')}`),
+    ],
+    ['a POSIX absolute header', () => PATCH_A.replace('--- a/src/a.ts', '--- /src/a.ts')],
+    ['a drive-letter header', () => PATCH_A.replace('+++ b/src/a.ts', '+++ C:/work/src/a.ts')],
+    [
+      'a parent component resolving back',
+      () => PATCH_A.replace('--- a/src/a.ts', '--- a/src/../src/a.ts'),
+    ],
+    [
+      'a backslash parent component',
+      () => PATCH_A.replace('+++ b/src/a.ts', '+++ b/src\\..\\src\\a.ts'),
+    ],
+    ['a current-directory component', () => PATCH_A.replace('--- a/src/a.ts', '--- a/./src/a.ts')],
+  ])('rejects %s before resolving it', async (_name, patch) => {
+    const result = await critic.review(draft({ patch: patch() }), evidence);
+    expect(result.patchStatus).toBe('rejected');
+    expect(result.critic.patch.files[0]).toMatchObject({
+      status: 'rejected',
+      reason: 'unsafe_path',
+    });
+    expect(result.finding.patch).toBeUndefined();
+  });
+
+  it.each([
+    ['a binary marker', ['Binary files a/src/a.ts and b/src/a.ts differ'], 'binary'],
+    ['a git binary patch', ['GIT binary patch', 'literal 0', 'HcmV?d00001', ''], 'binary'],
+    ['a rename marker', ['rename from src/a.ts', 'rename to src/a.ts'], 'rename'],
+    ['a copy marker', ['copy from src/b.ts', 'copy to src/a.ts'], 'copy'],
+  ])('rejects a patch carrying %s next to an applying hunk', async (_name, lines, reason) => {
+    const patch = ['diff --git a/src/a.ts b/src/a.ts', ...lines, PATCH_A].join('\n');
+    const result = await critic.review(draft({ patch }), evidence);
+    expect(result.patchStatus).toBe('rejected');
+    expect(result.critic.patch.reason).toBe(reason);
+    expect(result.finding.patch).toBeUndefined();
+  });
+
   it('records per-file results when one file of a multi-file patch does not apply', async () => {
     const patch = `${PATCH_A}${PATCH_B_STALE}`;
     const result = await critic.review(
