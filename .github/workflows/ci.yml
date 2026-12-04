@@ -17,6 +17,7 @@ jobs:
   ci:
     name: CI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -74,13 +75,19 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      - name: Run tests
-        if: runner.os == 'Linux'
-        run: xvfb-run -a pnpm test
+      - name: TypeScript tests
+        timeout-minutes: 10
+        run: pnpm test:ts --reporter=verbose
 
-      - name: Run tests
+      - name: Rust tests
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: xvfb-run -a cargo test --workspace -- --test-threads=1
+
+      - name: Rust tests
         if: runner.os == 'Windows'
-        run: pnpm test
+        timeout-minutes: 10
+        run: cargo test --workspace -- --test-threads=1
 
       - name: Build
         run: pnpm build
@@ -89,6 +96,7 @@ jobs:
     name: E2E (${{ matrix.os }})
     needs: ci
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
