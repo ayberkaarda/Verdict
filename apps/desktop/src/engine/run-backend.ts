@@ -72,6 +72,7 @@ export function createEngineBackend(): RunBackend {
       return readTrustStatus(
         await engineCallUnchecked('engine.workspace.trust', {
           path: shown.canonicalPath,
+          canonicalPath: shown.canonicalPath,
           scriptsHash: shown.scriptsHash,
           lockfileHash: shown.lockfileHash,
         }),

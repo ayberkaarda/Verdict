@@ -176,6 +176,38 @@ function upsert<T>(rows: T[], match: (row: T) => boolean, next: (prev: T | undef
   return copy;
 }
 
+type TestFinished = Extract<RunEvent, { type: 'test_finished' }>;
+
+function withResult(tests: TestRow[], event: TestFinished): TestRow[] {
+  return upsert(
+    tests,
+    (row) => row.id === event.testId,
+    (prev) => {
+      const row: TestRow = {
+        id: event.testId,
+        title: prev?.title ?? event.result.slug,
+        state: event.result.status,
+        priority: event.result.priority,
+      };
+      if (event.result.durationMs !== null) {
+        row.durationMs = event.result.durationMs;
+      }
+      if (event.result.errorMessage !== null) {
+        row.message = event.result.errorMessage;
+      }
+      return row;
+    },
+  );
+}
+
+/**
+ * A test result the engine sent before `run_finished` that arrived after it: corrects that test's
+ * row of the finished record and changes nothing else.
+ */
+export function applyLateResult(state: RunState, event: TestFinished): RunState {
+  return { ...state, tests: withResult(state.tests, event) };
+}
+
 /**
  * Applies one event to a run. Pure: returns a new state and leaves the input untouched.
  * `atMs` is the run-relative time the event was received, used to stamp the log row.
@@ -239,28 +271,7 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
       };
       break;
     case 'test_finished':
-      next = {
-        ...next,
-        tests: upsert(
-          state.tests,
-          (row) => row.id === event.testId,
-          (prev) => {
-            const row: TestRow = {
-              id: event.testId,
-              title: prev?.title ?? event.result.slug,
-              state: event.result.status,
-              priority: event.result.priority,
-            };
-            if (event.result.durationMs !== null) {
-              row.durationMs = event.result.durationMs;
-            }
-            if (event.result.errorMessage !== null) {
-              row.message = event.result.errorMessage;
-            }
-            return row;
-          },
-        ),
-      };
+      next = { ...next, tests: withResult(state.tests, event) };
       break;
     case 'finding':
       next = {

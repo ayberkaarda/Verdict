@@ -1,8 +1,9 @@
 import { useStore } from 'zustand';
 import { type StoreApi, createStore } from 'zustand/vanilla';
-import type { RunEventEnvelope, RunMode, RunTarget } from './run-events';
+import type { RunEvent, RunEventEnvelope, RunMode, RunTarget } from './run-events';
 import {
   type RunState,
+  applyLateResult,
   applyRunEvent,
   createRunState,
   folderName,
@@ -43,6 +44,35 @@ export interface RunStoreState {
 }
 
 type Persisted = Pick<RunStoreState, 'history' | 'projects'>;
+
+interface ReceivedEvent {
+  seq: number;
+  event: RunEvent;
+  receivedAt: number;
+}
+
+/**
+ * What the renderer knows about the event stream of the run on screen. The engine numbers each
+ * run's events from 1 (`seq`); the bridge may still deliver them late, twice or out of order.
+ */
+interface RunStream {
+  init: { runId: string; mode: RunMode; target: RunTarget; startedAt: number };
+  /** Applied events in `seq` order, so a late one can be slotted in and the run re-derived. */
+  events: ReceivedEvent[];
+  seen: Set<number>;
+  /** `seq` of `run_finished`, once it arrived. */
+  finishedSeq: number | undefined;
+}
+
+/** Inserts keeping `seq` order; returns whether the event went to the end. */
+function insertBySeq(events: ReceivedEvent[], entry: ReceivedEvent): boolean {
+  let index = events.length;
+  while (index > 0 && (events[index - 1]?.seq ?? 0) > entry.seq) {
+    index -= 1;
+  }
+  events.splice(index, 0, entry);
+  return index === events.length - 1;
+}
 
 function load(storage: Storage | undefined): Persisted {
   try {
@@ -97,6 +127,7 @@ export interface RunStoreOptions {
 export function createRunStore(options: RunStoreOptions = {}): StoreApi<RunStoreState> {
   const { storage } = options;
   const pending = new Map<string, { envelope: RunEventEnvelope; receivedAt: number }[]>();
+  let stream: RunStream | undefined;
   const stored = load(storage);
   const initial =
     stored.history.length === 0 && stored.projects.length === 0 && options.seed !== undefined
@@ -109,6 +140,7 @@ export function createRunStore(options: RunStoreOptions = {}): StoreApi<RunStore
     projects: initial.projects,
 
     begin(init) {
+      stream = { init, events: [], seen: new Set(), finishedSeq: undefined };
       const run = createRunState(init);
       set((state) => {
         const path = projectPathOf(run);
@@ -125,16 +157,20 @@ export function createRunStore(options: RunStoreOptions = {}): StoreApi<RunStore
                 })),
         };
       });
+      // Events that arrived before the start call returned, replayed in the engine's order.
       const early = pending.get(init.runId) ?? [];
       pending.delete(init.runId);
-      for (const { envelope, receivedAt } of early) {
+      const ordered = early
+        .map((entry, index) => ({ ...entry, order: entry.envelope.seq ?? index }))
+        .sort((a, b) => a.order - b.order);
+      for (const { envelope, receivedAt } of ordered) {
         get().receive(envelope, receivedAt);
       }
     },
 
     receive(envelope, receivedAt) {
       const { current } = get();
-      if (current?.runId !== envelope.runId) {
+      if (current?.runId !== envelope.runId || stream?.init.runId !== envelope.runId) {
         // The start call has not returned yet: keep the event for `begin`.
         const queue = pending.get(envelope.runId) ?? [];
         if (queue.length < MAX_PENDING_EVENTS) {
@@ -143,11 +179,50 @@ export function createRunStore(options: RunStoreOptions = {}): StoreApi<RunStore
         }
         return;
       }
-      const next = applyRunEvent(current, envelope.event, receivedAt - current.startedAt);
+      const run = stream;
+      const lastSeq = run.events.at(-1)?.seq ?? 0;
+      // The demo stream has no seq; it is in order by construction.
+      const seq = envelope.seq ?? lastSeq + 1;
+      if (run.seen.has(seq)) {
+        return;
+      }
+      const { event } = envelope;
+
+      if (run.finishedSeq !== undefined) {
+        // The record is frozen. Only a test result the engine sent before `run_finished` may
+        // still land; it corrects the test it belongs to, in the run and in History.
+        if (event.type !== 'test_finished' || seq > run.finishedSeq) {
+          return;
+        }
+        run.seen.add(seq);
+        insertBySeq(run.events, { seq, event, receivedAt });
+        const corrected = applyLateResult(current, event);
+        set((state) => ({
+          current: corrected,
+          history: state.history.map((record) =>
+            record.runId === corrected.runId ? applyLateResult(record, event) : record,
+          ),
+        }));
+        return;
+      }
+
+      run.seen.add(seq);
+      const appended = insertBySeq(run.events, { seq, event, receivedAt });
+      const next = appended
+        ? applyRunEvent(current, event, receivedAt - current.startedAt)
+        : // A late event: derive the run again from the events in engine order.
+          run.events.reduce(
+            (state, entry) =>
+              applyRunEvent(state, entry.event, entry.receivedAt - run.init.startedAt),
+            createRunState(run.init),
+          );
+      if (event.type === 'run_finished') {
+        run.finishedSeq = seq;
+      }
       if (next === current) {
         return;
       }
-      if (envelope.event.type !== 'run_finished') {
+      if (next.status === 'running' || current.status !== 'running') {
         set({ current: next });
         return;
       }

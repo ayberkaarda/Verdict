@@ -130,6 +130,8 @@ export interface WorkspaceScript {
   name: string;
   body: string;
   markers: string[];
+  /** `true`: new or different since the grant. Absent when there is nothing to compare with. */
+  changed?: boolean | undefined;
 }
 
 /** `engine.workspace.trustStatus` and `engine.workspace.trust` result (SPEC §4.8). */
@@ -145,11 +147,15 @@ export interface WorkspaceTrustStatus {
   scripts: WorkspaceScript[];
   /** Resolved launch commands; null when no launch plan could be derived. */
   launchPlan: { services: { name: string; cwd: string; command: string }[] } | null;
+  /** Scripts the grant covered that are gone; absent like `WorkspaceScript.changed`. */
+  removedScripts?: { package: string; name: string }[] | undefined;
 }
 
 /** A run event as it arrives in an `engine.event` notification. */
 export interface RunEventEnvelope {
   runId: string;
+  /** The engine's per-run sequence number (from 1); absent only in the demo stream. */
+  seq?: number | undefined;
   event: RunEvent;
 }
 
@@ -189,9 +195,11 @@ export function parseRunNotification(
   if (typeof runId !== 'string') {
     return undefined;
   }
+  const seq = params['seq'];
+  const withSeq = typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0 ? { seq } : {};
   const nested = params['event'];
   if (isRunEvent(nested)) {
-    return { runId, event: nested };
+    return { runId, ...withSeq, event: nested };
   }
-  return isRunEvent(params) ? { runId, event: params } : undefined;
+  return isRunEvent(params) ? { runId, ...withSeq, event: params } : undefined;
 }
