@@ -20,6 +20,8 @@
     "format": "prettier --write . && cargo fmt --all",
     "format:check": "prettier --check . && cargo fmt --all --check",
     "gen": "node --experimental-strip-types packages/shared/scripts/gen-engine-methods.ts",
+    "eval": "tsc -b eval && node eval/dist/main.js",
+    "eval:smoke": "tsc -b eval && node eval/dist/main.js --smoke",
     "gen:check": "node --experimental-strip-types packages/shared/scripts/gen-engine-methods.ts --check"
   },
   "devDependencies": {
