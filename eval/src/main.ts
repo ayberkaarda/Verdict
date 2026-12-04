@@ -6,8 +6,10 @@ import { parseArgs } from 'node:util';
 import type { RunEvent } from '@verdict/shared';
 import { FIXTURES, prepareFixture } from './prepare.js';
 import { finishedSummary, runCli } from './runner.js';
+import { findingShare, reportBug } from './report.js';
+import { runScenario, SCENARIOS, type LlmConfig, type ScenarioOutcome } from './scenarios.js';
 import { extractSignals, scoreSignals } from './score.js';
-import { BUG_KINDS, type FixtureResult, type SeededBug } from './types.js';
+import { BUG_KINDS, SCENARIO_KINDS, type FixtureResult, type SeededBug } from './types.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const resultsDir = join(root, 'eval', 'results');
@@ -24,11 +26,25 @@ async function loadBugs(fixture: string): Promise<SeededBug[]> {
       typeof id !== 'string' ||
       typeof path !== 'string' ||
       typeof detail !== 'string' ||
-      !BUG_KINDS.some((known) => known === kind)
+      ![...BUG_KINDS, ...SCENARIO_KINDS].some((known) => known === kind)
     ) {
       throw new Error(`${fixture}/bugs.json has an invalid entry`);
     }
-    return { id, kind: kind as SeededBug['kind'], path, detail };
+    const extra = item as Record<string, unknown>;
+    const { scenario, env, location, expectedSource } = extra;
+    return {
+      id,
+      kind: kind as SeededBug['kind'],
+      path,
+      detail,
+      ...(typeof scenario === 'string' ? { scenario } : {}),
+      ...(typeof env === 'object' && env !== null ? { env: env as Record<string, string> } : {}),
+      ...(location === null ? { location: null } : {}),
+      ...(typeof location === 'object' && location !== null
+        ? { location: location as { file: string; line: number } }
+        : {}),
+      ...(typeof expectedSource === 'string' ? { expectedSource } : {}),
+    };
   });
 }
 
@@ -75,6 +91,8 @@ async function evaluate(fixture: string, date: string): Promise<FixtureResult> {
     runStatus: summary?.status ?? null,
     partial: summary?.partial ?? false,
     score: scoreSignals(bugs, signals),
+    bugs: bugs.filter((bug) => bug.scenario === undefined).map((bug) => reportBug(bug, signals)),
+    findings: findingShare(signals),
     times: {
       totalMs: summary?.metrics.totalMs ?? run.wallMs,
       firstDiagnosticMs: summary?.metrics.firstDiagnosticMs ?? null,
@@ -119,14 +137,125 @@ function table(results: readonly FixtureResult[]): string {
   return [fmt(header), widths.map((w) => '-'.repeat(w)).join('-+-'), ...rows.map(fmt)].join('\n');
 }
 
+function renderRows(header: readonly string[], rows: readonly (readonly string[])[]): string {
+  const widths = header.map((h, i) =>
+    Math.max(h.length, ...rows.map((row) => row[i]?.length ?? 0)),
+  );
+  const fmt = (row: readonly string[]): string =>
+    row.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join(' | ');
+  return [fmt(header), widths.map((w) => '-'.repeat(w)).join('-+-'), ...rows.map(fmt)].join('\n');
+}
+
+function bugTable(results: readonly FixtureResult[]): string {
+  const rows = results.flatMap((r) =>
+    r.bugs.map((bug) => [
+      r.fixture,
+      bug.id,
+      bug.detected ? 'yes' : 'NO',
+      bug.sources.join('+') || '-',
+      bug.patchStatus ?? '-',
+      bug.critic ?? '-',
+      bug.location === null
+        ? '-'
+        : `${bug.location.ok ? 'ok' : 'WRONG'} (want ${bug.location.expected}, got ${bug.location.found.join(',') || 'none'})`,
+    ]),
+  );
+  return renderRows(['fixture', 'bug', 'detected', 'source', 'patch', 'critic', 'location'], rows);
+}
+
+function shareLine(result: FixtureResult): string {
+  const { total, bySource, catalogShare } = result.findings;
+  const parts = Object.entries(bySource).map(([source, count]) => `${source}=${String(count)}`);
+  const share =
+    catalogShare === null ? 'n/a' : `${String(Math.round(catalogShare * 100))}% catalog`;
+  return `${result.fixture}: ${String(total)} findings (${parts.join(' ') || 'none'}); catalog vs llm: ${share}`;
+}
+
+function scenarioTable(outcomes: readonly ScenarioOutcome[]): string {
+  return renderRows(
+    ['scenario', 'result', 'runs', 'time', 'checks'],
+    outcomes.map((o) => [
+      o.name,
+      o.status.toUpperCase(),
+      String(o.runs),
+      sec(o.wallMs),
+      o.status === 'skipped'
+        ? (o.note ?? '')
+        : [
+            ...o.checks.map((c) => `${c.ok ? 'ok' : 'FAIL'}: ${c.name}`),
+            ...(o.note === null ? [] : [`ERROR: ${o.note}`]),
+          ].join('; '),
+    ]),
+  );
+}
+
+async function runScenarios(names: readonly string[], llm: LlmConfig | null): Promise<number> {
+  const picked = names.includes('all')
+    ? SCENARIOS
+    : names.map((name) => {
+        const found = SCENARIOS.find((scenario) => scenario.name === name);
+        if (found === undefined) {
+          throw new Error(
+            `unknown scenario "${name}"; known: ${SCENARIOS.map((s) => s.name).join(', ')}`,
+          );
+        }
+        return found;
+      });
+  const outcomes: ScenarioOutcome[] = [];
+  const prepared = new Set<string>();
+  for (const scenario of picked) {
+    const spec = FIXTURES.find((candidate) => candidate.name === scenario.fixture);
+    if (spec !== undefined && !prepared.has(spec.name) && !(scenario.needsLlm && llm === null)) {
+      prepared.add(spec.name);
+      prepareFixture(root, spec);
+    }
+    console.log(`[eval] scenario ${scenario.name}: ${scenario.description}`);
+    const outcome = await runScenario(root, scenario, llm);
+    outcomes.push(outcome);
+    console.log(`[eval] scenario ${scenario.name}: ${outcome.status}`);
+  }
+  console.log(`\n${scenarioTable(outcomes)}\n`);
+  for (const outcome of outcomes) {
+    for (const check of outcome.checks.filter((c) => !c.ok)) {
+      console.error(
+        `[eval] ${outcome.name} FAILED check "${check.name}": ${check.detail.slice(0, 400)}`,
+      );
+    }
+  }
+  return outcomes.some((o) => o.status === 'failed') ? 1 : 0;
+}
+
 async function main(): Promise<number> {
+  const argv = process.argv.slice(2);
   const { values } = parseArgs({
+    args: argv[0] === '--' ? argv.slice(1) : argv,
     options: {
       fixture: { type: 'string', multiple: true },
       'skip-prepare': { type: 'boolean', default: false },
       smoke: { type: 'boolean', default: false },
+      scenario: { type: 'string', multiple: true },
+      list: { type: 'boolean', default: false },
+      planner: { type: 'string' },
+      analyzer: { type: 'string' },
     },
   });
+  if (values.list) {
+    for (const s of SCENARIOS)
+      console.log(`${s.name}\t${s.needsLlm ? 'llm' : 'llm-free'}\t${s.description}`);
+    return 0;
+  }
+  const llmArgs = [
+    ...(values.planner === undefined ? [] : ['--planner', values.planner]),
+    ...(values.analyzer === undefined ? [] : ['--analyzer', values.analyzer]),
+  ];
+  const llm: LlmConfig | null = llmArgs.length === 0 ? null : { args: llmArgs };
+  if (values.scenario !== undefined) {
+    if (!existsSync(join(root, 'packages', 'cli', 'dist', 'main.js'))) {
+      console.error('The CLI is not built: run `pnpm build` (or `pnpm exec tsc -b`) first.');
+      return 1;
+    }
+    return runScenarios(values.scenario, llm);
+  }
   const names = values.fixture ?? FIXTURES.map((spec) => spec.name);
   const specs = names.map((name) => {
     const spec = FIXTURES.find((candidate) => candidate.name === name);
@@ -154,6 +283,9 @@ async function main(): Promise<number> {
   }
 
   console.log(`\n${table(results)}\n`);
+  console.log(`${bugTable(results)}\n`);
+  for (const r of results) console.log(`[eval] ${shareLine(r)}`);
+  console.log('');
   for (const r of results) {
     for (const fp of r.score.falsePositives) {
       console.log(`[eval] ${r.fixture} false positive: ${fp.kind} ${fp.path} (${fp.text})`);
