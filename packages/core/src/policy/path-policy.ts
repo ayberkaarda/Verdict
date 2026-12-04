@@ -5,14 +5,25 @@
 // inside the root. The file is then opened and the handle's identity (dev + ino) is compared with
 // the identity recorded at check time, so a path swapped for a link between check and open is
 // refused. All reads go through the verified handle, never through the pathname again.
+//
+// On Windows nothing reaches the filesystem before the path's syntax is checked: device namespace
+// paths (`\\?\`, `\\.\`, `\??\`) are refused, and so is a UNC authority (or drive) other than the
+// root's, so an outside path can never start an SMB connection. Links on the way are read with
+// lstat/readlink, and one whose target is remote is refused before realpath would follow it.
 
 import { constants, realpath as realpathCallback, type BigIntStats } from 'node:fs';
-import { lstat, open, readdir, stat, type FileHandle } from 'node:fs/promises';
+import { lstat, open, opendir, readlink, stat, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { PolicyViolationError } from './errors.js';
 
 /** Default cap for a single read through the policy. */
 export const DEFAULT_MAX_READ_BYTES = 10 * 1024 * 1024;
+
+/** Links followed while checking a path for remote targets. */
+const MAX_LINK_HOPS = 32;
+
+/** `\\?\`, `\\.\`, `//?/`, `//./` and the NT `\??\` prefix. */
+const DEVICE_NAMESPACE = /^(?:[\\/]{2}[?.](?:[\\/]|$)|\\\?\?\\)/;
 
 /** Canonicalises with the OS (`realpath(3)` / `GetFinalPathNameByHandleW`), never the JS walker. */
 export function realpathNative(input: string): Promise<string> {
@@ -31,10 +42,41 @@ export function isInsideRoot(root: string, candidate: string): boolean {
   return candidate.startsWith(prefix);
 }
 
+/** True for a Win32 device namespace path such as `\\?\C:\x` or `\\.\pipe\x`. */
+export function isDeviceNamespacePath(input: string): boolean {
+  return DEVICE_NAMESPACE.test(input);
+}
+
+/** `\\server\share` (lower case) of a UNC path, or `undefined` for a drive path. */
+function uncAuthority(input: string): string | undefined {
+  const match = /^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)/.exec(input);
+  if (match?.[1] === undefined || match[2] === undefined) return undefined;
+  return `\\\\${match[1]}\\${match[2]}`.toLowerCase();
+}
+
+function driveOf(input: string): string | undefined {
+  return /^([A-Za-z]):/.exec(input)?.[1]?.toUpperCase();
+}
+
+/** Where a path lives, for comparison with the root before any filesystem access. */
+function locationOf(input: string): string | undefined {
+  const unc = uncAuthority(input);
+  if (unc !== undefined) return unc;
+  const drive = driveOf(input);
+  return drive === undefined ? undefined : `${drive}:`;
+}
+
+/** Strips the NT and Win32 file namespace prefixes readlink may return. */
+function plainLinkTarget(target: string): string {
+  if (/^(?:\\\?\?\\|\\\\\?\\)UNC\\/i.test(target)) return `\\\\${target.slice(8)}`;
+  if (/^(?:\\\?\?\\|\\\\\?\\)[A-Za-z]:/.test(target)) return target.slice(4);
+  return target;
+}
+
 export interface PathPolicyOptions {
   /**
-   * Runs after the path check and before the file is opened. Exists so tests can swap the file
-   * in exactly that window; production code never sets it.
+   * Runs after the path check and before the file (or directory) is opened. Exists so tests can
+   * swap the entry in exactly that window; production code never sets it.
    */
   readonly beforeOpen?: (canonicalPath: string) => Promise<void> | void;
 }
@@ -73,6 +115,9 @@ export class PathPolicy {
     if (!path.isAbsolute(root)) {
       throw new PolicyViolationError('invalid_path', 'workspace root must be an absolute path');
     }
+    if (process.platform === 'win32' && isDeviceNamespacePath(root)) {
+      throw new PolicyViolationError('invalid_path', 'workspace root uses a device namespace path');
+    }
     const canonical = await realpathNative(root);
     const info = await stat(canonical);
     if (!info.isDirectory()) {
@@ -100,6 +145,7 @@ export class PathPolicy {
       throw new PolicyViolationError('invalid_path', 'path contains a NUL character');
     }
     const candidate = path.resolve(this.root, input);
+    if (process.platform === 'win32') await this.checkWindowsPath(input, candidate);
     const canonical = await realpathNative(candidate);
     if (!this.contains(canonical)) {
       throw new PolicyViolationError('outside_workspace', 'path resolves outside the workspace');
@@ -192,20 +238,44 @@ export class PathPolicy {
     return (await this.readBytes(input, options)).toString('utf8');
   }
 
-  /** Lists a workspace directory. Entries are not followed; read them through {@link open}. */
+  /**
+   * Lists a workspace directory through an opened directory handle whose identity is verified
+   * against the checked path, before and after enumeration. Entries are not followed; read them
+   * through {@link open}.
+   */
   async readDir(input: string): Promise<DirectoryEntry[]> {
     const canonical = await this.resolveDirectory(input);
-    const entries = await readdir(canonical, { withFileTypes: true });
-    return entries.map((entry) => ({
-      name: entry.name,
-      kind: entry.isSymbolicLink()
-        ? 'symlink'
-        : entry.isDirectory()
-          ? 'directory'
-          : entry.isFile()
-            ? 'file'
-            : 'other',
-    }));
+    const checked = await lstat(canonical, { bigint: true });
+    if (!checked.isDirectory()) {
+      throw new PolicyViolationError('file_swapped', 'directory changed during the path check');
+    }
+    await this.options.beforeOpen?.(canonical);
+
+    const directory = await opendir(canonical);
+    const entries: DirectoryEntry[] = [];
+    let iterated = false;
+    try {
+      // The opened directory must still be the one that was checked, at the canonical path.
+      await this.assertSameDirectory(canonical, checked);
+      iterated = true;
+      for await (const entry of directory) {
+        entries.push({
+          name: entry.name,
+          kind: entry.isSymbolicLink()
+            ? 'symlink'
+            : entry.isDirectory()
+              ? 'directory'
+              : entry.isFile()
+                ? 'file'
+                : 'other',
+        });
+      }
+    } finally {
+      // `for await` closes the directory itself once it ran.
+      if (!iterated) await directory.close();
+    }
+    await this.assertSameDirectory(canonical, checked);
+    return entries;
   }
 
   /** Names of the files and directories in a workspace directory (links excluded). */
@@ -214,6 +284,92 @@ export class PathPolicy {
     return entries
       .filter((entry) => entry.kind === 'file' || entry.kind === 'directory')
       .map((entry) => entry.name);
+  }
+
+  private async assertSameDirectory(canonical: string, checked: BigIntStats): Promise<void> {
+    const swapped = (cause?: unknown): PolicyViolationError =>
+      new PolicyViolationError(
+        'file_swapped',
+        'directory changed between the path check and enumeration; listing refused',
+        cause === undefined ? undefined : { cause },
+      );
+    let now: BigIntStats;
+    let again: string;
+    try {
+      now = await lstat(canonical, { bigint: true });
+      again = await realpathNative(canonical);
+    } catch (error) {
+      throw swapped(error);
+    }
+    if (!now.isDirectory() || !sameFile(checked, now) || again !== canonical) throw swapped();
+  }
+
+  /**
+   * Windows checks made before realpath touches anything: no device namespace, no other UNC
+   * authority or drive than the root's, and no link on the way whose target is remote.
+   */
+  private async checkWindowsPath(input: string, candidate: string): Promise<void> {
+    if (isDeviceNamespacePath(input) || isDeviceNamespacePath(candidate)) {
+      throw new PolicyViolationError('invalid_path', 'device namespace paths are not accepted');
+    }
+    const home = locationOf(this.root);
+    if (locationOf(candidate) !== home) {
+      throw new PolicyViolationError('outside_workspace', 'path is on another drive or share');
+    }
+    await this.checkLinks(candidate, home);
+  }
+
+  /** Walks `candidate` with lstat and readlink, following local links only. */
+  private async checkLinks(candidate: string, home: string | undefined): Promise<void> {
+    let pending = candidate;
+    for (let hop = 0; hop <= MAX_LINK_HOPS; hop += 1) {
+      const next = await this.firstLink(pending);
+      if (next === undefined) return;
+      const target = plainLinkTarget(next.target);
+      if (isDeviceNamespacePath(target) || uncAuthority(target) !== undefined) {
+        throw new PolicyViolationError('outside_workspace', 'a link on the path points to a remote target');
+      }
+      const resolved = path.win32.resolve(path.win32.dirname(next.link), target);
+      if (locationOf(resolved) !== home) {
+        throw new PolicyViolationError('outside_workspace', 'a link on the path leaves the drive');
+      }
+      pending = path.win32.join(resolved, next.rest);
+    }
+    throw new PolicyViolationError('invalid_path', 'too many links on the path');
+  }
+
+  /** The first link on `candidate` below the root (or below the drive, if outside the root). */
+  private async firstLink(
+    candidate: string,
+  ): Promise<{ link: string; target: string; rest: string } | undefined> {
+    const rootLower = this.root.toLowerCase();
+    const lower = candidate.toLowerCase();
+    const prefix = rootLower.endsWith('\\') ? rootLower : `${rootLower}\\`;
+    const start =
+      lower === rootLower ? candidate.length : lower.startsWith(prefix) ? this.root.length : 0;
+    const parsed = path.win32.parse(candidate);
+    let current = start === 0 ? parsed.root : candidate.slice(0, start);
+    const parts = candidate
+      .slice(start === 0 ? parsed.root.length : start)
+      .split('\\')
+      .filter((part) => part.length > 0);
+    for (let index = 0; index < parts.length; index += 1) {
+      current = path.win32.join(current, parts[index] ?? '');
+      let info;
+      try {
+        info = await lstat(current);
+      } catch {
+        // Missing components are reported by realpath with the usual filesystem error.
+        return undefined;
+      }
+      if (!info.isSymbolicLink()) continue;
+      return {
+        link: current,
+        target: await readlink(current),
+        rest: parts.slice(index + 1).join('\\'),
+      };
+    }
+    return undefined;
   }
 }
 

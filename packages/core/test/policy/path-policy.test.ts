@@ -22,6 +22,9 @@ async function canSymlink(): Promise<boolean> {
 }
 
 const symlinks = await canSymlink();
+const isWindows = process.platform === 'win32';
+/** TEST-NET-1 (RFC 5737): never routed, so no SMB session can be established. */
+const UNREACHABLE_HOST = '192.0.2.1';
 
 async function expectViolation(promise: Promise<unknown>, code: string): Promise<void> {
   const error: unknown = await promise.then(
@@ -154,6 +157,58 @@ describe('PathPolicy', () => {
     });
     await expectViolation(policy.readFile('swap/parent/secret.txt'), 'file_swapped');
     await rm(directory, { recursive: true, force: true });
+  });
+
+  it.runIf(isWindows)('refuses device namespace paths before touching the filesystem', async () => {
+    const policy = await PathPolicy.create(root);
+    const inside = path.join(root, 'src', 'Index.ts');
+    // The same file inside the workspace, spelled through the Win32 device namespaces.
+    await expectViolation(policy.readFile('\\\\?\\' + inside), 'invalid_path');
+    await expectViolation(policy.readFile('\\\\.\\' + inside), 'invalid_path');
+    await expectViolation(policy.readFile('//?/' + inside), 'invalid_path');
+    await expectViolation(policy.readFile('\\??\\' + inside), 'invalid_path');
+    await expectViolation(PathPolicy.create('\\\\?\\' + root), 'invalid_path');
+  });
+
+  it.runIf(isWindows)('refuses a foreign UNC authority without contacting it', async () => {
+    const policy = await PathPolicy.create(root);
+    const started = Date.now();
+    const unc = '\\\\' + UNREACHABLE_HOST + '\\share';
+    await expectViolation(policy.readFile(unc + '\\secret.txt'), 'outside_workspace');
+    await expectViolation(policy.readFile(`//${UNREACHABLE_HOST}/share/secret.txt`), 'outside_workspace');
+    await expectViolation(policy.readDir(unc), 'outside_workspace');
+    expect(Date.now() - started).toBeLessThan(1000);
+  }, 120_000);
+
+  it.runIf(isWindows && symlinks)('refuses a link inside the workspace whose target is remote', async () => {
+    const policy = await PathPolicy.create(root);
+    const link = path.join(root, 'remote-link');
+    await symlink('\\\\' + UNREACHABLE_HOST + '\\share', link, 'dir');
+    try {
+      const started = Date.now();
+      await expectViolation(policy.readFile('remote-link/secret.txt'), 'outside_workspace');
+      expect(Date.now() - started).toBeLessThan(1000);
+    } finally {
+      await rm(link, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('refuses a directory swapped for a junction between check and enumeration', async () => {
+    const directory = path.join(root, 'swap', 'listed');
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, 'inside.txt'), 'inside');
+    const policy = await PathPolicy.create(root, {
+      beforeOpen: async (canonical) => {
+        if (canonical !== directory) return;
+        await rename(directory, `${directory}-old`);
+        await symlink(outside, directory, 'junction');
+      },
+    });
+    try {
+      await expectViolation(policy.readDir('swap/listed'), 'file_swapped');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('resolves case-only differences through realpath, never by case folding', async () => {
