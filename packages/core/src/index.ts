@@ -13,16 +13,25 @@ export {
   type VerdictTx,
 } from './db/database.js';
 export * as schema from './db/schema.js';
+export {
+  createEngineHandlers,
+  type EngineHandlerOptions,
+  type EngineHandlers,
+} from './engine/handlers.js';
 export * from './db/mappers/index.js';
 
 export {
   createSecretStore,
   InMemorySecretStore,
+  isKeyringUnavailable,
   KeyringSecretStore,
+  SecretInaccessibleError,
   SECRET_SERVICE_NAME,
   type CreateSecretStoreOptions,
   type KeyringEntry,
   type KeyringEntryFactory,
+  type PersistenceChange,
+  type PersistenceListener,
   type SecretPersistence,
   type SecretStore,
 } from './secrets/secret-store.js';
