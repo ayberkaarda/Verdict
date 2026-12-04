@@ -1,12 +1,15 @@
 import type { BrowserContext, ConsoleMessage, Page, Request, Response } from 'playwright';
-import { urlForLog, type OriginSet } from '../network/index.js';
+import type { OriginSet } from '../network/index.js';
 import type { Redactor } from '../security/index.js';
+import { cap, logUrl, rawText, redactCapped, redactSequence } from './redaction.js';
 
 // Context-level listeners (SPEC §3.2, §5.2). They are installed on the context before its first
 // page exists, so nothing between request and listener registration is missed. Page errors
 // (uncaught exceptions), console errors, HTTP error responses (completed, status >= 400) and
 // transport failures (DNS, refused, aborted) are kept apart. Every text that can carry page
-// content is redacted as a whole before it is truncated and stored.
+// content is redacted as a whole before it is truncated. Console messages and page errors are
+// kept raw in memory and redacted per logical source (the console stream, the page-error
+// stream) whenever they are read, so a secret split across two messages is still masked.
 
 export interface PageErrorRecord {
   readonly t: number;
@@ -54,8 +57,10 @@ export interface ResponseRecord {
 }
 
 export interface Observations {
-  readonly pageErrors: PageErrorRecord[];
-  readonly console: ConsoleRecord[];
+  /** Uncaught exceptions, redacted as one stream. */
+  pageErrors(): PageErrorRecord[];
+  /** Every console message, redacted as one stream. */
+  console(): ConsoleRecord[];
   readonly httpErrors: HttpErrorRecord[];
   readonly transportFailures: TransportFailureRecord[];
   readonly responses: ResponseRecord[];
@@ -81,10 +86,6 @@ const MAX_RECORDS = 500;
 const BLOCKED_FAILURE = 'net::ERR_BLOCKED_BY_CLIENT';
 const BODY_TYPES = new Set(['document', 'xhr', 'fetch']);
 
-function cap(text: string, max: number): string {
-  return text.length > max ? text.slice(0, max) : text;
-}
-
 function push<T>(list: T[], item: T): void {
   if (list.length < MAX_RECORDS) list.push(item);
 }
@@ -94,10 +95,12 @@ export function observeContext(
   redactor: Redactor,
   originSet: OriginSet,
 ): Observations {
-  const redact = (text: string, max: number): string => cap(redactor.redact(text), max);
-  const redactUrl = (url: string): string => redactor.redact(urlForLog(url));
-  const pageErrors: PageErrorRecord[] = [];
-  const consoleRecords: ConsoleRecord[] = [];
+  const redact = (text: string, max: number): string => redactCapped(text, redactor, max);
+  const redactUrl = (url: string): string => logUrl(url, redactor);
+  const rawPageErrors: PageErrorRecord[] = [];
+  const rawConsole: ConsoleRecord[] = [];
+  let pageErrorView: { readonly count: number; readonly records: PageErrorRecord[] } | undefined;
+  let consoleView: { readonly count: number; readonly records: ConsoleRecord[] } | undefined;
   const httpErrors: HttpErrorRecord[] = [];
   const transportFailures: TransportFailureRecord[] = [];
   const responses: ResponseRecord[] = [];
@@ -108,20 +111,20 @@ export function observeContext(
 
   context.on('weberror', (webError) => {
     const error = webError.error();
-    push(pageErrors, {
+    push(rawPageErrors, {
       t: Date.now(),
-      message: redact(error.message, MAX_TEXT),
-      stack: error.stack === undefined ? null : redact(error.stack, MAX_STACK),
+      message: rawText(error.message),
+      stack: error.stack === undefined ? null : rawText(error.stack),
     });
   });
 
   context.on('console', (message: ConsoleMessage) => {
-    push(consoleRecords, {
+    push(rawConsole, {
       t: Date.now(),
       type: message.type(),
       // Browser log entries carry no arguments; console API calls carry at least one.
       source: message.args().length === 0 ? 'browser' : 'page',
-      text: redact(message.text(), MAX_TEXT),
+      text: rawText(message.text()),
     });
   });
 
@@ -168,16 +171,51 @@ export function observeContext(
     });
   });
 
+  const pageErrors = (): PageErrorRecord[] => {
+    if (pageErrorView?.count !== rawPageErrors.length) {
+      const messages = redactSequence(
+        rawPageErrors.map((record) => record.message),
+        redactor,
+      );
+      const records = rawPageErrors.map((record, index) => {
+        const message = messages[index] ?? '';
+        return {
+          t: record.t,
+          message: cap(message, MAX_TEXT),
+          stack:
+            record.stack === null ? null : cap(redactStack(record, message, redactor), MAX_STACK),
+        };
+      });
+      pageErrorView = { count: rawPageErrors.length, records };
+    }
+    return [...pageErrorView.records];
+  };
+
+  const readConsole = (): ConsoleRecord[] => {
+    if (consoleView?.count !== rawConsole.length) {
+      const texts = redactSequence(
+        rawConsole.map((record) => record.text),
+        redactor,
+      );
+      const records = rawConsole.map((record, index) => ({
+        ...record,
+        text: cap(texts[index] ?? '', MAX_TEXT),
+      }));
+      consoleView = { count: rawConsole.length, records };
+    }
+    return [...consoleView.records];
+  };
+
   return {
     pageErrors,
-    console: consoleRecords,
+    console: readConsole,
     httpErrors,
     transportFailures,
     responses,
     documentStatus: () => documentStatus,
     loadedAt: () => loadedAt,
     consoleErrors: () =>
-      consoleRecords.filter((record) => record.type === 'error' && record.source === 'page'),
+      readConsole().filter((record) => record.type === 'error' && record.source === 'page'),
     serverErrors: () => httpErrors.filter((record) => record.status >= 500 && record.fromOriginSet),
     async settle(timeoutMs: number): Promise<void> {
       if (pendingBodies.size === 0) return;
@@ -197,6 +235,19 @@ export function observeContext(
       });
     },
   };
+}
+
+/**
+ * A stack starts with the error's message. That part takes the message's stream-redacted form
+ * (so a secret split across two errors stays masked); the rest is redacted on its own.
+ */
+function redactStack(record: PageErrorRecord, redactedMessage: string, redactor: Redactor): string {
+  const stack = record.stack ?? '';
+  const at = record.message === '' ? -1 : stack.indexOf(record.message);
+  if (at < 0) return redactor.redact(stack);
+  const before = stack.slice(0, at);
+  const after = stack.slice(at + record.message.length);
+  return `${redactor.redact(before)}${redactedMessage}${redactor.redact(after)}`;
 }
 
 function isMainDocument(request: Request, page: Page): boolean {
