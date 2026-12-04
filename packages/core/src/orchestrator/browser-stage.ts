@@ -1,0 +1,52 @@
+// The browser stage as the orchestrator uses it: pool, crawler, smoke-spec builder and spec runner
+// from core/browser (SPEC §3.2, §3.3, §5.2). It is injected so the orchestrator can be tested with
+// fake stages and never starts a browser itself in those tests.
+
+import {
+  buildSmokeSpecs,
+  crawl,
+  createBrowserPool,
+  runSpec,
+  type BrowserPool,
+  type BrowserPoolOptions,
+  type CrawledPage,
+  type CrawlOptions,
+  type CrawlResult,
+  type RunSpecOptions,
+  type SpecResult,
+} from '../browser/index.js';
+import type { TestSpec } from '@verdict/shared';
+
+export type { BrowserPool, CrawledPage, CrawlOptions, CrawlResult, RunSpecOptions, SpecResult };
+
+export interface BrowserStage {
+  createBrowserPool(options: BrowserPoolOptions): Promise<BrowserPool>;
+  crawl(pool: BrowserPool, options: CrawlOptions): Promise<CrawlResult>;
+  buildSmokeSpecs(pages: readonly CrawledPage[]): TestSpec[];
+  runSpec(pool: BrowserPool, spec: TestSpec, options: RunSpecOptions): Promise<SpecResult>;
+}
+
+/** The real browser stage (headless Chromium through Playwright). */
+export const playwrightBrowserStage: BrowserStage = {
+  createBrowserPool,
+  crawl,
+  buildSmokeSpecs,
+  runSpec,
+};
+
+/** Per-action and per-test timeouts for smoke specs (SPEC §5.2). */
+export const SMOKE_ACTION_TIMEOUT_MS = 5_000;
+export const SMOKE_TEST_TIMEOUT_MS = 30_000;
+
+/**
+ * Errors counted for `page_discovered` and the page list. Console messages the browser logs itself
+ * repeat HTTP errors and transport failures, so only the page's own are counted.
+ */
+export function pageErrorCount(page: CrawledPage): number {
+  return (
+    page.pageErrors.length +
+    page.consoleErrors.filter((entry) => entry.source === 'page').length +
+    page.httpErrors.length +
+    page.failedRequests.length
+  );
+}
