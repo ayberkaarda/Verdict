@@ -1,0 +1,21 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+
+# Rust
+target/
+
+# Tauri generated files
+apps/desktop/src-tauri/gen/schemas/
+
+# Local SQLite files
+*.db
+*.db-shm
+*.db-wal
+
+.env
+.env.*
+.DS_Store
+Thumbs.db
