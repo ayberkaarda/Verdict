@@ -34,7 +34,9 @@ export class EngineCallError extends Error {
   }
 }
 
-export function onEngineStatus(handler: (status: EngineStatusPayload) => void): Promise<UnlistenFn> {
+export function onEngineStatus(
+  handler: (status: EngineStatusPayload) => void,
+): Promise<UnlistenFn> {
   return listen<EngineStatusPayload>('engine://status', (event) => {
     handler(event.payload);
   });
