@@ -3,13 +3,18 @@
 //! One supervisor thread owns the sidecar for the life of the app. It spawns each instance (on
 //! Linux the death signal is tied to this thread), waits for it to exit, tears down its
 //! containment, and restarts it with back-off. After too many crashes in a short window it stops
-//! and reports the error with the tail of the sidecar's stderr.
+//! and reports the error with the (redacted) tail of the sidecar's stderr.
+//!
+//! A pipe failure is treated like a crash: if the sidecar's stdout closes or a request cannot be
+//! written while the process keeps running, the instance's calls are rejected and its containment
+//! is killed, which hands the instance to the restart policy.
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -18,14 +23,21 @@ use serde_json::Value;
 
 use crate::engine_call::{EngineCallError, ErrorCode, Forwarder};
 use crate::ndjson::{BoundedLineReader, Frame};
-use crate::process::{ContainedChild, SidecarCommand, find_on_path, spawn_contained};
-use crate::rpc::{CallError, Disconnect, Notification, RpcClient};
+use crate::process::{ContainedChild, SidecarCommand, spawn_contained};
+use crate::redact::redact;
+use crate::rpc::{CallError, Disconnect, Limits, Notification, OutboxReceiver, RpcClient, outbox};
 
 /// The engine method sent on app close. It is `internal`, so the renderer can never send it.
 pub const SHUTDOWN_METHOD: &str = "engine.shutdown";
 
 /// How much of the sidecar's stderr is kept for error reports.
 const STDERR_TAIL_BYTES: usize = 8 * 1024;
+
+/// The bundled Node runtime, next to the app executable (Tauri `externalBin`).
+pub const BUNDLED_NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
+/// The CLI entry point inside the app's resource directory.
+pub const BUNDLED_CLI_ENTRY: [&str; 2] = ["engine", "main.js"];
 
 /// Restart policy.
 #[derive(Debug, Clone)]
@@ -56,43 +68,138 @@ pub struct SupervisorConfig {
     pub backoff: Backoff,
     /// How long `engine.shutdown` may take before the sidecar's containment is killed.
     pub shutdown_timeout: Duration,
+    /// Bounds of each instance's JSON-RPC client.
+    pub limits: Limits,
+    /// How long a closed stdout or a failed write may wait for the process to exit on its own
+    /// before the instance is torn down.
+    pub pipe_failure_grace: Duration,
+    /// How long the stderr reader may take to drain after an exit before the tail is published.
+    pub stderr_drain: Duration,
+}
+
+/// The app's install and data locations the sidecar is resolved from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidecarPaths {
+    /// Directory of the app executable (where Tauri places `externalBin` binaries).
+    pub exe_dir: PathBuf,
+    /// The app's resource directory.
+    pub resource_dir: PathBuf,
+    /// The app data directory handed to the engine (`--data-dir`).
+    pub data_dir: PathBuf,
+}
+
+/// A bundled file the sidecar needs is missing; the app cannot start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingSidecarFile {
+    pub what: &'static str,
+    pub path: PathBuf,
+}
+
+impl std::fmt::Display for MissingSidecarFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the bundled {} is missing at {}",
+            self.what,
+            self.path.display()
+        )
+    }
+}
+
+impl std::error::Error for MissingSidecarFile {}
+
+/// The arguments after the CLI entry: `engine --stdio --data-dir <dir>`.
+fn engine_args(entry: &Path, data_dir: &Path) -> Vec<OsString> {
+    vec![
+        entry.as_os_str().to_owned(),
+        "engine".into(),
+        "--stdio".into(),
+        "--data-dir".into(),
+        data_dir.as_os_str().to_owned(),
+    ]
 }
 
 impl SupervisorConfig {
+    /// The sidecar of this build: the workspace CLI on the host `node` in debug builds, the
+    /// bundled Node and CLI in release builds. Release builds contain no development path.
+    ///
+    /// # Errors
+    ///
+    /// In release builds, returns which bundled file is missing.
+    pub fn for_build(paths: &SidecarPaths) -> Result<Self, MissingSidecarFile> {
+        #[cfg(debug_assertions)]
+        {
+            Ok(Self::development(&paths.data_dir))
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            Self::bundled(paths)
+        }
+    }
+
     /// Development: the host `node` runs the workspace build of the CLI
-    /// (`packages/cli/dist/main.js engine --stdio`), resolved relative to the workspace root.
+    /// (`packages/cli/dist/main.js engine --stdio --data-dir <dir>`), resolved relative to the
+    /// workspace root. Only compiled into debug builds.
+    #[cfg(debug_assertions)]
     #[must_use]
-    pub fn development() -> Self {
+    pub fn development(data_dir: &Path) -> Self {
         let workspace = workspace_root();
-        let node = find_on_path("node").unwrap_or_else(|| PathBuf::from("node"));
+        let node = crate::process::find_on_path("node").unwrap_or_else(|| PathBuf::from("node"));
+        let entry = workspace
+            .join("packages")
+            .join("cli")
+            .join("dist")
+            .join("main.js");
         Self::new(SidecarCommand {
             program: node,
-            args: vec![
-                workspace
-                    .join("packages")
-                    .join("cli")
-                    .join("dist")
-                    .join("main.js")
-                    .into_os_string(),
-                "engine".into(),
-                "--stdio".into(),
-            ],
+            args: engine_args(&entry, data_dir),
             cwd: Some(workspace),
         })
     }
 
-    /// A config with the default restart policy and a 5 s shutdown wait.
+    /// Packaged app: `<exe_dir>/node <resource_dir>/engine/main.js engine --stdio --data-dir`.
+    /// Never falls back to anything on the host.
+    ///
+    /// # Errors
+    ///
+    /// Returns which bundled file is missing.
+    pub fn bundled(paths: &SidecarPaths) -> Result<Self, MissingSidecarFile> {
+        let node = paths.exe_dir.join(BUNDLED_NODE);
+        let entry = BUNDLED_CLI_ENTRY
+            .iter()
+            .fold(paths.resource_dir.clone(), |path, part| path.join(part));
+        for (what, path) in [("Node runtime", &node), ("engine entry point", &entry)] {
+            if !path.is_absolute() || !path.is_file() {
+                return Err(MissingSidecarFile {
+                    what,
+                    path: path.clone(),
+                });
+            }
+        }
+        let cwd = entry.parent().map(Path::to_path_buf);
+        Ok(Self::new(SidecarCommand {
+            program: node,
+            args: engine_args(&entry, &paths.data_dir),
+            cwd,
+        }))
+    }
+
+    /// A config with the default restart policy, limits and timeouts.
     #[must_use]
     pub fn new(command: SidecarCommand) -> Self {
         Self {
             command,
             backoff: Backoff::default(),
             shutdown_timeout: Duration::from_secs(5),
+            limits: Limits::default(),
+            pipe_failure_grace: Duration::from_millis(500),
+            stderr_drain: Duration::from_secs(1),
         }
     }
 }
 
 /// The repository root, derived from this crate's location (`apps/desktop/src-tauri`).
+#[cfg(debug_assertions)]
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -127,6 +234,7 @@ pub struct EngineStatus {
     pub retry_in_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The redacted end of the sidecar's stderr.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stderr_tail: Option<String>,
 }
@@ -151,10 +259,59 @@ pub trait SupervisorEvents: Send + Sync + 'static {
     fn notification(&self, notification: &Notification);
 }
 
+/// Exit and pipe-failure bookkeeping shared by an instance's supervisor and I/O threads.
+#[derive(Default)]
+struct Lifecycle {
+    state: Mutex<LifecycleState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct LifecycleState {
+    exited: bool,
+    pipe_failure: Option<Disconnect>,
+}
+
+impl Lifecycle {
+    fn lock(&self) -> MutexGuard<'_, LifecycleState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mark_exited(&self) {
+        self.lock().exited = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits up to `timeout` for the process to exit; returns whether it did.
+    fn wait_exited(&self, timeout: Duration) -> bool {
+        let state = self.lock();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, timeout, |state| !state.exited)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.exited
+    }
+
+    /// Records the first pipe failure; returns `false` if the process already exited.
+    fn record_failure(&self, reason: Disconnect) -> bool {
+        let mut state = self.lock();
+        if state.exited {
+            return false;
+        }
+        state.pipe_failure.get_or_insert(reason);
+        true
+    }
+
+    fn pipe_failure(&self) -> Option<Disconnect> {
+        self.lock().pipe_failure
+    }
+}
+
 #[derive(Clone)]
 struct Instance {
     client: Arc<RpcClient>,
     process: Arc<ContainedChild>,
+    lifecycle: Arc<Lifecycle>,
 }
 
 impl Instance {
@@ -164,6 +321,24 @@ impl Instance {
             .client
             .send_detached(SHUTDOWN_METHOD, Some(serde_json::json!({})));
         self.client.close_input();
+    }
+
+    /// A pipe failed (stdout closed or unreadable, or a write failed). If the process does not
+    /// exit on its own within the grace period, its calls are rejected and its containment is
+    /// killed; the supervisor then sees the exit and applies the restart policy.
+    fn pipe_failed(&self, inner: &Inner, reason: Disconnect) {
+        if self.lifecycle.wait_exited(inner.config.pipe_failure_grace) || inner.stopping() {
+            // An exit (or a shutdown in progress) explains the closed pipe.
+            return;
+        }
+        if !self.lifecycle.record_failure(reason) {
+            return;
+        }
+        eprintln!("[verdict-shell] {reason}; stopping the engine");
+        self.client.close(reason);
+        if let Err(error) = self.process.kill_contained() {
+            eprintln!("[verdict-shell] failed to stop the engine after a pipe failure: {error}");
+        }
     }
 }
 
@@ -307,8 +482,10 @@ impl Supervisor {
 
         let finished = self.wait_finished(self.inner.config.shutdown_timeout);
         if !finished {
-            if let Some(instance) = self.inner.lock().current.clone() {
-                let _ = instance.process.kill_contained();
+            if let Some(instance) = self.inner.lock().current.clone()
+                && let Err(error) = instance.process.kill_contained()
+            {
+                eprintln!("[verdict-shell] failed to kill the engine on shutdown: {error}");
             }
             self.wait_finished(Duration::from_secs(5));
         }
@@ -365,29 +542,14 @@ fn supervise(inner: &Arc<Inner>) {
     while !inner.stopping() {
         number += 1;
         inner.emit(EngineStatus::new(EngineState::Starting, number));
-        let tail = Arc::new(Mutex::new(StderrTail::default()));
+        let stderr = Arc::new(StderrSink::default());
 
-        let (exit_code, message) = match start_instance(inner, &tail) {
-            Ok(instance) => {
-                inner.install(&instance);
-                inner.emit(EngineStatus {
-                    pid: Some(instance.process.pid()),
-                    ..EngineStatus::new(EngineState::Running, number)
-                });
-                let exit = instance.process.wait_exit();
-                inner.lock().current = None;
-                instance.client.close(&Disconnect::Exited);
-                // Tear down whatever the instance started before anything else runs.
-                if let Err(error) = instance.process.kill_contained() {
-                    eprintln!("[verdict-shell] failed to kill the sidecar's containment: {error}");
-                }
-                let _ = instance.process.reap();
-                match exit {
-                    Ok(code) => (code, format!("the engine exited ({})", describe(code))),
-                    Err(error) => (None, format!("waiting for the engine failed: {error}")),
-                }
+        let (exit_code, message) = match start_instance(inner, &stderr) {
+            Ok(instance) => run_instance(inner, &instance, number),
+            Err(error) => {
+                stderr.finish();
+                (None, format!("the engine could not be started: {error}"))
             }
-            Err(error) => (None, format!("the engine could not be started: {error}")),
         };
 
         if inner.stopping() {
@@ -402,8 +564,12 @@ fn supervise(inner: &Arc<Inner>) {
         {
             crashes.pop_front();
         }
-        let stderr_tail = tail.lock().unwrap_or_else(PoisonError::into_inner).text();
-        let stderr_tail = (!stderr_tail.is_empty()).then_some(stderr_tail);
+        // Give the stderr reader a bounded chance to drain what the sidecar wrote before it
+        // exited, so the published tail ends with its last words.
+        if !stderr.wait_drained(inner.config.stderr_drain) {
+            eprintln!("[verdict-shell] the engine's stderr did not close; publishing its tail");
+        }
+        let stderr_tail = stderr.tail();
 
         if crashes.len() >= backoff.max_crashes {
             inner.emit(EngineStatus {
@@ -441,6 +607,40 @@ fn supervise(inner: &Arc<Inner>) {
     inner.emit(EngineStatus::new(EngineState::Stopped, number));
 }
 
+/// Runs one started instance until it exits and tears it down. Returns the exit code and a
+/// description of how it ended.
+fn run_instance(inner: &Inner, instance: &Instance, number: u64) -> (Option<i32>, String) {
+    inner.install(instance);
+    inner.emit(EngineStatus {
+        pid: Some(instance.process.pid()),
+        ..EngineStatus::new(EngineState::Running, number)
+    });
+    let exit = instance.process.wait_exit();
+    instance.lifecycle.mark_exited();
+    inner.lock().current = None;
+    instance.client.close(Disconnect::Exited);
+    // Tear down whatever the instance started before anything else runs.
+    let cleanup = instance
+        .process
+        .kill_contained()
+        .and_then(|()| instance.process.reap());
+    if let Err(error) = &cleanup {
+        eprintln!("[verdict-shell] failed to clean up the engine's containment: {error}");
+    }
+
+    let mut message = match &exit {
+        Ok(code) => format!("the engine exited ({})", describe(*code)),
+        Err(error) => format!("waiting for the engine failed: {error}"),
+    };
+    if let Some(failure) = instance.lifecycle.pipe_failure() {
+        message = format!("{failure}, so the shell stopped it; {message}");
+    }
+    if let Err(error) = cleanup {
+        message.push_str(&format!("; its processes could not be cleaned up: {error}"));
+    }
+    (exit.ok().flatten(), message)
+}
+
 fn describe(code: Option<i32>) -> String {
     code.map_or_else(
         || "killed by a signal".into(),
@@ -449,26 +649,39 @@ fn describe(code: Option<i32>) -> String {
 }
 
 /// Spawns one contained instance and its I/O threads.
-fn start_instance(inner: &Arc<Inner>, tail: &Arc<Mutex<StderrTail>>) -> std::io::Result<Instance> {
+fn start_instance(inner: &Arc<Inner>, stderr_sink: &Arc<StderrSink>) -> std::io::Result<Instance> {
     let process = Arc::new(spawn_contained(&inner.config.command)?);
     let missing = || std::io::Error::other("the sidecar's stdio is missing");
     let stdin = process.take_stdin().ok_or_else(missing)?;
     let stdout = process.take_stdout().ok_or_else(missing)?;
     let stderr = process.take_stderr().ok_or_else(missing)?;
 
-    let (outbox, lines) = mpsc::channel::<Vec<u8>>();
-    let client = Arc::new(RpcClient::new(outbox));
-    spawn_io("verdict-sidecar-stdin", move || write_lines(stdin, &lines))?;
-    spawn_io("verdict-sidecar-stdout", {
-        let client = client.clone();
-        let events = inner.events.clone();
-        move || read_frames(stdout, &client, events.as_ref())
-    })?;
+    let (sender, lines) = outbox();
+    let instance = Instance {
+        client: Arc::new(RpcClient::with_limits(sender, inner.config.limits)),
+        process,
+        lifecycle: Arc::new(Lifecycle::default()),
+    };
     spawn_io("verdict-sidecar-stderr", {
-        let tail = tail.clone();
-        move || collect_stderr(stderr, &tail)
+        let sink = stderr_sink.clone();
+        move || collect_stderr(stderr, &sink)
     })?;
-    Ok(Instance { client, process })
+    spawn_io("verdict-sidecar-stdin", {
+        let (inner, instance) = (inner.clone(), instance.clone());
+        move || {
+            if let Err(error) = write_lines(stdin, lines) {
+                instance.pipe_failed(&inner, Disconnect::WriteFailed(error.kind()));
+            }
+        }
+    })?;
+    spawn_io("verdict-sidecar-stdout", {
+        let (inner, instance) = (inner.clone(), instance.clone());
+        move || {
+            read_frames(stdout, &instance.client, inner.events.as_ref());
+            instance.pipe_failed(&inner, Disconnect::OutputClosed);
+        }
+    })?;
+    Ok(instance)
 }
 
 fn spawn_io(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
@@ -478,40 +691,78 @@ fn spawn_io(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result
         .map(drop)
 }
 
-/// Writes queued request lines; dropping the queue's sender ends the sidecar's stdin.
-fn write_lines(mut stdin: File, lines: &mpsc::Receiver<Vec<u8>>) {
+/// Writes queued request lines until the queue closes (`Ok`) or a write fails (`Err`).
+/// Returning drops the queue's receiver and the sidecar's stdin.
+fn write_lines(mut stdin: File, lines: OutboxReceiver) -> std::io::Result<()> {
     for line in lines {
-        if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
-            break;
-        }
+        stdin.write_all(&line)?;
+        stdin.flush()?;
     }
+    Ok(())
 }
 
+/// Reads frames until stdout ends or fails.
 fn read_frames(stdout: File, client: &RpcClient, events: &dyn SupervisorEvents) {
     let mut reader = BoundedLineReader::new(stdout);
     while let Ok(Some(frame)) = reader.next_frame() {
-        if let Frame::Oversized { len } = frame {
-            eprintln!("[verdict-shell] discarded a {len}-byte line from the engine");
+        if frame == Frame::Oversized {
+            eprintln!("[verdict-shell] discarded a line from the engine over the size cap");
         }
         if let Some(notification) = client.handle_frame(frame) {
             events.notification(&notification);
         }
     }
-    client.close(&Disconnect::Exited);
 }
 
-fn collect_stderr(mut stderr: File, tail: &Mutex<StderrTail>) {
+fn collect_stderr(mut stderr: File, sink: &StderrSink) {
     let mut buffer = [0u8; 4096];
     loop {
         match stderr.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 let _ = std::io::stderr().write_all(&buffer[..n]);
-                tail.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(&buffer[..n]);
+                sink.push(&buffer[..n]);
             }
         }
+    }
+    sink.finish();
+}
+
+/// The last few KiB of one instance's stderr, plus whether the reader reached its end.
+#[derive(Default)]
+struct StderrSink {
+    state: Mutex<(StderrTail, bool)>,
+    drained: Condvar,
+}
+
+impl StderrSink {
+    fn lock(&self) -> MutexGuard<'_, (StderrTail, bool)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn push(&self, bytes: &[u8]) {
+        self.lock().0.push(bytes);
+    }
+
+    fn finish(&self) {
+        self.lock().1 = true;
+        self.drained.notify_all();
+    }
+
+    /// Waits up to `timeout` for the reader to reach the end of stderr.
+    fn wait_drained(&self, timeout: Duration) -> bool {
+        let state = self.lock();
+        let (state, _) = self
+            .drained
+            .wait_timeout_while(state, timeout, |state| !state.1)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.1
+    }
+
+    /// The redacted tail, or `None` if the sidecar wrote nothing.
+    fn tail(&self) -> Option<String> {
+        let text = self.lock().0.text();
+        (!text.is_empty()).then(|| redact(&text))
     }
 }
 

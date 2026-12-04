@@ -1,8 +1,9 @@
 // Test sidecar for the shell's supervisor tests: a minimal NDJSON JSON-RPC 2.0 server on stdio.
 // Roles: no argument = sidecar, `child` and `grandchild` = the process tree spawned by
-// `fixture.spawnTree`.
+// `fixture.spawnTree`. Sidecar flags: `--shutdown-marker <file>` records `engine.shutdown`;
+// `--survive-stdin-eof` keeps running after stdin closes (so only containment can stop it).
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
@@ -26,6 +27,7 @@ if (role === 'grandchild') {
 function runSidecar() {
   const markerIndex = process.argv.indexOf('--shutdown-marker');
   const shutdownMarker = markerIndex === -1 ? undefined : process.argv[markerIndex + 1];
+  const ignoreStdinEof = process.argv.includes('--survive-stdin-eof');
   const write = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
   const reply = (id, result) => write({ jsonrpc: '2.0', id, result });
 
@@ -49,7 +51,10 @@ function runSidecar() {
       return { sent: params.count };
     },
     'fixture.crash': (params) => {
-      process.stderr.write(`fixture crashing with code ${params.code}\n`);
+      // Synchronous writes: everything is in the pipe before the process exits.
+      if (params.stderrFill !== undefined) writeSync(2, `${'e'.repeat(params.stderrFill)}\n`);
+      if (params.secret !== undefined) writeSync(2, `config ${params.secret}\n`);
+      writeSync(2, `fixture crashing with code ${params.code}\n`);
       process.exit(params.code);
     },
     'fixture.garbage': () => {
@@ -68,7 +73,8 @@ function runSidecar() {
         process.stdout.write(chunk.slice(0, size));
         remaining -= size;
       }
-      process.stdout.write('\n');
+      // `terminate: false` leaves the oversized line open.
+      if (params.terminate !== false) process.stdout.write('\n');
       return undefined;
     },
     'fixture.spawnTree': (_params, id) => {
@@ -99,5 +105,11 @@ function runSidecar() {
     const result = handler(request.params, request.id);
     if (result !== undefined) reply(request.id, result);
   });
-  lines.on('close', () => process.exit(0));
+  lines.on('close', () => {
+    if (ignoreStdinEof) {
+      keepAlive();
+      return;
+    }
+    process.exit(0);
+  });
 }
