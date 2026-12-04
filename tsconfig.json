@@ -1,13 +1,32 @@
 {
   "files": [],
   "references": [
-    { "path": "./packages/shared" },
-    { "path": "./packages/shared/test" },
-    { "path": "./packages/core" },
-    { "path": "./packages/core/test" },
-    { "path": "./packages/cli" },
-    { "path": "./packages/cli/test" },
-    { "path": "./apps/desktop" },
-    { "path": "./tsconfig.tools.json" }
+    {
+      "path": "./packages/shared"
+    },
+    {
+      "path": "./packages/shared/test"
+    },
+    {
+      "path": "./packages/core"
+    },
+    {
+      "path": "./packages/core/test"
+    },
+    {
+      "path": "./packages/cli"
+    },
+    {
+      "path": "./packages/cli/test"
+    },
+    {
+      "path": "./apps/desktop"
+    },
+    {
+      "path": "./tsconfig.tools.json"
+    },
+    {
+      "path": "./eval"
+    }
   ]
 }

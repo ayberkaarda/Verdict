@@ -1,6 +1,7 @@
 packages:
   - apps/*
   - packages/*
+  - eval
 
 # Exact versions for every dependency added with `pnpm add`.
 savePrefix: ''
