@@ -142,7 +142,11 @@ export function createProgram(): Command {
     .option('--trust-workspace', "trust the folder: install and launch run the project's code")
     .option(
       '--yes',
-      'confirm reuse of running servers and highlighted scripts (does not grant trust)',
+      'confirm highlighted scripts and a non-loopback attach (grants neither trust nor reuse)',
+    )
+    .option(
+      '--reuse-unidentified',
+      'test a server Verdict cannot identify that already holds an expected port',
     )
     .option('--allow-non-loopback', 'permit a non-loopback --attach URL (still confirmed per run)')
     .option('--data-dir <dir>', 'directory holding the database and run evidence')
@@ -155,6 +159,7 @@ export function createProgram(): Command {
           json?: boolean;
           trustWorkspace?: boolean;
           yes?: boolean;
+          reuseUnidentified?: boolean;
           allowNonLoopback?: boolean;
           dataDir?: string;
         },
@@ -178,6 +183,7 @@ export function createProgram(): Command {
               json: options.json === true,
               trustWorkspace: options.trustWorkspace === true,
               yes: options.yes === true,
+              reuseUnidentified: options.reuseUnidentified === true,
               allowNonLoopback: options.allowNonLoopback === true,
               dataDir: options.dataDir ?? defaultDataDir(),
             },

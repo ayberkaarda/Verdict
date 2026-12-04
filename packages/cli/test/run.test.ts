@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { RunEventSchema, type TestSpec } from '@verdict/shared';
+import { RunEventSchema, type RunEvent, type TestSpec } from '@verdict/shared';
 import { runCommand, type RunCommandOptions, type RunStages } from '@verdict/cli';
 
 type BrowserStage = RunStages['browser'];
@@ -137,6 +137,71 @@ function stages(options: { hang?: boolean } = {}): RunStages {
   };
 }
 
+/**
+ * Stages whose launch behaves like the AppLauncher when something Verdict cannot identify holds
+ * the expected port: it asks about a highlighted script, then about reusing the listener.
+ */
+function unidentifiedListenerStages(asked: string[]): RunStages {
+  const base = stages();
+  return {
+    ...base,
+    createApp: (input) => ({
+      async launch() {
+        const script = await input.confirm.confirm({
+          kind: 'risky-script',
+          cwd: root,
+          script: 'predev',
+          body: 'rm -rf .cache',
+          markers: ['rm'],
+        });
+        asked.push(`risky-script:${String(script)}`);
+        const reuse = await input.confirm.confirm({
+          kind: 'reuse-listener',
+          service: 'web',
+          port: 5173,
+          pid: 4242,
+        });
+        asked.push(`reuse-listener:${String(reuse)}`);
+        const origin = 'http://localhost:5173';
+        if (reuse) {
+          input.onStatus({ service: 'web', status: 'reused', url: origin });
+          return [
+            {
+              name: 'web',
+              status: 'reused',
+              origin,
+              servesHtml: true,
+              error: undefined,
+              stderrTail: [],
+            },
+          ];
+        }
+        const error =
+          'port 5173 is in use by a process Verdict cannot identify, and its reuse was not confirmed';
+        input.onStatus({ service: 'web', status: 'failed', detail: error });
+        return [
+          {
+            name: 'web',
+            status: 'failed',
+            origin: undefined,
+            servesHtml: true,
+            error,
+            stderrTail: [],
+          },
+        ];
+      },
+      teardown: () => Promise.resolve({ survivors: [], busyPorts: [], unverifiable: 0 }),
+    }),
+  };
+}
+
+function parse(text: string): RunEvent[] {
+  return text
+    .trimEnd()
+    .split('\n')
+    .map((line) => RunEventSchema.parse(JSON.parse(line)));
+}
+
 let root: string;
 let dataDir: string;
 
@@ -264,6 +329,75 @@ describe('verdict run', () => {
       { stdout: capture().stream, stderr: capture().stream, engine: { stages: stages() } },
     );
     expect(allowed).toBe(0);
+  });
+
+  it('--yes approves highlighted scripts but never the reuse of an unidentified listener', async () => {
+    const out = capture();
+    const err = capture();
+    const asked: string[] = [];
+    const code = await runCommand(options({ path: root, trustWorkspace: true, yes: true }), {
+      stdout: out.stream,
+      stderr: err.stream,
+      engine: { stages: unidentifiedListenerStages(asked) },
+    });
+    expect(code).toBe(0);
+    expect(asked).toEqual(['risky-script:true', 'reuse-listener:false']);
+    const events = parse(out.text());
+    expect(events).not.toContainEqual(expect.objectContaining({ status: 'reused' }));
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'service_status',
+        service: 'web',
+        status: 'failed',
+        detail: expect.stringContaining('port 5173 is held by an unidentified process') as unknown,
+      }),
+    );
+    expect(events.some((event) => event.type === 'page_discovered')).toBe(false);
+    const last = events.at(-1);
+    if (last?.type !== 'run_finished') throw new Error('no summary');
+    expect(last.summary.partialReason).toBe('startup');
+    expect(err.text()).toMatch(
+      /port 5173 is held by an unidentified process.*--reuse-unidentified/,
+    );
+  });
+
+  it('reuses an unidentified listener with --reuse-unidentified', async () => {
+    const out = capture();
+    const asked: string[] = [];
+    const code = await runCommand(
+      options({ path: root, trustWorkspace: true, reuseUnidentified: true }),
+      {
+        stdout: out.stream,
+        stderr: capture().stream,
+        engine: { stages: unidentifiedListenerStages(asked) },
+      },
+    );
+    expect(code).toBe(0);
+    // Without --yes and without a TTY the highlighted script is still declined.
+    expect(asked).toEqual(['risky-script:false', 'reuse-listener:true']);
+    const events = parse(out.text());
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'service_status', service: 'web', status: 'reused' }),
+    );
+    expect(events.some((event) => event.type === 'page_discovered')).toBe(true);
+  });
+
+  it('asks about the reuse in a TTY even with --yes', async () => {
+    const questions: string[] = [];
+    const asked: string[] = [];
+    const code = await runCommand(options({ path: root, trustWorkspace: true, yes: true }), {
+      stdout: capture().stream,
+      stderr: capture().stream,
+      ask: (question) => {
+        questions.push(question);
+        return Promise.resolve('y');
+      },
+      engine: { stages: unidentifiedListenerStages(asked) },
+    });
+    expect(code).toBe(0);
+    expect(asked).toEqual(['risky-script:true', 'reuse-listener:true']);
+    expect(questions).toHaveLength(1);
+    expect(questions[0]).toMatch(/Port 5173 .*Reuse/);
   });
 
   it('cancels on abort (Ctrl+C) with exit code 130', async () => {

@@ -25,7 +25,10 @@ export interface RunCommandOptions {
   readonly mode: string;
   readonly json: boolean;
   readonly trustWorkspace: boolean;
+  /** Approves highlighted scripts and a non-loopback attach; never the reuse of a listener. */
   readonly yes: boolean;
+  /** Reuse a server Verdict cannot identify on a service's expected port (SPEC §3.4). */
+  readonly reuseUnidentified?: boolean | undefined;
   readonly allowNonLoopback: boolean;
   readonly dataDir: string;
 }
@@ -83,15 +86,35 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
           ...(projectPath === undefined ? {} : { projectPath }),
         };
 
+  // `--yes` covers highlighted scripts only. Testing whatever else holds a service's port needs
+  // its own explicit consent: `--reuse-unidentified`, or a yes to this very question in a TTY.
   const confirm: ConfirmationPort = {
     confirm: async (request) => {
+      if (request.kind === 'reuse-listener') {
+        if (options.reuseUnidentified === true) return true;
+        const port = String(request.port);
+        const approved =
+          io.ask !== undefined &&
+          yes(
+            await io.ask(
+              `Port ${port} for service "${request.service}" is already in use by a process Verdict cannot identify. Reuse the app on :${port} for this run? [y/N] `,
+            ),
+          );
+        if (!approved) {
+          line(
+            stderr,
+            `verdict: port ${port} is held by an unidentified process; not testing it. Free the port, or run again with --reuse-unidentified to test the app that holds it.`,
+          );
+        }
+        return approved;
+      }
       if (options.yes) return true;
       if (io.ask === undefined) return false;
-      const question =
-        request.kind === 'reuse-listener'
-          ? `Port ${String(request.port)} for service "${request.service}" is already in use by a process Verdict did not start. Reuse the app on :${String(request.port)} for this run? [y/N] `
-          : `Script "${request.script}" in ${request.cwd} contains ${request.markers.join(', ')}:\n  ${request.body}\nRun it? [y/N] `;
-      return yes(await io.ask(question));
+      return yes(
+        await io.ask(
+          `Script "${request.script}" in ${request.cwd} contains ${request.markers.join(', ')}:\n  ${request.body}\nRun it? [y/N] `,
+        ),
+      );
     },
   };
 
