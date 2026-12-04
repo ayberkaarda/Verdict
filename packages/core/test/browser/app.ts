@@ -62,6 +62,20 @@ export async function startSeededApp(): Promise<SeededApp> {
     '/calls-500': (_req, res) => {
       html(res, page('Calls 500', "<script>fetch('/api/fail');</script>"));
     },
+    '/calls-two-500': (_req, res) => {
+      // Not linked from the home page: the crawler tests count the pages they reach.
+      html(
+        res,
+        page(
+          'Calls two 500s',
+          "<script>fetch('/api/fail'); fetch('/api/fail'); fetch('/api/also-fails');</script>",
+        ),
+      );
+    },
+    '/api/also-fails': (_req, res) => {
+      res.writeHead(503, { 'content-type': 'text/plain' });
+      res.end('unavailable');
+    },
     '/api/fail': (_req, res) => {
       res.writeHead(500, { 'content-type': 'text/plain' });
       res.end(`internal failure ${SECRET}`);

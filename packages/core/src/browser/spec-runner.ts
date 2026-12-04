@@ -154,6 +154,28 @@ function summarise(count: number, noun: string, first: string | undefined): stri
   return `${String(count)} ${noun}${count === 1 ? '' : 's'}${suffix}`;
 }
 
+/** Distinct failing endpoints listed in a server error message before the rest is counted. */
+const MAX_LISTED_SERVER_ERRORS = 5;
+
+/**
+ * `"<n> server errors: 500 <url> (x2), 503 <url>"`: every distinct status and URL in order of
+ * first failure, so a second failing endpoint on the same page is not hidden behind the first.
+ */
+function describeServerErrors(errors: readonly HttpErrorRecord[]): string {
+  const counts = new Map<string, number>();
+  for (const error of errors) {
+    const key = `${String(error.status)} ${error.url}`;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const entries = [...counts].map(([key, count]) =>
+    count === 1 ? key : `${key} (x${String(count)})`,
+  );
+  const listed = entries.slice(0, MAX_LISTED_SERVER_ERRORS);
+  const rest = entries.length - listed.length;
+  const detail = rest > 0 ? `${listed.join(', ')}, +${String(rest)} more` : listed.join(', ');
+  return summarise(errors.length, 'server error', detail);
+}
+
 /**
  * Evaluates `check` now and, for a non-zero window, again once the window has passed. The window
  * is counted from the page's last `load` (or from now when no page has loaded), so consecutive
@@ -214,10 +236,7 @@ async function executeStep(step: Step, ctx: StepContext): Promise<void> {
     case 'expect_no_server_errors':
       await observe(ctx, step.windowMs, () => {
         const errors = observations.serverErrors();
-        const first = errors[0];
-        return first === undefined
-          ? null
-          : summarise(errors.length, 'server error', `${String(first.status)} ${first.url}`);
+        return errors.length === 0 ? null : describeServerErrors(errors);
       });
       return;
     case 'expect_response': {

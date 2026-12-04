@@ -106,6 +106,18 @@ describe('runSpec', () => {
     expect(body).not.toContain(SECRET);
   }, 30_000);
 
+  it('names every failing endpoint in the server error message', async () => {
+    const result = await runSpec(pool, smoke('/calls-two-500'), options());
+    expect(result.status).toBe('failed');
+    expect(result.failedStepIndex).toBe(3);
+    const origin = seeded.app.origin;
+    // Distinct endpoints in order of first failure; the responses may arrive in either order.
+    const message = result.errorMessage ?? '';
+    expect(message.startsWith('3 server errors: ')).toBe(true);
+    expect(message).toContain(`500 ${origin}/api/fail (x2)`);
+    expect(message).toContain(`503 ${origin}/api/also-fails`);
+  }, 30_000);
+
   it('evaluates expect_response and expect_no_console_errors', async () => {
     const response = await runSpec(
       pool,
