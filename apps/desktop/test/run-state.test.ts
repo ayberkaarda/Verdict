@@ -145,6 +145,7 @@ describe('applyRunEvent', () => {
             partial: true,
             partialReason: 'cancelled',
             mode: 'quick',
+            target: { kind: 'managed', projectPath: '/work/shop' },
             startedAt: 1_000,
             finishedAt: 6_000,
             pages: [],

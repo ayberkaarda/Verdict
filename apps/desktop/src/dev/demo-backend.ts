@@ -3,10 +3,25 @@
  * `demo-run.ts` and plays its event stream on timers. Not used inside the desktop shell.
  */
 import type { RunBackend } from '../engine/run-backend';
-import type { RunEventEnvelope } from '../engine/run-events';
+import type { RunEventEnvelope, RunTarget } from '../engine/run-events';
 import type { RunStoreState } from '../engine/run-store';
 import type { StoreApi } from 'zustand/vanilla';
-import { DEMO_PROJECT_PATH, demoRunEvents, demoTrustStatus, type TimedEvent } from './demo-run';
+import {
+  DEMO_PROJECT_PATH,
+  DEMO_TARGET,
+  demoRunEvents,
+  demoTrustStatus,
+  type TimedEvent,
+} from './demo-run';
+
+/** Like the engine: an attach URL is shown without credentials, query or fragment. */
+function displayTarget(target: RunTarget): RunTarget {
+  if (target.kind === 'managed' || !URL.canParse(target.url)) {
+    return target;
+  }
+  const url = new URL(target.url);
+  return { ...target, url: `${url.protocol}//${url.host}${url.pathname}` };
+}
 
 export interface DemoBackendOptions {
   /** Playback speed; 1 is real time. */
@@ -26,6 +41,7 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
   const handlers = new Set<(envelope: RunEventEnvelope) => void>();
   const timers = new Map<string, ReturnType<typeof setTimeout>[]>();
   const started = new Map<string, number>();
+  const targets = new Map<string, RunTarget>();
   let nextRun = options.firstRunId ?? 42;
 
   const emit = (envelope: RunEventEnvelope) => {
@@ -57,13 +73,15 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       const runId = String(nextRun);
       nextRun += 1;
       const startedAt = Date.now();
-      const pending = demoRunEvents({ startedAt }).map(({ atMs, event }) =>
-        setTimeout(() => {
-          emit({ runId, event });
-        }, atMs / speed),
+      const pending = demoRunEvents({ startedAt, target: displayTarget(params.target) }).map(
+        ({ atMs, event }) =>
+          setTimeout(() => {
+            emit({ runId, event });
+          }, atMs / speed),
       );
       timers.set(runId, pending);
       started.set(runId, startedAt);
+      targets.set(runId, displayTarget(params.target));
       return Promise.resolve({ ok: true, runId });
     },
     cancelRun(runId) {
@@ -84,6 +102,7 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
               partial: true,
               partialReason: 'cancelled',
               mode: 'quick',
+              target: targets.get(runId) ?? DEMO_TARGET,
               startedAt,
               finishedAt: Date.now(),
               pages: [],

@@ -23,6 +23,7 @@ function finished(runId: string): RunEvent {
     partial: false,
     partialReason: null,
     mode: 'quick',
+    target: { kind: 'managed', projectPath: '/work/shop' },
     startedAt: 0,
     finishedAt: 5_000,
     pages: [],

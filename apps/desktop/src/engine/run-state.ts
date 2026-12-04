@@ -2,6 +2,7 @@ import type {
   FindingSummary,
   HealthScore,
   LogLevel,
+  PartialReason,
   RunEvent,
   RunMode,
   RunOutcome,
@@ -290,6 +291,8 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
         status: event.summary.status,
         partial: event.partial,
         summary: event.summary,
+        // The start parameters may carry a raw attach URL; the record keeps the display target.
+        target: event.summary.target,
         score: event.summary.score ?? next.score,
         lastEventMs: summaryDuration(event.summary),
         // Tests still marked running never got a result: the run ended under them.
@@ -370,7 +373,10 @@ const PARTIAL_REASON = {
   deadline: 'deadline reached',
   startup: 'app failed to start',
   cancelled: 'cancelled',
-} as const;
+  crawl_failed: 'crawl failed',
+  crawl_budget: 'crawl budget reached',
+  run_budget: 'run budget reached',
+} as const satisfies Record<PartialReason, string>;
 
 /** Why a run ended early, in a few words; `undefined` for a complete run. */
 export function endReason(run: RunState): string | undefined {

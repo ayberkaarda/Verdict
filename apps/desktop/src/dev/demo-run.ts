@@ -64,6 +64,8 @@ export interface DemoVariant {
   apiFails?: boolean;
   /** Wall-clock start, for the summary's timestamps. */
   startedAt?: number;
+  /** The summary's display target; the demo project by default. */
+  target?: RunTarget;
 }
 
 /** Score as SPEC §7 defines it, over what has finished so far (fixture only). */
@@ -109,7 +111,12 @@ function demoScore(
 }
 
 function summary(
-  init: { startedAt: number; durationMs: number; partial: boolean },
+  init: {
+    startedAt: number;
+    durationMs: number;
+    partial: boolean;
+    target?: RunTarget | undefined;
+  },
   rest: Partial<RunSummary>,
 ): RunSummary {
   return {
@@ -118,6 +125,7 @@ function summary(
     partial: init.partial,
     partialReason: null,
     mode: 'quick',
+    target: init.target ?? DEMO_TARGET,
     startedAt: init.startedAt,
     finishedAt: init.startedAt + init.durationMs,
     pages: [],
@@ -176,7 +184,7 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       type: 'run_finished',
       partial: true,
       summary: summary(
-        { startedAt, durationMs: 14_000, partial: true },
+        { startedAt, durationMs: 14_000, partial: true, target: variant.target },
         {
           partialReason: 'startup',
           diagnosis: ['api did not start: port 3001 is already in use (EADDRINUSE)'],
@@ -295,7 +303,7 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
     type: 'run_finished',
     partial: false,
     summary: summary(
-      { startedAt, durationMs: runDone + 1900, partial: false },
+      { startedAt, durationMs: runDone + 1900, partial: false, target: variant.target },
       {
         pages,
         tests: {

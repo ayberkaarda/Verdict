@@ -64,6 +64,32 @@ describe('run store', () => {
     expect(reloaded.getState().projects[0]?.path).toBe(DEMO_PROJECT_PATH);
   });
 
+  it('stores the redacted display target in History, never the attach URL the run started with', () => {
+    const storage = new MemoryStorage();
+    const store = createRunStore({ storage });
+    const seeded = 'http://user:hunter2@localhost:3000/login?token=SEEDED-TOKEN#frag';
+    const shown = { kind: 'attach', url: 'http://localhost:3000/login' } as const;
+    store.getState().begin({
+      runId: '43',
+      mode: 'quick',
+      target: { kind: 'attach', url: seeded },
+      startedAt: 0,
+    });
+    for (const { atMs, event } of demoRunEvents()) {
+      const reported =
+        event.type === 'run_finished'
+          ? { ...event, summary: { ...event.summary, runId: '43', target: shown } }
+          : event;
+      store.getState().receive({ runId: '43', event: reported }, atMs);
+    }
+    expect(store.getState().history[0]?.target).toEqual(shown);
+    const persisted = storage.getItem(storage.key(0) ?? '') ?? '';
+    expect(persisted).toContain('http://localhost:3000/login');
+    expect(persisted).not.toContain('SEEDED-TOKEN');
+    expect(persisted).not.toContain('hunter2');
+    expect(createRunStore({ storage }).getState().history[0]?.target).toEqual(shown);
+  });
+
   it('keeps at most five recent projects, most recent first', () => {
     const store = createRunStore();
     for (let index = 0; index < 7; index += 1) {

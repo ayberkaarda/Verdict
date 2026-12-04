@@ -22,6 +22,8 @@ export async function startRun(backend: RunBackend, params: RunStartParams): Pro
     throw new Error(result.message);
   }
   const { runId } = result;
+  // The live run shows what was started; `run_finished` replaces the target with the engine's
+  // redacted display target, and only that one reaches History and storage.
   runStore().getState().begin({
     runId,
     mode: params.mode,

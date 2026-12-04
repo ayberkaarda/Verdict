@@ -30,7 +30,8 @@ export type {
 
 /** What a run is pointed at (SPEC §4.6). */
 export type RunTarget =
-  { kind: 'managed'; projectPath: string } | { kind: 'attach'; url: string; projectPath?: string };
+  | { kind: 'managed'; projectPath: string }
+  | { kind: 'attach'; url: string; projectPath?: string | undefined };
 
 /** The outcome of one test as reported in `test_finished`. */
 export interface TestResultSummary {
@@ -64,8 +65,9 @@ export interface HealthScore {
 
 export type RunOutcome = 'completed' | 'cancelled' | 'failed';
 
-/** Why a completed run is partial. */
-export type PartialReason = 'deadline' | 'startup' | 'cancelled';
+/** Why a run is partial. */
+export type PartialReason =
+  'deadline' | 'startup' | 'cancelled' | 'crawl_failed' | 'crawl_budget' | 'run_budget';
 
 /** The final report of a run, complete or partial (the fields RunView and History use). */
 export interface RunSummary {
@@ -74,6 +76,11 @@ export interface RunSummary {
   partial: boolean;
   partialReason: PartialReason | null;
   mode: RunMode;
+  /**
+   * The target as it may be stored and shown: an attach URL without query, fragment or
+   * credentials, with secrets redacted. History keeps this one, never the start parameters.
+   */
+  target: RunTarget;
   startedAt: number;
   finishedAt: number;
   pages: { url: string; status: number | null; errors: number }[];
