@@ -7,3 +7,4 @@ export * from './domain/index.js';
 export const PROTOCOL_VERSION = 1;
 
 export const protocolVersionSchema = z.literal(PROTOCOL_VERSION);
+export * from './dsl/index.js';
