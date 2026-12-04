@@ -24,6 +24,12 @@ import {
 } from '../ai/planner.js';
 import { DEFAULT_IDLE_TIMEOUT_MS } from '../ai/providers/http.js';
 import type { LlmPurpose } from '../ai/provider.js';
+import {
+  analyzeGroup,
+  type AnalyzeOutcome,
+  type FailureContextInput,
+} from '../analysis/failure-analyzer.js';
+import type { SpecIdentity } from '../memory/types.js';
 import type { RedactionStream, Redactor } from '../security/redactor.js';
 import { SpecValidator } from '../testing/spec-validator.js';
 import { BUDGETS, type PhaseBudgets } from './budgets.js';
@@ -72,6 +78,8 @@ type Prepared =
   | {
       readonly status: 'ready';
       readonly planner: LlmBinding;
+      /** The analyzer role, or the planner when no analyzer can be used. */
+      readonly analyzer: LlmBinding;
       readonly maxTests: number;
     };
 
@@ -94,6 +102,17 @@ export interface PlanAndGenerateInput {
   readonly release: () => void;
   /** Tests the run can still accept under its one test cap (smoke and generated together). */
   readonly room: () => number;
+  /** Kept specs of the project: generated specs must not duplicate them (SPEC §3.4). */
+  readonly existingSpecs?: () => readonly SpecIdentity[];
+}
+
+/** One failure group for the analyzer role (SPEC §8.1). */
+export interface AnalyzeInput extends FailureContextInput {
+  /** The ANALYZING sub-budget and the run's work signal. */
+  readonly signal: AbortSignal;
+  readonly phaseMs: number;
+  /** `performance.now()` when ANALYZING started. */
+  readonly phaseStart: number;
 }
 
 /**
@@ -294,7 +313,8 @@ export class LlmRun {
       );
     }
     this.status = 'ready';
-    return { status: 'ready', planner, maxTests };
+    const analyzer = session.analyzer ?? planner;
+    return { status: 'ready', planner, analyzer, maxTests };
   }
 
   /**
@@ -506,6 +526,7 @@ export class LlmRun {
     const validator = new SpecValidator({
       routes: routes.map((path) => ({ path })),
       pages: pageUrls.map((requestedUrl) => ({ requestedUrl })),
+      existingSpecs: input.existingSpecs?.() ?? [],
     });
     let queued = 0;
     const result: GenerateResult = await this.generator.generate({
@@ -544,6 +565,43 @@ export class LlmRun {
       );
     }
     this.host.donePhase('generating');
+  }
+
+  /**
+   * Whether failure analysis can call a model now (SPEC §3.2): `ready` with the LLM ready and a
+   * call left on the counter. Never rejects.
+   */
+  async analysisAvailability(): Promise<'ready' | 'no_model' | 'no_calls'> {
+    if (this.prepared === null) return 'no_model';
+    const prepared = await this.prepared;
+    if (prepared.status !== 'ready' || this.status !== 'ready') return 'no_model';
+    return this.budget.remaining >= 1 ? 'ready' : 'no_calls';
+  }
+
+  /** The analyzer role's usage, for logs. */
+  async analyzerLabel(): Promise<string | null> {
+    if (this.prepared === null) return null;
+    const prepared = await this.prepared;
+    if (prepared.status !== 'ready') return null;
+    const { analyzer } = prepared;
+    return `${analyzer.profile.label}/${analyzer.target.model}`;
+  }
+
+  /**
+   * One `analyze_failure` call for a group the catalog did not explain, with the analyzer role
+   * (SPEC §8.1). Debited by the gate; recorded in `ai_runs`; its text is streamed as `llm_token`.
+   * Null when no model can be used: the caller takes the deterministic fallback.
+   */
+  async analyze(input: AnalyzeInput): Promise<AnalyzeOutcome | null> {
+    const prepared = this.prepared === null ? null : await this.prepared;
+    if (prepared?.status !== 'ready' || this.status !== 'ready') return null;
+    return analyzeGroup({
+      ...this.callContext(prepared.analyzer, input.signal, input.phaseMs, input.phaseStart),
+      group: input.group,
+      locations: input.locations,
+      excerpts: input.excerpts,
+      frameworkNotes: input.frameworkNotes,
+    });
   }
 
   private providerMessage(planner: LlmBinding, failure: LlmFailure): string {

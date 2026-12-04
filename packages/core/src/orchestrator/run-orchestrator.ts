@@ -1,7 +1,9 @@
 // RunOrchestrator (SPEC §3.1, §4.6, §4.7): drives one run through
-// IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING → RUNNING → REPORTING → DONE,
-// or ends it as CANCELLED / FAILED. Smoke specs run while the crawl is still going, planning starts
-// after the first five pages, and generated specs run as they stream in. It enforces the global deadline and the phase
+// IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING → RUNNING → ANALYZING →
+// REPORTING → DONE, or ends it as CANCELLED / FAILED. Kept specs run first (regression, SPEC §3.4),
+// smoke specs run while the crawl is still going, planning starts after the first five pages, and
+// generated specs run as they stream in. Every spec gets the flaky retry (SPEC §9.1) and self-heal
+// from its last passing fingerprints (SPEC §9.2); failures are analyzed after RUNNING (SPEC §8). It enforces the global deadline and the phase
 // sub-budgets, threads an AbortSignal through every stage, tears down only the processes it
 // started, and redacts every event before it is persisted or fanned out (SPEC §11.1).
 
@@ -16,6 +18,7 @@ import {
   isDiagnosticEvent,
   type AxeImpact,
   type Finding,
+  type FindingSummary,
   type HealthScore,
   type PartialReason,
   type RunEvent,
@@ -27,6 +30,7 @@ import {
   type RunOutcome,
   type RunPhase,
   type RunSummary,
+  type RegressionSummary,
   type RunTarget,
   type ServiceSummary,
   type Severity,
@@ -45,8 +49,10 @@ import {
   type LoginSpec,
 } from '../auth/bootstrap.js';
 import type { TestCredentials, TestCredentialSource } from '../auth/credentials.js';
+import type { HealRecord, StepFingerprint } from '../browser/index.js';
 import { defaultWorkerCount } from '../browser/pool.js';
 import type { DatabaseService } from '../db/database.js';
+import { SpecStore, type KeptSpec, type SpecIdentity } from '../memory/index.js';
 import { OriginSet } from '../network/origin-set.js';
 import {
   declineAll,
@@ -64,11 +70,13 @@ import {
   SMOKE_ACTION_TIMEOUT_MS,
   SMOKE_TEST_TIMEOUT_MS,
   pageErrorCount,
+  runWithRetry,
   type BrowserPool,
   type BrowserStage,
   type CrawledPage,
+  type RetriedSpecResult,
+  type RunnerFindingDraft,
   type SharedStorageState,
-  type SpecResult,
 } from './browser-stage.js';
 import {
   BUDGETS,
@@ -80,6 +88,7 @@ import {
   PLAN_AFTER_PAGES,
   type PhaseBudgets,
 } from './budgets.js';
+import { FailureAnalysis, type AnalysisCandidate } from './failure-analysis.js';
 import { LlmFallbackDeclined, LlmRun, type LlmRunHost } from './llm-run.js';
 import {
   acceptsConnection,
@@ -92,6 +101,7 @@ import {
   raceAbort,
   redactBySchema,
   redactDeep,
+  routeChecker,
   type AttachTarget,
 } from './run-helpers.js';
 import { RunStore, type EvidenceRecord, type PageRecord, type ResultRecord } from './run-store.js';
@@ -415,6 +425,8 @@ interface TrackedResult {
 interface QueuedSpec {
   readonly spec: TestSpec;
   settled: boolean;
+  /** A kept spec runs its current revision as stored (SPEC §3.4). */
+  readonly kept?: { readonly revisionId: string };
   /** The login's state, for a spec that requires authentication. */
   storageState?: SharedStorageState;
 }
@@ -466,6 +478,8 @@ class RunExecution {
   }[] = [];
   private readonly results: TrackedResult[] = [];
   private readonly slugs = new Set<string>();
+  /** Kept specs: they go to the first free worker (SPEC §3.4). */
+  private readonly keptQueue: QueuedSpec[] = [];
   private readonly smokeQueue: QueuedSpec[] = [];
   /** Generated specs; they go to the next free worker before smoke work. */
   private readonly llmQueue: QueuedSpec[] = [];
@@ -504,6 +518,22 @@ class RunExecution {
   private readonly plannedPages: PlannedPage[] = [];
   /** Requested and final URLs of crawled pages: where generated `goto` steps may go. */
   private readonly pageUrls: string[] = [];
+  private frameworks: readonly string[] = [];
+  /** Regression memory: kept specs, revisions, fingerprints and pending heals (SPEC §6). */
+  private readonly specStore: SpecStore;
+  /** Kept specs of the project, for the generator and validator (SPEC §3.4). */
+  private keptIdentities: readonly SpecIdentity[] = [];
+  /** Failed results waiting for ANALYZING. */
+  private readonly candidates: AnalysisCandidate[] = [];
+  private readonly findings: FindingSummary[] = [];
+  private readonly regression: { -readonly [K in keyof RegressionSummary]: number } = {
+    kept: 0,
+    healsPending: 0,
+    healsApplied: 0,
+    locatorUpdates: 0,
+    retired: 0,
+    flaky: 0,
+  };
 
   constructor(init: ExecutionInit) {
     this.init = init;
@@ -521,6 +551,7 @@ class RunExecution {
     ]);
     this.secrets = [...init.preflight.secrets];
     this.redactor = createRedactor({ dynamicSecrets: this.secrets });
+    this.specStore = new SpecStore(options.db, { now: init.now });
     const llmStage = options.stages.llm;
     this.llm = llmStage === undefined ? undefined : new LlmRun(llmStage, this.llmHost());
   }
@@ -671,6 +702,7 @@ class RunExecution {
     if (entryUrl === undefined) return;
     this.work.throwIfAborted();
     await this.crawlAndRun(entryUrl);
+    await this.analyzeFailures();
   }
 
   private async discover(paths: PathPolicy): Promise<void> {
@@ -685,6 +717,7 @@ class RunExecution {
       this.launchPlan = result.launchPlan;
       this.projectName = result.projectName;
       this.routes = result.routes;
+      this.frameworks = result.frameworks ?? [];
       if (result.cacheHit) this.cacheHits += 1;
       else this.cacheMisses += 1;
       this.init.store.updateProject(this.init.projectId, {
@@ -936,6 +969,8 @@ class RunExecution {
     const smokeInFlight = (): number =>
       [...this.inFlight].filter((item) => item.spec.origin !== 'llm').length;
     const next = (): QueuedSpec | undefined => {
+      const kept = this.keptQueue.shift();
+      if (kept !== undefined) return kept;
       const generated = this.llmQueue.shift();
       if (generated !== undefined) return generated;
       const limit = reserving() ? this.workers - 1 : this.workers;
@@ -1024,9 +1059,18 @@ class RunExecution {
         resolveAuth();
         return;
       }
-      (item.spec.origin === 'llm' ? this.llmQueue : this.smokeQueue).push(item);
+      if (item.kept !== undefined) this.keptQueue.push(item);
+      else (item.spec.origin === 'llm' ? this.llmQueue : this.smokeQueue).push(item);
       pump();
     };
+
+    // Regression first: the kept specs of the project run before any new spec (SPEC §3.4) and
+    // take their share of the one test cap.
+    for (const kept of this.loadKeptSpecs()) {
+      if (!admit(kept.spec)) continue;
+      this.regression.kept += 1;
+      route({ spec: kept.spec, settled: false, kept: { revisionId: kept.revisionId } });
+    }
 
     if (llm !== undefined) {
       void llm.ready().then((ready) => {
@@ -1055,6 +1099,7 @@ class RunExecution {
           validatorInput: () => ({ routes: this.routes, pageUrls: [...this.pageUrls] }),
           runSignal,
           room: () => Math.max(0, maxTests - this.acceptedTests),
+          existingSpecs: () => this.keptIdentities,
           enqueue: (spec, deferred) => {
             if (this.work.aborted || runSignal.aborted || !admit(spec)) return false;
             this.acceptedSpecs += 1;
@@ -1129,6 +1174,7 @@ class RunExecution {
       );
       for (const page of result.pages) onPage(page);
       if (result.cancelled && !this.work.aborted) this.crawlCutOff(runSignal);
+      else if (!result.cancelled) this.retireGoneRoutes();
     } catch (error) {
       if (this.work.aborted) {
         this.skipQueued('run stopped');
@@ -1160,6 +1206,7 @@ class RunExecution {
       );
     });
     const pending = (): boolean =>
+      this.keptQueue.length > 0 ||
       this.smokeQueue.length > 0 ||
       this.llmQueue.length > 0 ||
       this.deferred.length > 0 ||
@@ -1260,13 +1307,9 @@ class RunExecution {
       this.runningEntered = true;
       this.enterPhase('running');
     }
-    const safeSpec = redactBySchema(TestSpecSchema, spec, this.redactor);
-    const revisionId = this.init.store.recordSpec(
-      this.init.projectId,
-      safeSpec,
-      this.init.runId,
-      this.init.now(),
-    );
+    const revisionId = this.revisionFor(item);
+    // Self-heal starts from the last passing fingerprints of this revision (SPEC §9.2).
+    const healFingerprints = this.healFingerprints(spec, revisionId);
     // `test_started` means the spec holds a browser context, not that it waits for one.
     let started = false;
     const start = (): void => {
@@ -1274,11 +1317,11 @@ class RunExecution {
       started = true;
       this.emit({ type: 'test_started', testId: spec.slug, title: spec.title });
     };
-    let result: SpecResult | undefined;
+    let result: RetriedSpecResult | undefined;
     let failure: string | undefined;
     try {
       result = await raceAbort(
-        this.init.orchestrator.stages.browser.runSpec(onContext(pool, start), spec, {
+        runWithRetry(this.init.orchestrator.stages.browser, onContext(pool, start), spec, {
           baseUrl,
           originSet: this.origins,
           evidence,
@@ -1287,6 +1330,7 @@ class RunExecution {
           actionTimeoutMs: SMOKE_ACTION_TIMEOUT_MS,
           testTimeoutMs: SMOKE_TEST_TIMEOUT_MS,
           ...(item.storageState === undefined ? {} : { storageState: item.storageState }),
+          ...(healFingerprints.length === 0 ? {} : { healFingerprints }),
         }),
         signal,
       );
@@ -1298,7 +1342,7 @@ class RunExecution {
     item.settled = true;
     if (result === undefined) {
       this.recordResult(
-        spec,
+        item,
         revisionId,
         emptyResult(signal.aborted ? 'skipped' : 'failed', failure ?? null),
         [],
@@ -1306,7 +1350,7 @@ class RunExecution {
       return;
     }
     this.recordResult(
-      spec,
+      item,
       revisionId,
       {
         status: result.status,
@@ -1316,7 +1360,74 @@ class RunExecution {
         actionHistory: result.actionHistory,
       },
       result.evidence.map(({ kind, path }) => ({ kind, pathOrJson: path })),
+      { result, baseUrl },
     );
+  }
+
+  /** The revision a queued spec executes: a kept spec's current one, or the upserted spec's. */
+  private revisionFor(item: QueuedSpec): string {
+    if (item.kept !== undefined) return item.kept.revisionId;
+    return this.init.store.recordSpec(
+      this.init.projectId,
+      redactBySchema(TestSpecSchema, item.spec, this.redactor),
+      this.init.runId,
+      this.init.now(),
+    );
+  }
+
+  /** The last passing fingerprint of every locator step of the revision (SPEC §9.2). */
+  private healFingerprints(spec: TestSpec, revisionId: string): StepFingerprint[] {
+    const out: StepFingerprint[] = [];
+    try {
+      spec.steps.forEach((step, stepIndex) => {
+        if (!('target' in step)) return;
+        const fingerprint = this.specStore.fingerprintFor(revisionId, stepIndex);
+        if (fingerprint !== null) out.push({ stepIndex, fingerprint });
+      });
+    } catch {
+      // No history to heal from; the spec runs as written.
+    }
+    return out;
+  }
+
+  /** Kept specs of the project in scheduling order; never throws (SPEC §3.4). */
+  private loadKeptSpecs(): KeptSpec[] {
+    try {
+      const kept = this.specStore.keptSpecsFor(this.init.projectId);
+      this.keptIdentities = kept.map(({ spec }) => ({
+        slug: spec.slug,
+        title: spec.title,
+        steps: spec.steps,
+      }));
+      if (kept.length > 0) {
+        this.log('info', `${String(kept.length)} kept spec(s) run first as regression tests`);
+      }
+      return kept;
+    } catch (error) {
+      this.log('warn', `kept specs could not be loaded: ${message(error)}`);
+      return [];
+    }
+  }
+
+  /**
+   * Retires specs whose `goto` path no longer matches a discovered route or a crawled page
+   * (SPEC §3.4). Only after a complete crawl of a project whose routes were discovered.
+   */
+  private retireGoneRoutes(): void {
+    if (this.routes.length === 0) return;
+    try {
+      const changes = this.specStore.retireMissingRoutes(
+        this.init.projectId,
+        routeChecker(this.routes, this.pageUrls),
+        this.init.runId,
+      );
+      if (changes.length > 0) {
+        this.regression.retired += changes.length;
+        this.log('info', `${String(changes.length)} spec(s) retired: their route is gone`);
+      }
+    } catch (error) {
+      this.log('warn', `retiring specs of vanished routes failed: ${message(error)}`);
+    }
   }
 
   /** The crawl stopped at its own sub-budget or at the run budget: the report is partial. */
@@ -1335,6 +1446,7 @@ class RunExecution {
    */
   private skipQueued(reason: string): number {
     const pending = [
+      ...this.keptQueue.splice(0),
       ...this.smokeQueue.splice(0),
       ...this.llmQueue.splice(0),
       ...this.deferred.splice(0),
@@ -1352,34 +1464,57 @@ class RunExecution {
   private skipItem(item: QueuedSpec, reason: string): boolean {
     if (item.settled) return false;
     item.settled = true;
-    const revisionId = this.init.store.recordSpec(
-      this.init.projectId,
-      redactBySchema(TestSpecSchema, item.spec, this.redactor),
-      this.init.runId,
-      this.init.now(),
-    );
-    this.recordResult(item.spec, revisionId, emptyResult('skipped', reason), []);
+    this.recordResult(item, this.revisionFor(item), emptyResult('skipped', reason), []);
     return true;
   }
 
+  /**
+   * Persists one result through the regression memory (lifecycle, fingerprints of a passing
+   * result, heal routing, SPEC §6, §9.2), its evidence, a flaky retry's `runner` finding
+   * (SPEC §9.1), and queues a failure for ANALYZING.
+   */
   private recordResult(
-    spec: TestSpec,
+    item: QueuedSpec,
     revisionId: string,
     raw: ResultRecord,
     evidence: readonly EvidenceRecord[],
+    run?: { readonly result: RetriedSpecResult; readonly baseUrl: string },
   ): void {
+    const { spec } = item;
     const result = redactDeep(raw, this.redactor);
-    const resultId = this.init.store.insertResult(this.init.runId, revisionId, result);
-    if (evidence.length > 0) {
-      this.init.store.insertEvidence(
-        this.init.runId,
-        'result',
-        resultId,
-        redactDeep(evidence, this.redactor),
-      );
+    const retried = run?.result;
+    const stored = this.storeResult(revisionId, result, retried);
+    const resultId = stored.resultId;
+    const evidenceIds =
+      evidence.length > 0
+        ? this.init.store.insertEvidence(
+            this.init.runId,
+            'result',
+            resultId,
+            redactDeep(evidence, this.redactor),
+          )
+        : [];
+    if (result.status !== 'skipped' && spec.origin === 'llm' && item.kept === undefined) {
+      this.executedSpecs += 1;
     }
-    if (result.status !== 'skipped' && spec.origin === 'llm') this.executedSpecs += 1;
     this.results.push({ priority: spec.priority, status: result.status });
+
+    let note: string | undefined;
+    if (stored.heal === 'pending') {
+      this.regression.healsPending += 1;
+      note = 'passed with heal (pending approval)';
+    } else if (stored.heal === 'revision') {
+      this.regression.healsApplied += 1;
+      note = 'passed with heal (new revision)';
+    } else if (retried?.locatorUpdate !== undefined && retried.locatorUpdate !== null) {
+      this.regression.locatorUpdates += 1;
+      note = 'locator update needed';
+    }
+    if (result.status === 'flaky') {
+      this.regression.flaky += 1;
+      note ??= 'flaky: passed on retry';
+    }
+    if (stored.retired) this.regression.retired += 1;
     this.emit({
       type: 'test_finished',
       testId: spec.slug,
@@ -1390,10 +1525,196 @@ class RunExecution {
         durationMs: result.durationMs,
         failedStepIndex: result.failedStepIndex,
         errorMessage: result.errorMessage,
+        ...(retried === undefined || retried.attempts === 1 ? {} : { attempts: retried.attempts }),
+        ...(stored.heal === null ? {} : { heal: stored.heal }),
+        ...(note === undefined ? {} : { note }),
       },
     });
+
+    if (retried?.runnerFinding !== null && retried?.runnerFinding !== undefined) {
+      const paths = new Map<string, string>();
+      evidence.forEach((row, index) => {
+        const id = evidenceIds[index];
+        if (id !== undefined) paths.set(row.pathOrJson, id);
+      });
+      this.reportFinding(runnerFinding(this.init.runId, resultId, retried.runnerFinding, paths));
+    }
+    if (
+      run !== undefined &&
+      (result.status === 'failed' || result.status === 'timeout') &&
+      !run.result.cancelled
+    ) {
+      const target = specTarget(spec, run.baseUrl);
+      this.candidates.push({
+        resultId,
+        spec,
+        result: run.result,
+        evidence: evidence.flatMap((row, index) => {
+          const id = evidenceIds[index];
+          return id === undefined ? [] : [{ id, kind: row.kind, path: row.pathOrJson }];
+        }),
+        target: target ?? run.result.finalUrl,
+        urlPath: pathOf(target ?? run.result.finalUrl) ?? '/',
+      });
+    }
     this.score = this.computeScore();
     this.emit({ type: 'score_updated', score: this.score });
+  }
+
+  /**
+   * Stores the result with `SpecStore.recordResult`. A heal or fingerprint the store refuses (for
+   * example a locator the redactor changed) is dropped rather than losing the result.
+   */
+  private storeResult(
+    revisionId: string,
+    result: ResultRecord,
+    retried: RetriedSpecResult | undefined,
+  ): { resultId: string; heal: 'pending' | 'revision' | null; retired: boolean } {
+    const base = {
+      status: result.status,
+      attempts: retried?.attempts ?? 1,
+      durationMs: result.durationMs,
+      failedStepIndex: result.failedStepIndex,
+      errorMessage: result.errorMessage,
+      actionHistory: result.actionHistory,
+    };
+    const passed = result.status === 'passed' || result.status === 'flaky';
+    const heals = passed && retried?.healed === true ? (retried.heals ?? []) : [];
+    const fingerprints = passed ? (retried?.fingerprints ?? []) : [];
+    const attempts: [readonly HealRecord[], readonly StepFingerprint[]][] = [
+      [heals, fingerprints],
+      [[], fingerprints],
+      [[], []],
+    ];
+    for (const [healedSteps, prints] of attempts) {
+      try {
+        const recorded = this.specStore.recordResult(
+          this.init.runId,
+          revisionId,
+          {
+            ...base,
+            healedSteps: healedSteps.map((heal) => ({ ...heal, matched: [...heal.matched] })),
+          },
+          prints,
+        );
+        if (recorded.statusChange?.toStatus === 'retired') {
+          this.log('info', `a spec was retired after repeated failures`);
+        }
+        return {
+          resultId: recorded.resultId,
+          heal: recorded.heal?.kind ?? null,
+          retired: recorded.statusChange?.toStatus === 'retired',
+        };
+      } catch (error) {
+        if (healedSteps.length > 0 || prints.length > 0) continue;
+        this.log('warn', `the result could not be stored with its history: ${message(error)}`);
+        break;
+      }
+    }
+    return {
+      resultId: this.init.store.insertResult(this.init.runId, revisionId, result),
+      heal: null,
+      retired: false,
+    };
+  }
+
+  /** Emits and persists a finding and lists it in the summary. */
+  private reportFinding(raw: Finding, location = 'unknown'): void {
+    // Only JSON values are stored in `critic_json`.
+    const finding: Finding = {
+      ...raw,
+      critic: JSON.parse(JSON.stringify(raw.critic ?? null)) as Finding['critic'],
+    };
+    const event = this.emit({ type: 'finding', finding });
+    if (event.type !== 'finding') return;
+    const emitted = event.finding;
+    this.safely(() => {
+      this.init.store.insertFinding(emitted);
+    });
+    this.findings.push({
+      id: emitted.id,
+      source: emitted.source,
+      severity: emitted.severity,
+      category: emitted.category,
+      confidence: emitted.confidence,
+      title: emitted.title,
+      location: this.redactor.redact(location),
+      patchStatus: emitted.patchStatus,
+      resultId: emitted.resultId,
+      target: emitted.target,
+    });
+  }
+
+  // ---------------------------------------------------------------- analyzing
+
+  /**
+   * ANALYZING (SPEC §4.7, §8.1): groups the failed results, diagnoses them with the catalog,
+   * maps their stacks, sends only unexplained groups to the analyzer model while calls are left,
+   * and reports each finding as it is made. Bounded by the analyze sub-budget and the deadline.
+   */
+  private async analyzeFailures(): Promise<void> {
+    const candidates = this.candidates.splice(0);
+    if (candidates.length === 0) {
+      this.skipPhase('analyzing');
+      return;
+    }
+    this.enterPhase('analyzing');
+    const signal = this.phaseSignal(this.budgets.analyzeMs);
+    const llm = this.llm;
+    const analysis = new FailureAnalysis({
+      runId: this.init.runId,
+      redactor: () => this.redactor,
+      log: (level, text) => {
+        this.log(level, text);
+      },
+      insertEvidence: (resultId, items) => {
+        try {
+          return this.init.store.insertEvidence(
+            this.init.runId,
+            'result',
+            resultId,
+            redactDeep(items, this.redactor),
+          );
+        } catch {
+          return [];
+        }
+      },
+      report: (finding, location) => {
+        this.reportFinding(finding, location);
+      },
+      analyze: async (input) => (llm === undefined ? null : await llm.analyze(input)),
+      analysisAvailability: async () =>
+        llm === undefined ? 'no_model' : await llm.analysisAvailability(),
+      services: () => {
+        try {
+          return this.app?.output?.() ?? [];
+        } catch {
+          return [];
+        }
+      },
+      paths: this.init.preflight.paths,
+      origins: this.origins,
+      loopbackOnly: this.init.preflight.attach?.loopback ?? true,
+      frameworks: this.frameworks,
+    });
+    try {
+      const outcome = await analysis.run(candidates, signal, this.budgets.analyzeMs);
+      this.log(
+        'info',
+        `analyzed ${String(outcome.groups)} failure group(s): ${String(outcome.catalog)} by the known-failure catalog, ${String(outcome.llm)} by the analyzer model, ${String(outcome.evidenceOnly)} from evidence only`,
+      );
+      if (outcome.notAnalyzed > 0 && !this.work.aborted) {
+        const text = `analysis stopped at its ${seconds(this.budgets.analyzeMs)} budget; ${String(outcome.notAnalyzed)} failure group(s) not analyzed`;
+        this.incomplete = true;
+        this.diagnosis.push(text);
+        this.log('warn', text);
+      }
+    } catch (error) {
+      if (this.work.aborted) throw error;
+      this.log('warn', `failure analysis failed: ${message(error)}`);
+    }
+    this.work.throwIfAborted();
+    this.donePhase('analyzing', llm?.info());
   }
 
   private recordPage(raw: CrawledPage): void {
@@ -1437,15 +1758,7 @@ class RunExecution {
     if (page.axeStatus === 'ok') {
       const screenshot = evidenceIds[rows.findIndex((row) => row.kind === 'screenshot')];
       const finding = a11yFinding(this.init.runId, id, page, screenshot);
-      if (finding !== null) {
-        const event = this.emit({ type: 'finding', finding });
-        if (event.type === 'finding') {
-          const emitted = event.finding;
-          this.safely(() => {
-            this.init.store.insertFinding(emitted);
-          });
-        }
-      }
+      if (finding !== null) this.reportFinding(finding);
     }
     // Every page changes the stability denominator and may add a page error; a scanned one
     // also counts toward the a11y score (SPEC §7). Scanned or not, the score is recomputed.
@@ -1552,6 +1865,8 @@ class RunExecution {
       error: errorText,
       metrics: { ...metrics, totalMs: finishedAt - this.init.startedAt },
       ...(this.llm === undefined ? {} : { llm: this.llm.info() }),
+      findings: [...this.findings],
+      regression: { ...this.regression },
     };
     this.setPhase(terminal);
     this.emit({ type: 'phase', phase: terminal, status: 'done', elapsedMs: this.elapsed() });
@@ -1947,6 +2262,50 @@ function pagePath(url: string): string {
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 3)}...` : text;
+}
+
+/** The URL of the page a spec tests: its last `goto`, on the entry origin. */
+function specTarget(spec: TestSpec, baseUrl: string): string | null {
+  const goto = spec.steps.filter((step) => step.action === 'goto').at(-1);
+  if (goto?.action !== 'goto' || !URL.canParse(goto.path, baseUrl)) return null;
+  return new URL(goto.path, baseUrl).href;
+}
+
+function pathOf(url: string | null): string | null {
+  return url !== null && URL.canParse(url) ? new URL(url).pathname : null;
+}
+
+/**
+ * The flaky retry's `runner` finding (SPEC §9.1), owned by its result. Observations cite the
+ * stored evidence rows of the files the runner named; without one they cite the result itself.
+ */
+function runnerFinding(
+  runId: string,
+  resultId: string,
+  draft: RunnerFindingDraft,
+  evidenceByPath: ReadonlyMap<string, string>,
+): Finding {
+  const { observations, ...rest } = draft;
+  return {
+    ...rest,
+    id: randomUUID(),
+    runId,
+    resultId,
+    pageId: null,
+    observations: observations.map((observation) => {
+      const ids = [
+        ...new Set(
+          observation.evidencePaths
+            .map((path) => evidenceByPath.get(path))
+            .filter((id): id is string => id !== undefined),
+        ),
+      ].slice(0, 5);
+      return {
+        text: observation.text,
+        evidenceIds: ids.length > 0 ? ids : [`result:${resultId}`],
+      };
+    }),
+  };
 }
 
 function emptyResult(status: ResultRecord['status'], errorMessage: string | null): ResultRecord {
