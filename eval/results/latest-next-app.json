@@ -1,0 +1,32 @@
+{
+  "fixture": "next-app",
+  "date": "2026-12-04",
+  "ok": true,
+  "error": null,
+  "runStatus": "completed",
+  "partial": false,
+  "score": {
+    "seeded": 4,
+    "detected": [
+      "next-page-error-crash",
+      "next-server-error-orders",
+      "next-broken-link-spring-sale",
+      "next-a11y-about"
+    ],
+    "missed": [],
+    "falsePositives": []
+  },
+  "times": {
+    "totalMs": 12958,
+    "firstDiagnosticMs": 23,
+    "phaseMs": {
+      "discovering": 20,
+      "starting_app": 2499,
+      "crawling": 5424,
+      "running": 8544,
+      "reporting": 230
+    },
+    "wallMs": 14189
+  },
+  "eventTail": []
+}
