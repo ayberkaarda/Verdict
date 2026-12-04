@@ -44,3 +44,5 @@ export interface EngineInfo {
 export function getEngineInfo(): EngineInfo {
   return { name: 'verdict-engine', protocolVersion: PROTOCOL_VERSION };
 }
+
+export * from './network/index.js';
