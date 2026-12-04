@@ -413,3 +413,47 @@
     animation: pulse-soft 1.6s ease-in-out infinite;
   }
 }
+
+@layer components {
+  /* Settings section nav and profile rows: colour-only hover, like the rail. */
+  .section-link {
+    color: var(--color-text-2);
+    transition:
+      background-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .section-link[aria-current='true'] {
+    background-color: var(--color-bg-3);
+    color: var(--color-text);
+    font-weight: 600;
+  }
+  .profile-row {
+    cursor: pointer;
+    transition:
+      background-color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease;
+  }
+  .danger-link {
+    color: var(--color-failed);
+    cursor: pointer;
+    border-radius: 2px;
+    transition: color var(--duration-hover) ease;
+  }
+  .consent-check {
+    transition:
+      background-color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .section-link:hover:not([aria-current='true']) {
+      background-color: var(--color-bg-2);
+      color: var(--color-text);
+    }
+    .profile-row:hover:not([aria-current='true']) {
+      background-color: var(--color-bg-2);
+    }
+    .danger-link:hover {
+      color: color-mix(in srgb, var(--color-failed) 80%, white);
+    }
+  }
+}
