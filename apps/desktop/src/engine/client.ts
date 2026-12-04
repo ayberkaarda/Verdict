@@ -47,3 +47,16 @@ export function onEngineEvent(handler: (event: EngineNotification) => void): Pro
     handler(event.payload);
   });
 }
+
+/**
+ * Calls an engine method that the shared contract does not describe yet. Used only by the run
+ * adapter (`run-backend.ts`) until the `engine.run.*` and `engine.workspace.*` methods land in
+ * `@verdict/shared`; then it is replaced by `engineCall`. The engine still validates params.
+ */
+export async function engineCallUnchecked(method: string, params: unknown): Promise<unknown> {
+  try {
+    return await invoke<unknown>('engine_call', { method, params });
+  } catch (error) {
+    throw new EngineCallError(toEngineCallFailure(error));
+  }
+}
