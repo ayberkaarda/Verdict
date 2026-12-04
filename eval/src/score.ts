@@ -1,5 +1,13 @@
 import type { RunEvent } from '@verdict/shared';
-import type { FalsePositive, Score, SeededBug, Signal } from './types.js';
+import type {
+  FalsePositive,
+  FindingFacts,
+  Score,
+  SeededBug,
+  Signal,
+  SignalKind,
+  SignalSource,
+} from './types.js';
 
 const PATH_PATTERN = /\/[\w\-./]*/;
 
@@ -22,8 +30,9 @@ function apiPath(bug: SeededBug): string | null {
   return /(?:^|\s)(\/api\/[\w\-/]+)/.exec(bug.detail)?.[1] ?? null;
 }
 
-function classify(message: string): Signal['kind'][] {
-  const kinds: Signal['kind'][] = [];
+function classify(message: string): SignalKind[] {
+  const kinds: SignalKind[] = [];
+  if (message.includes('ECONNREFUSED')) kinds.push('connection');
   if (/page error/i.test(message)) kinds.push('page_error');
   if (/server error|\bstatus 5\d\d\b|\b5\d\d\s+https?:/i.test(message)) kinds.push('server_error');
   if (/status 4\d\d/i.test(message)) kinds.push('broken_link');
@@ -31,7 +40,7 @@ function classify(message: string): Signal['kind'][] {
   return kinds.length > 0 ? kinds : ['other'];
 }
 
-const FINDING_KIND: Readonly<Record<string, Signal['kind']>> = {
+const FINDING_KIND: Readonly<Record<string, SignalKind>> = {
   a11y: 'a11y',
   backend: 'server_error',
   frontend: 'page_error',
@@ -53,25 +62,54 @@ export function extractSignals(events: readonly RunEvent[]): Signal[] {
         const path = testPath.get(event.testId);
         if (path === undefined || (status !== 'failed' && status !== 'timeout')) break;
         const text = errorMessage ?? status;
-        for (const kind of classify(text)) signals.push({ kind, path, text });
+        for (const kind of classify(text)) signals.push({ kind, path, text, source: 'smoke' });
         break;
       }
       case 'page_discovered': {
         const path = pathOf(event.url);
         if (path === null) break;
         if (event.status >= 500) {
-          signals.push({ kind: 'server_error', path, text: `page status ${String(event.status)}` });
+          signals.push({
+            kind: 'server_error',
+            path,
+            text: `page status ${String(event.status)}`,
+            source: 'smoke',
+          });
         } else if (event.status >= 400) {
-          signals.push({ kind: 'broken_link', path, text: `page status ${String(event.status)}` });
+          signals.push({
+            kind: 'broken_link',
+            path,
+            text: `page status ${String(event.status)}`,
+            source: 'smoke',
+          });
         }
         break;
       }
       case 'finding': {
         const { finding } = event;
-        const kind = FINDING_KIND[finding.category] ?? 'other';
+        const facts: FindingFacts = {
+          source: finding.source,
+          ruleId: finding.ruleId,
+          title: finding.title,
+          patchStatus: finding.patchStatus,
+          confidence: finding.confidence,
+          files: finding.files,
+          observationTexts: finding.observations.map((observation) => observation.text),
+          critic: finding.critic,
+        };
+        const everything = [finding.title, ...facts.observationTexts].join('\n');
+        const kind: SignalKind =
+          /econnrefused/i.test(finding.ruleId ?? '') || everything.includes('ECONNREFUSED')
+            ? 'connection'
+            : (FINDING_KIND[finding.category] ?? 'other');
         const fromTarget = finding.target === null ? null : pathOf(finding.target);
         const path = fromTarget ?? PATH_PATTERN.exec(finding.title)?.[0] ?? null;
-        if (path !== null) signals.push({ kind, path, text: finding.title });
+        if (path !== null) {
+          const source: SignalSource = ['runner', 'catalog', 'llm'].includes(finding.source)
+            ? (finding.source as SignalSource)
+            : 'other';
+          signals.push({ kind, path, text: finding.title, source, finding: facts });
+        }
         break;
       }
       default:
@@ -90,7 +128,14 @@ function matches(bug: SeededBug, signal: Signal): boolean {
   return api === null || !listed || signal.text.includes(api);
 }
 
-export function scoreSignals(bugs: readonly SeededBug[], signals: readonly Signal[]): Score {
+/** The signals that evidence one bug (same rules as detection). */
+export function signalsFor(bug: SeededBug, signals: readonly Signal[]): Signal[] {
+  return signals.filter((signal) => matches(bug, signal));
+}
+
+/** Scores the default run: scenario-only manifest entries are not part of it. */
+export function scoreSignals(allBugs: readonly SeededBug[], signals: readonly Signal[]): Score {
+  const bugs = allBugs.filter((bug) => bug.scenario === undefined);
   const detected: string[] = [];
   const missed: string[] = [];
   for (const bug of bugs) {

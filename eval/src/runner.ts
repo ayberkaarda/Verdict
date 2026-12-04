@@ -14,9 +14,23 @@ export interface CliRun {
 
 const RUN_TIMEOUT_MS = 8 * 60_000;
 
+export interface RunOptions {
+  /** Keeps state between runs: the folder is used as is and never deleted here. */
+  readonly dataDir?: string;
+  /** Extra environment for the CLI, inherited by the fixture's services. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Extra CLI arguments (for example `--planner`). */
+  readonly args?: readonly string[];
+}
+
 /** Runs the built CLI against a fixture and collects its NDJSON event stream. */
-export async function runCli(root: string, fixtureDir: string): Promise<CliRun> {
-  const dataDir = await mkdtemp(join(tmpdir(), 'verdict-eval-'));
+export async function runCli(
+  root: string,
+  fixtureDir: string,
+  options: RunOptions = {},
+): Promise<CliRun> {
+  const ownDataDir = options.dataDir === undefined;
+  const dataDir = options.dataDir ?? (await mkdtemp(join(tmpdir(), 'verdict-eval-')));
   const started = Date.now();
   const events: RunEvent[] = [];
   const stderrLines: string[] = [];
@@ -34,8 +48,14 @@ export async function runCli(root: string, fixtureDir: string): Promise<CliRun> 
         '--yes',
         '--data-dir',
         dataDir,
+        ...(options.args ?? []),
       ],
-      { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+      {
+        cwd: root,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, ...options.env },
+      },
     );
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -85,9 +105,11 @@ export async function runCli(root: string, fixtureDir: string): Promise<CliRun> 
       wallMs: Date.now() - started,
     };
   } finally {
-    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(
-      () => undefined,
-    );
+    if (ownDataDir) {
+      await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(
+        () => undefined,
+      );
+    }
   }
 }
 
