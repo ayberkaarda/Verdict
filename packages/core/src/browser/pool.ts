@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext } from 'playwright';
 import {
@@ -24,6 +25,26 @@ export interface BrowserPoolOptions {
   readonly userDataDir?: string;
   /** Aborting closes the browser; pending and running `withContext` calls reject. */
   readonly signal: AbortSignal;
+  /**
+   * Host name -> verified address. The browser's resolver maps each name to its address
+   * (`--host-resolver-rules`), so its own connections, WebSockets included, cannot follow a DNS
+   * change to another address.
+   */
+  readonly hostPins?: Readonly<Record<string, string>>;
+}
+
+const PIN_HOST = /^[a-z0-9](?:[a-z0-9-]{0,62}\.)*[a-z0-9-]{0,63}$/i;
+
+/** Chromium arguments for `hostPins`; refuses anything that is not a host name and an address. */
+export function hostPinArgs(pins: Readonly<Record<string, string>> | undefined): string[] {
+  const rules: string[] = [];
+  for (const [host, address] of Object.entries(pins ?? {})) {
+    if (!PIN_HOST.test(host) || isIP(address) === 0) {
+      throw new Error(`not a host pin: ${host} -> ${address}`);
+    }
+    rules.push(`MAP ${host} ${isIP(address) === 6 ? `[${address}]` : address}`);
+  }
+  return rules.length === 0 ? [] : [`--host-resolver-rules=${rules.join(', ')}`];
 }
 
 export interface WithContextOptions {
@@ -174,8 +195,10 @@ export function defaultWorkerCount(cpus: number): number {
 export async function createBrowserPool(opts: BrowserPoolOptions): Promise<BrowserPool> {
   if (opts.signal.aborted) throw new CancelledError();
   const workers = Math.max(1, Math.floor(opts.workers));
+  const args = hostPinArgs(opts.hostPins);
   const browser = await chromium.launch({
     headless: opts.headless,
+    ...(args.length === 0 ? {} : { args }),
     ...(opts.userDataDir === undefined
       ? {}
       : {
