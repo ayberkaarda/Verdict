@@ -1,0 +1,220 @@
+import { useState } from 'react';
+import { errorMessage, useBackend } from '../app/backend';
+import { useNav } from '../app/nav';
+import { Button } from '../components/Button';
+import { HealthPanel } from '../components/HealthPanel';
+import { BackIcon, PlayIcon, StopIcon } from '../components/icons';
+import { LiveLog } from '../components/LiveLog';
+import { PhaseBar } from '../components/PhaseBar';
+import { ServiceChip, StatusChip, Tag } from '../components/primitives';
+import { TestTable } from '../components/TestTable';
+import { type RunState, elapsedMs, endReason, projectNameOf } from '../engine/run-state';
+import { useRunStore } from '../engine/run-store';
+import { clock, runLabel, wallTime } from '../ui/format';
+import { modeInfo } from '../ui/modes';
+import type { DisplayStatus } from '../ui/status-style';
+import { useNow } from '../ui/use-now';
+
+/** RunView: the current run live, or a finished run from History read-only. */
+export function RunViewScreen() {
+  const historyRunId = useNav((state) => state.historyRunId);
+  const current = useRunStore((state) => state.current);
+  const fromHistory = useRunStore((state) =>
+    historyRunId === null ? undefined : state.history.find((run) => run.runId === historyRunId),
+  );
+  const run = historyRunId === null ? current : (fromHistory ?? null);
+
+  if (run === null) {
+    return <NoRun />;
+  }
+  return <RunView run={run} readOnly={historyRunId !== null} />;
+}
+
+function NoRun() {
+  const go = useNav((state) => state.go);
+  return (
+    <div className="grid min-h-[70vh] place-items-center px-6 py-14">
+      <div className="max-w-[420px] text-center">
+        <h1 className="text-title font-semibold tracking-[-0.01em]">No run yet</h1>
+        <p className="mt-2 text-text-2">
+          Pick a project or attach to a running app on the Dashboard, then run Verdict. The run
+          shows up here while it happens.
+        </p>
+        <Button
+          variant="primary"
+          className="mt-6"
+          icon={<BackIcon />}
+          onClick={() => {
+            go('dashboard');
+          }}
+        >
+          Go to Dashboard
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+const OUTCOME: Record<
+  Exclude<RunState['status'], 'running'>,
+  { status: DisplayStatus; label: string }
+> = {
+  completed: { status: 'passed', label: 'Completed' },
+  cancelled: { status: 'skipped', label: 'Cancelled' },
+  failed: { status: 'failed', label: 'Failed' },
+};
+
+function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
+  const backend = useBackend();
+  const go = useNav((state) => state.go);
+  const live = run.status === 'running';
+  const now = useNow(live);
+  const elapsed = elapsedMs(run, now);
+  const mode = modeInfo(run.mode);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  const cancel = async () => {
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      await backend.cancelRun(run.runId);
+    } catch (error) {
+      setCancelError(errorMessage(error));
+      setCancelling(false);
+    }
+  };
+
+  const attach = run.target.kind === 'attach';
+  const reason = endReason(run);
+  const meta = [
+    `Started ${wallTime(run.startedAt)}`,
+    projectNameOf(run.target),
+    'no model (Phase 1)',
+  ];
+  const outcome =
+    run.status === 'running'
+      ? undefined
+      : run.partial && run.status === 'completed'
+        ? { status: 'flaky' as const, label: 'Partial' }
+        : OUTCOME[run.status];
+
+  return (
+    <div className="flex min-h-full flex-col px-6 pt-6 pb-6" data-testid="run-view">
+      <div className="flex flex-wrap items-start justify-between gap-x-8 gap-y-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-title font-semibold tracking-[-0.01em]">
+              Run {runLabel(run.runId)}
+            </h1>
+            <Tag>{mode.label}</Tag>
+            <Tag>{attach ? 'Attach' : 'Managed launch'}</Tag>
+            {readOnly ? <Tag>Read-only</Tag> : null}
+          </div>
+          <p className="mt-1.5 text-small text-text-3">{meta.join(' · ')}</p>
+          {reason === undefined || run.status === 'cancelled' ? null : (
+            <p className="mt-1 text-small text-warn">Ended early: {reason}</p>
+          )}
+        </div>
+        <div className="flex items-center gap-6">
+          <div className="text-right">
+            <p
+              className="font-mono tabular-nums"
+              aria-label={`Elapsed ${clock(elapsed)} of ${clock(mode.totalMs)}`}
+            >
+              <span className="text-[22px] leading-7 font-medium text-text">{clock(elapsed)}</span>
+              <span className="text-[15px] text-text-3"> / {clock(mode.totalMs)}</span>
+            </p>
+            <p className="text-small text-text-3">
+              {live ? `elapsed of ${mode.label} budget` : `run time of ${mode.label} budget`}
+            </p>
+          </div>
+          {live ? (
+            <Button
+              variant="danger"
+              icon={<StopIcon />}
+              busy={cancelling}
+              onClick={() => {
+                void cancel();
+              }}
+              data-testid="cancel-run"
+            >
+              Cancel run
+            </Button>
+          ) : (
+            <div className="flex items-center gap-3">
+              {outcome === undefined ? null : (
+                <StatusChip status={outcome.status}>{outcome.label}</StatusChip>
+              )}
+              {readOnly ? (
+                <Button
+                  variant="secondary"
+                  icon={<BackIcon />}
+                  onClick={() => {
+                    go('history');
+                  }}
+                >
+                  History
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  icon={<PlayIcon />}
+                  onClick={() => {
+                    go('dashboard');
+                  }}
+                >
+                  New run
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+      {cancelError === null ? null : (
+        <p role="alert" className="mt-2 text-right text-small text-failed">
+          {cancelError}
+        </p>
+      )}
+
+      <div className="mt-6">
+        <PhaseBar run={run} elapsed={elapsed} />
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line pb-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-small text-text-2">Services</span>
+          {run.services.length === 0 ? (
+            <span className="text-small text-text-3">
+              {attach ? 'Attached app: nothing started by Verdict' : 'Not started yet'}
+            </span>
+          ) : (
+            <ul aria-label="Services" className="flex flex-wrap gap-2">
+              {run.services.map((service) => (
+                <ServiceChip key={service.name} service={service} />
+              ))}
+            </ul>
+          )}
+        </div>
+        <p className="text-small text-text-2 tabular-nums">
+          {String(run.pages.length)} {run.pages.length === 1 ? 'page' : 'pages'} crawled · no model
+          calls
+        </p>
+      </div>
+
+      <div className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(280px,5fr)_7fr] xl:grid-cols-[minmax(300px,400px)_minmax(0,1fr)_320px]">
+        <LiveLog
+          rows={run.logs}
+          live={live}
+          className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
+        />
+        <TestTable
+          tests={run.tests}
+          live={live}
+          className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
+        />
+        <HealthPanel run={run} className="lg:col-span-2 xl:col-span-1" />
+      </div>
+    </div>
+  );
+}
