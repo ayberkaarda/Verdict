@@ -1,5 +1,10 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { realpathNative } from '../../src/policy/index.js';
 import {
+  argumentsPointInside,
   buildLaunchEnv,
   commandLineInside,
   detectPorts,
@@ -8,6 +13,15 @@ import {
   parseProcNetTcp,
   parseProcStat,
 } from '../../src/process/index.js';
+import { createRedactor } from '../../src/security/index.js';
+
+const GITHUB_TOKEN = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
+const PRIVATE_KEY = [
+  '-----BEGIN RSA PRIVATE KEY-----',
+  'MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7MaGBir/JXHFOqX4h',
+  'Q9JjD1TzKOCB8cXgF0AJ5r0Eyq3uZ4GyU6l1FmAjIq3JZcQdN8Lw2mUBlM2QnKx7',
+  '-----END RSA PRIVATE KEY-----',
+].join('\n');
 
 describe('LineRingBuffer', () => {
   it('keeps the last 200 redacted lines and joins lines split across chunks', () => {
@@ -25,6 +39,34 @@ describe('LineRingBuffer', () => {
     expect(lines).toHaveLength(200);
     expect(lines[0]?.line).toBe('line 50');
     expect(buffer.tail(2, 'stderr').map((entry) => entry.line)).toEqual(['line 248', 'line 249']);
+  });
+
+  it('redacts a secret that crosses the line-length boundary before splitting', () => {
+    const buffer = new LineRingBuffer(createRedactor({}));
+    buffer.write('stdout', `${'x'.repeat(MAX_LINE_LENGTH - 7)} ${GITHUB_TOKEN.slice(0, 20)}`);
+    buffer.write('stdout', `${GITHUB_TOKEN.slice(20)} tail\n`);
+    buffer.flush();
+    const text = buffer.lines().map((entry) => entry.line).join('');
+    expect(text).not.toContain(GITHUB_TOKEN.slice(4, 14));
+    expect(text).not.toContain(GITHUB_TOKEN.slice(-10));
+    expect(text).toContain('[REDACTED:github]');
+    expect(buffer.lines().every((entry) => entry.line.length <= MAX_LINE_LENGTH)).toBe(true);
+  });
+
+  it('redacts a multiline private key, per stream, even with a line redactor only', () => {
+    for (const buffer of [new LineRingBuffer(createRedactor({})), new LineRingBuffer((line) => line)]) {
+      const half = Math.floor(PRIVATE_KEY.length / 2);
+      buffer.write('stderr', `key:\n${PRIVATE_KEY.slice(0, half)}`);
+      buffer.write('stdout', 'stdout is a separate stream\n');
+      buffer.write('stderr', `${PRIVATE_KEY.slice(half)}\ndone\n`);
+      buffer.flush();
+      const lines = buffer.lines();
+      const stderr = lines.filter((entry) => entry.stream === 'stderr').map((entry) => entry.line);
+      expect(stderr.join('\n')).not.toContain('MIIEpAIBAAKCAQEA');
+      expect(stderr.join('\n')).not.toContain('Q9JjD1TzKOCB8cXg');
+      expect(stderr).toContain('done');
+      expect(lines.find((entry) => entry.stream === 'stdout')?.line).toBe('stdout is a separate stream');
+    }
   });
 
   it('splits a runaway line instead of growing without bound', () => {
@@ -73,9 +115,40 @@ describe('commandLineInside', () => {
   it('matches a path inside the project and not a sibling with the same prefix', () => {
     expect(commandLineInside('/home/dev/shop', 'node /home/dev/shop/server.js', 'linux')).toBe(true);
     expect(commandLineInside('/home/dev/shop', 'node /home/dev/shop-old/server.js', 'linux')).toBe(false);
+    expect(commandLineInside('/home/dev/shop', 'node /tmp/home/dev/shop/server.js', 'linux')).toBe(false);
     expect(
       commandLineInside('C:\\dev\\Shop', '"C:\\node.exe" c:/dev/shop/node_modules/x.js', 'win32'),
     ).toBe(true);
+  });
+});
+
+describe('argumentsPointInside', () => {
+  it('identifies by the canonical executable or script argument only, on argument boundaries', async () => {
+    const base = await realpathNative(await mkdtemp(path.join(tmpdir(), 'verdict-args-')));
+    const root = path.join(base, 'shop');
+    try {
+      await mkdir(path.join(root, 'node_modules', 'vite', 'bin'), { recursive: true });
+      await writeFile(path.join(root, 'server.js'), '');
+      await writeFile(path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '');
+      await mkdir(path.join(base, 'elsewhere'), { recursive: true });
+      await writeFile(path.join(base, 'elsewhere', 'server.js'), '');
+      const node = process.execPath;
+      const inside = (argv: string[]): Promise<boolean> => argumentsPointInside(root, argv);
+
+      expect(await inside([node, path.join(root, 'server.js')])).toBe(true);
+      expect(await inside([node, '--enable-source-maps', path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), '--port', '5173'])).toBe(true);
+      expect(await inside([node, '-r', path.join(root, 'server.js'), path.join(base, 'elsewhere', 'server.js')])).toBe(false);
+      // The workspace path only as some other argument is not evidence.
+      expect(await inside([node, path.join(base, 'elsewhere', 'server.js'), root])).toBe(false);
+      expect(await inside([node, path.join(base, 'elsewhere', 'server.js'), `--root=${root}`])).toBe(false);
+      // A path that merely contains the workspace path after an unrelated prefix.
+      expect(await inside([node, path.join(base, 'elsewhere', root.replace(/^[A-Za-z]:/, ''), 'server.js')])).toBe(false);
+      // Relative scripts cannot be placed without the process's working directory.
+      expect(await inside([node, 'server.js'])).toBe(false);
+      expect(await inside([node, '-e', 'require("x")'])).toBe(false);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
   });
 });
 
@@ -102,6 +175,8 @@ describe('Linux /proc parsing', () => {
       '   0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 55555 1',
       '   1: 0100007F:1F91 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 55556 1',
     ].join('\n');
-    expect(parseProcNetTcp(text)).toEqual([{ port: 8080, inode: '55555' }]);
+    expect(parseProcNetTcp(text)).toEqual([
+      { port: 8080, inode: '55555', address: '127.0.0.1', family: 4 },
+    ]);
   });
 });

@@ -86,7 +86,8 @@ beforeAll(async () => {
 afterAll(async () => {
   for (const child of externals) child.kill();
   if (supported) await table.dispose();
-  await rm(base, { recursive: true, force: true });
+  // Killed processes can hold their working directory for a moment after they exit.
+  await rm(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
 
 interface Harness {
@@ -173,7 +174,8 @@ describe.runIf(supported)('AppLauncher', () => {
 
     // Output is redacted before it is buffered or emitted, and the launch env is applied.
     const lines = web?.output.lines().map((entry) => entry.line) ?? [];
-    expect(lines).toContain('token=[redacted]');
+    // The built-in streaming patterns mask it before the caller's line redactor runs.
+    expect(lines).toContain('token=[REDACTED:key-value]');
     expect(lines).toContain('env BROWSER=none FORCE_COLOR=0');
     expect(lines.some((line) => /NODE_OPTIONS=.*--enable-source-maps/.test(line))).toBe(true);
     expect(output.some(({ line }) => line.line.includes('SECRET-VALUE'))).toBe(false);

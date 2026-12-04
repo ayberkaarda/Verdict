@@ -1,13 +1,27 @@
 export type {
   ListenerInfo,
   ProcessInfo,
+  ProcessScan,
   ProcessSignaller,
   ProcessTable,
 } from './types.js';
-export { compareStartTimes } from './types.js';
+export { compareStartTimes, scanTable } from './types.js';
 export { createProcessTable, systemSignaller, taskkillExe } from './process-table.js';
-export { LinuxProcessTable, parseProcNetTcp, parseProcStat } from './linux-process-table.js';
-export { powershellExe, WindowsProcessTable } from './windows-process-table.js';
+export {
+  LinuxProcessTable,
+  parseProcAddress,
+  parseProcNetTcp,
+  parseProcStat,
+  type LinuxProcessTableOptions,
+  type ProcSocket,
+} from './linux-process-table.js';
+export {
+  parseWindowsCommandLine,
+  parseWindowsListenerLines,
+  parseWindowsProcessLines,
+  powershellExe,
+  WindowsProcessTable,
+} from './windows-process-table.js';
 export {
   ProcessTracker,
   SAMPLE_INTERVAL_MS,
@@ -25,11 +39,13 @@ export {
   type OutputLine,
   type OutputStream,
   type RedactLine,
+  type StreamingRedactor,
 } from './ring-buffer.js';
 export { detectPorts, stripAnsi } from './port-detection.js';
 export type { LaunchPlanInput, LaunchServiceInput } from './launch-plan.js';
 export {
   AppLauncher,
+  argumentsPointInside,
   buildLaunchEnv,
   commandLineInside,
   LAUNCH_TIMEOUT_MS,
