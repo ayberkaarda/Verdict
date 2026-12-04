@@ -84,8 +84,15 @@ export interface PlanAndGenerateInput {
   };
   /** The run budget: generation stops (recoverably) when it ends. */
   readonly runSignal: AbortSignal;
-  /** Queues a validated spec; `false` when it was dropped (for example a slug already queued). */
-  readonly enqueue: (spec: GeneratedSpec) => boolean;
+  /**
+   * Registers a validated spec; `false` when it was dropped (a slug already queued, the run's
+   * test cap). `deferred` (non-overlapped generation): it runs only after {@link release}.
+   */
+  readonly enqueue: (spec: GeneratedSpec, deferred: boolean) => boolean;
+  /** Non-overlapped generation: the stream ended; the deferred specs may run now. */
+  readonly release: () => void;
+  /** Tests the run can still accept under its one test cap (smoke and generated together). */
+  readonly room: () => number;
 }
 
 /** Thrown into the run when the user declined to continue without the LLM. */
@@ -134,6 +141,16 @@ export class LlmRun {
       const text = `the LLM could not be prepared: ${error instanceof Error ? error.message : String(error)}`;
       return this.unavailable(text);
     });
+  }
+
+  /**
+   * Resolves `true` once preparation finished with the planner ready, `false` when the LLM is
+   * disabled or cannot be used. Never rejects.
+   */
+  async ready(): Promise<boolean> {
+    this.start();
+    const prepared = await (this.prepared ?? this.prepare());
+    return prepared.status === 'ready';
   }
 
   /** Stops preparation that is still running (the run ended before planning). */
@@ -223,7 +240,7 @@ export class LlmRun {
         deadlineMs,
         idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
       });
-      if (this.budget.used > usedBefore) this.recordCalibration(planner, outcome);
+      this.recordCalibration(planner, outcome, usedBefore);
       if (outcome.status === 'measured' || outcome.status === 'cached') {
         tokensPerSec = outcome.record.tokensPerSec;
       } else if (outcome.status === 'failed') {
@@ -276,7 +293,40 @@ export class LlmRun {
     return { status: 'ready', planner, maxTests };
   }
 
-  private recordCalibration(planner: LlmBinding, outcome: CalibrationOutcome): void {
+  /**
+   * One `ai_runs` row per debited calibration attempt (an adapter may retry inside the call), each
+   * linked to the one before it; the last carries the measurement.
+   */
+  private recordCalibration(
+    planner: LlmBinding,
+    outcome: CalibrationOutcome,
+    usedBefore: number,
+  ): void {
+    const attempts = this.budget
+      .debits()
+      .slice(usedBefore)
+      .filter((debit) => debit.purpose === null || debit.purpose === 'calibrate').length;
+    if (attempts === 0) return;
+    let retryOf: string | null = null;
+    for (let attempt = 1; attempt < attempts; attempt += 1) {
+      const id = randomUUID();
+      this.record({
+        id,
+        purpose: 'calibrate',
+        profileId: planner.profile.id,
+        providerOrigin: planner.provider.origin,
+        model: planner.target.model,
+        promptHash: CALIBRATION_PROMPT_HASH,
+        inputTokens: null,
+        outputTokens: null,
+        usageReported: false,
+        latencyMs: 0,
+        tokensPerSec: null,
+        parseOk: false,
+        retryOf,
+      });
+      retryOf = id;
+    }
     const measured = outcome.status === 'measured' ? outcome : null;
     this.record({
       id: randomUUID(),
@@ -291,7 +341,7 @@ export class LlmRun {
       latencyMs: measured?.latencyMs ?? 0,
       tokensPerSec: measured?.record.tokensPerSec ?? null,
       parseOk: measured !== null,
-      retryOf: null,
+      retryOf,
     });
   }
 
@@ -398,7 +448,14 @@ export class LlmRun {
     }
 
     const { planner } = prepared;
-    const maxTests = prepared.maxTests;
+    // One test cap for the run: generated specs get what smoke specs left of it.
+    const maxTests = Math.min(prepared.maxTests, input.room());
+    if (maxTests < 1) {
+      this.host.log('info', 'the test cap is already reached; nothing is planned or generated');
+      this.host.skipPhase('planning', this.info());
+      this.host.skipPhase('generating');
+      return;
+    }
     this.host.enterPhase('planning', this.info());
     const planStart = performance.now();
     const planSignal = AbortSignal.any([
@@ -441,8 +498,11 @@ export class LlmRun {
       validator,
       overlap: planner.overlap,
       fatal: this.host.work,
-      onSpec: (spec) => {
-        if (input.enqueue(spec)) queued += 1;
+      onSpec: (spec, deferred) => {
+        if (input.enqueue(spec, deferred)) queued += 1;
+      },
+      onRelease: () => {
+        input.release();
       },
     });
     this.generatedSpecs += result.generated;

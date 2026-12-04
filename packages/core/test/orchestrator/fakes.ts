@@ -123,31 +123,68 @@ export interface FakeBrowserOptions {
   readonly pageDelayMs?: number;
   /** Ignore the abort signal and never finish (to test cancel without cooperation). */
   readonly hangCrawl?: boolean;
-  readonly specDelayMs?: number;
+  readonly specDelayMs?: number | ((slug: string) => number);
   readonly specResult?: (slug: string) => SpecResult;
+  /** Called when a spec's browser context has been acquired, before its first step. */
+  readonly onSpecStart?: (slug: string) => void;
+  /** Shared with the test, so it can interleave its own entries. */
+  readonly timeline?: string[];
 }
 
 export interface FakeBrowserState {
   poolClosed: boolean;
   specsRun: string[];
+  /** The `storageState` each spec was run with. */
+  storageStates: Map<string, unknown>;
+  /** `granted` whenever the pool hands out a context, `run:<slug>` when a spec starts in it. */
+  timeline: string[];
 }
 
 export function fakeBrowser(options: FakeBrowserOptions): {
   stage: BrowserStage;
   state: FakeBrowserState;
 } {
-  const state: FakeBrowserState = { poolClosed: false, specsRun: [] };
-  const pool = {
-    workers: 2,
-    closed: false,
-    withContext: () => Promise.reject(new Error('not used by fakes')),
-    close: () => {
-      state.poolClosed = true;
-      return Promise.resolve();
-    },
-  } as unknown as BrowserPool;
+  const state: FakeBrowserState = {
+    poolClosed: false,
+    specsRun: [],
+    storageStates: new Map(),
+    timeline: options.timeline ?? [],
+  };
+  /** A pool with `workers` context slots, like the real one; contexts are empty stand-ins. */
+  const makePool = (workers: number): BrowserPool => {
+    let active = 0;
+    const waiting: (() => void)[] = [];
+    const pool = {
+      workers,
+      closed: false,
+      async withContext<T>(fn: (ctx: never, policy: never) => Promise<T>): Promise<T> {
+        if (active >= workers) {
+          await new Promise<void>((resolve) => {
+            waiting.push(resolve);
+          });
+        } else active += 1;
+        state.timeline.push('granted');
+        try {
+          return await fn({} as never, {} as never);
+        } finally {
+          const next = waiting.shift();
+          if (next === undefined) active -= 1;
+          else next();
+        }
+      },
+      close: () => {
+        state.poolClosed = true;
+        return Promise.resolve();
+      },
+    };
+    return pool;
+  };
+  const specDelay = (slug: string): number =>
+    typeof options.specDelayMs === 'function'
+      ? options.specDelayMs(slug)
+      : (options.specDelayMs ?? 5);
   const stage: BrowserStage = {
-    createBrowserPool: () => Promise.resolve(pool),
+    createBrowserPool: (poolOptions) => Promise.resolve(makePool(Math.max(1, poolOptions.workers))),
     async crawl(_pool, crawlOptions) {
       const seen: CrawledPage[] = [];
       for (const page of options.pages) {
@@ -168,12 +205,20 @@ export function fakeBrowser(options: FakeBrowserOptions): {
       };
     },
     buildSmokeSpecs,
-    async runSpec(_pool, spec, runOptions) {
+    async runSpec(pool, spec, runOptions) {
       state.specsRun.push(spec.slug);
-      await delay(options.specDelayMs ?? 5, runOptions.signal);
-      if (runOptions.signal.aborted)
-        return { ...fakeResult(spec.slug, 'skipped'), cancelled: true };
-      return options.specResult?.(spec.slug) ?? fakeResult(spec.slug, 'passed');
+      state.storageStates.set(spec.slug, runOptions.storageState);
+      return pool.withContext(
+        async () => {
+          state.timeline.push(`run:${spec.slug}`);
+          options.onSpecStart?.(spec.slug);
+          await delay(specDelay(spec.slug), runOptions.signal);
+          if (runOptions.signal.aborted)
+            return { ...fakeResult(spec.slug, 'skipped'), cancelled: true };
+          return options.specResult?.(spec.slug) ?? fakeResult(spec.slug, 'passed');
+        },
+        { originSet: runOptions.originSet, signal: runOptions.signal },
+      );
     },
   };
   return { stage, state };

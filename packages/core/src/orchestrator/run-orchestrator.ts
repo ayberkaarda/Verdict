@@ -6,8 +6,9 @@
 // started, and redacts every event before it is persisted or fanned out (SPEC §11.1).
 
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   RunEventSchema,
   RunOptionsSchema,
@@ -35,6 +36,15 @@ import {
   type WorkspaceTrustStatus,
 } from '@verdict/shared';
 import { computeHealthScore, type ScorePage } from '../analysis/scorer.js';
+import {
+  bootstrapAuth,
+  loginSpecFromTestSpec,
+  resolveLoginSpec,
+  type AuthBootstrapResult,
+  type BootstrapAuthOptions,
+  type LoginSpec,
+} from '../auth/bootstrap.js';
+import type { TestCredentials, TestCredentialSource } from '../auth/credentials.js';
 import { defaultWorkerCount } from '../browser/pool.js';
 import type { DatabaseService } from '../db/database.js';
 import { OriginSet } from '../network/origin-set.js';
@@ -55,7 +65,9 @@ import {
   SMOKE_TEST_TIMEOUT_MS,
   pageErrorCount,
   type BrowserPool,
+  type BrowserStage,
   type CrawledPage,
+  type SharedStorageState,
   type SpecResult,
 } from './browser-stage.js';
 import {
@@ -83,7 +95,13 @@ import {
   type AttachTarget,
 } from './run-helpers.js';
 import { RunStore, type EvidenceRecord, type PageRecord, type ResultRecord } from './run-store.js';
-import type { AppStage, ReachabilityResult, RunStages, StartedService } from './stages.js';
+import type {
+  AppStage,
+  AuthStage,
+  ReachabilityResult,
+  RunStages,
+  StartedService,
+} from './stages.js';
 
 /** Teardown reports this long before the run stops waiting for it. */
 const TEARDOWN_REPORT_MARGIN_MS = 200;
@@ -395,7 +413,18 @@ interface TrackedResult {
 interface QueuedSpec {
   readonly spec: TestSpec;
   settled: boolean;
+  /** The login's state, for a spec that requires authentication. */
+  storageState?: SharedStorageState;
 }
+
+/** The one login of a run: not tried yet, in progress, done, or not possible (with why). */
+type AuthState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'pending' }
+  | { readonly status: 'ok'; readonly storageState: SharedStorageState }
+  | { readonly status: 'skip'; readonly reason: string };
+
+const NO_CREDENTIALS = 'requires authentication; no test credentials are configured';
 
 /** One run: its state, signals and event stream. */
 class RunExecution {
@@ -433,10 +462,23 @@ class RunExecution {
   }[] = [];
   private readonly results: TrackedResult[] = [];
   private readonly slugs = new Set<string>();
-  private readonly queue: QueuedSpec[] = [];
+  private readonly smokeQueue: QueuedSpec[] = [];
+  /** Generated specs; they go to the next free worker before smoke work. */
+  private readonly llmQueue: QueuedSpec[] = [];
+  /** Generated specs a non-overlapped stream registered, waiting for its end. */
+  private readonly deferred: QueuedSpec[] = [];
+  /** Specs that require authentication, waiting for the login. */
+  private readonly authWaiting: QueuedSpec[] = [];
   private readonly inFlight = new Set<QueuedSpec>();
+  /** Tests accepted under the run's one cap, smoke and generated together. */
+  private acceptedTests = 0;
+  /** Generated specs accepted and executed, counted apart from smoke work (SPEC §3.5). */
   private acceptedSpecs = 0;
   private executedSpecs = 0;
+  private auth: AuthState = { status: 'idle' };
+  private credentials: Promise<TestCredentials | null> | undefined;
+  /** The login a generated `auth` spec describes, used when none was given. */
+  private generatedLogin: LoginSpec | null = null;
   private cacheHits = 0;
   private cacheMisses = 0;
   private runningEntered = false;
@@ -825,17 +867,34 @@ class RunExecution {
   }
 
   private async crawlAndRun(entryUrl: string): Promise<void> {
-    const { browser } = this.init.orchestrator.stages;
+    const { browser, auth } = this.init.orchestrator.stages;
     const evidence = (await EvidenceWriter.open(this.init.orchestrator.dataDir)).scope(
       'runs',
       this.init.runId,
     );
     this.enterPhase('crawling');
-    // Generated specs run inside the same window, extended by the plan and generate sub-budgets.
+    // Test credentials join the redactor before anything (a planner prompt included) is sent.
+    if (auth !== undefined) await raceAbort(this.loadCredentials(auth), this.work);
     const llm = this.llm;
-    const runBudgetMs =
-      this.budgets.runMs + (llm === undefined ? 0 : this.budgets.planMs + this.budgets.generateMs);
-    const runSignal = this.phaseSignal(runBudgetMs);
+    // The execution window is the Phase 1 run budget. It grows by the plan and generate
+    // sub-budgets only once the LLM stage is ready (never when it is disabled or cannot be used),
+    // and goes back to the Phase 1 window when the LLM produced nothing to run.
+    const window = new RunWindow(this.budgets.runMs, this.work);
+    try {
+      await this.crawlAndRunWithin(entryUrl, browser, evidence, llm, window);
+    } finally {
+      window.close();
+    }
+  }
+
+  private async crawlAndRunWithin(
+    entryUrl: string,
+    browser: BrowserStage,
+    evidence: EvidenceWriter,
+    llm: LlmRun | undefined,
+    window: RunWindow,
+  ): Promise<void> {
+    const runSignal = window.signal;
     const crawlSignal = AbortSignal.any([runSignal, AbortSignal.timeout(this.budgets.crawlMs)]);
     const pool = await raceAbort(
       Promise.resolve(
@@ -857,9 +916,22 @@ class RunExecution {
     const notify = (): void => {
       wake?.();
     };
+    let llmDone = llm === undefined;
+    /** The LLM stage resolved to disabled or unavailable: no generated spec will come. */
+    let llmOff = llm === undefined;
+    // While generation may still deliver specs, smoke work leaves one worker free for them.
+    const reserving = (): boolean => this.workers >= 2 && !llmDone && !llmOff;
+    const smokeInFlight = (): number =>
+      [...this.inFlight].filter((item) => item.spec.origin !== 'llm').length;
+    const next = (): QueuedSpec | undefined => {
+      const generated = this.llmQueue.shift();
+      if (generated !== undefined) return generated;
+      const limit = reserving() ? this.workers - 1 : this.workers;
+      return smokeInFlight() < limit ? this.smokeQueue.shift() : undefined;
+    };
     const pump = (): void => {
-      while (this.inFlight.size < this.workers && this.queue.length > 0 && !runSignal.aborted) {
-        const item = this.queue.shift();
+      while (this.inFlight.size < this.workers && !runSignal.aborted) {
+        const item = next();
         if (item === undefined) break;
         this.inFlight.add(item);
         void this.executeSpec(pool, item, baseUrl, evidence, runSignal).finally(() => {
@@ -870,9 +942,93 @@ class RunExecution {
       }
     };
 
+    /** One test cap for the run, smoke and generated specs together (SPEC §3.1). */
+    const admit = (spec: TestSpec): boolean => {
+      if (this.slugs.has(spec.slug)) return false;
+      if (this.acceptedTests >= maxTests) {
+        if (!capLogged) {
+          capLogged = true;
+          this.log(
+            'info',
+            `test cap of ${String(maxTests)} reached; further pages are crawled but not tested`,
+          );
+        }
+        return false;
+      }
+      this.slugs.add(spec.slug);
+      this.acceptedTests += 1;
+      return true;
+    };
+
+    // Specs that require authentication wait for the one login; the others queue at once.
+    const resolveAuth = (): void => {
+      if (this.authWaiting.length === 0) return;
+      const state = this.auth;
+      if (state.status === 'pending') return;
+      if (state.status === 'ok') {
+        for (const item of this.authWaiting.splice(0)) {
+          item.storageState = state.storageState;
+          this.llmQueue.push(item);
+        }
+        pump();
+        notify();
+        return;
+      }
+      if (state.status === 'skip') {
+        for (const item of this.authWaiting.splice(0)) this.skipItem(item, state.reason);
+        notify();
+        return;
+      }
+      const stage = this.init.orchestrator.stages.auth;
+      if (stage === undefined) {
+        this.auth = { status: 'skip', reason: NO_CREDENTIALS };
+        resolveAuth();
+        return;
+      }
+      const login =
+        stage.loginSpec === undefined
+          ? this.generatedLogin
+          : resolveLoginSpec(stage.loginSpec, baseUrl);
+      if (login === null) {
+        // A generated login spec may still arrive.
+        if (!llmDone) return;
+        this.auth = {
+          status: 'skip',
+          reason:
+            'requires authentication; no login page is known (give one with --login-spec, or let the planner find the login form)',
+        };
+        resolveAuth();
+        return;
+      }
+      this.auth = { status: 'pending' };
+      void this.login(stage, pool, login, runSignal).then((outcome) => {
+        this.auth = outcome;
+        resolveAuth();
+      });
+    };
+    const route = (item: QueuedSpec): void => {
+      if (item.spec.requiresAuth) {
+        this.authWaiting.push(item);
+        resolveAuth();
+        return;
+      }
+      (item.spec.origin === 'llm' ? this.llmQueue : this.smokeQueue).push(item);
+      pump();
+    };
+
+    if (llm !== undefined) {
+      void llm.ready().then((ready) => {
+        if (!ready) llmOff = true;
+        else if (!llmDone) {
+          window.set(this.budgets.runMs + this.budgets.planMs + this.budgets.generateMs);
+        }
+        pump();
+        notify();
+      });
+    }
+
     // PLANNING starts after the first five pages or when the crawl ends, while crawling goes on.
     let llmTask: Promise<void> | undefined;
-    let llmDone = llm === undefined;
     const startPlanning = (): void => {
       if (llm === undefined || llmTask !== undefined || this.work.aborted) return;
       llmTask = llm
@@ -886,13 +1042,21 @@ class RunExecution {
           }),
           validatorInput: () => ({ routes: this.routes, pageUrls: [...this.pageUrls] }),
           runSignal,
-          enqueue: (spec) => {
-            if (this.work.aborted || runSignal.aborted || this.slugs.has(spec.slug)) return false;
-            this.slugs.add(spec.slug);
+          room: () => Math.max(0, maxTests - this.acceptedTests),
+          enqueue: (spec, deferred) => {
+            if (this.work.aborted || runSignal.aborted || !admit(spec)) return false;
             this.acceptedSpecs += 1;
-            this.queue.push({ spec, settled: false });
-            pump();
+            const login =
+              this.generatedLogin === null ? loginSpecFromTestSpec(spec, baseUrl) : null;
+            if (login !== null) this.generatedLogin = login;
+            const item: QueuedSpec = { spec, settled: false };
+            if (deferred) this.deferred.push(item);
+            else route(item);
+            if (login !== null) resolveAuth();
             return true;
+          },
+          release: () => {
+            for (const item of this.deferred.splice(0)) route(item);
           },
         })
         .catch((error: unknown) => {
@@ -903,6 +1067,13 @@ class RunExecution {
         })
         .finally(() => {
           llmDone = true;
+          if (!this.work.aborted) {
+            for (const item of this.deferred.splice(0)) route(item);
+          }
+          // Nothing generated to run: the extended window would only feed slow smoke work.
+          if (this.acceptedSpecs === 0) window.set(this.budgets.runMs);
+          resolveAuth();
+          pump();
           notify();
         });
     };
@@ -920,20 +1091,7 @@ class RunExecution {
         return;
       }
       for (const spec of specs) {
-        if (this.slugs.has(spec.slug)) continue;
-        if (this.acceptedSpecs >= maxTests) {
-          if (!capLogged) {
-            capLogged = true;
-            this.log(
-              'info',
-              `test cap of ${String(maxTests)} reached; further pages are crawled but not tested`,
-            );
-          }
-          continue;
-        }
-        this.slugs.add(spec.slug);
-        this.acceptedSpecs += 1;
-        this.queue.push({ spec, settled: false });
+        if (admit(spec)) route({ spec, settled: false });
       }
       pump();
       if (this.pages.length >= PLAN_AFTER_PAGES) startPlanning();
@@ -973,7 +1131,8 @@ class RunExecution {
     startPlanning();
     this.donePhase('crawling');
 
-    // Specs keep running until generation has ended and the queue is empty, or the run budget ends.
+    // Specs keep running until generation has ended and nothing is queued or waiting, or the run
+    // budget ends.
     const stopped = new Promise<void>((resolve) => {
       if (runSignal.aborted) resolve();
       runSignal.addEventListener(
@@ -984,7 +1143,14 @@ class RunExecution {
         { once: true },
       );
     });
-    while (!runSignal.aborted && (this.queue.length > 0 || this.inFlight.size > 0 || !llmDone)) {
+    const pending = (): boolean =>
+      this.smokeQueue.length > 0 ||
+      this.llmQueue.length > 0 ||
+      this.deferred.length > 0 ||
+      this.authWaiting.length > 0 ||
+      this.inFlight.size > 0 ||
+      !llmDone;
+    while (!runSignal.aborted && pending()) {
       await Promise.race([
         stopped,
         new Promise<void>((resolve) => {
@@ -996,7 +1162,7 @@ class RunExecution {
     if (runSignal.aborted) {
       const skipped = this.skipQueued(this.work.aborted ? 'run stopped' : 'run budget exhausted');
       if (!this.work.aborted) {
-        const text = `tests stopped at the ${seconds(runBudgetMs)} run budget; ${String(skipped)} accepted test(s) skipped`;
+        const text = `tests stopped at the ${seconds(window.budgetMs)} run budget; ${String(skipped)} accepted test(s) skipped`;
         this.incomplete = true;
         this.partialReason ??= 'run_budget';
         this.diagnosis.push(text);
@@ -1007,6 +1173,63 @@ class RunExecution {
     if (llmTask !== undefined) await llmTask;
     if (this.runningEntered) this.donePhase('running');
     this.work.throwIfAborted();
+  }
+
+  /** Loads the test credentials once; they join the redactor as soon as they are loaded. */
+  private loadCredentials(stage: AuthStage): Promise<TestCredentials | null> {
+    this.credentials ??= stage.credentials.load().then(
+      (credentials) => {
+        if (credentials !== null) this.addSecrets([credentials.username, credentials.password]);
+        return credentials;
+      },
+      () => null,
+    );
+    return this.credentials;
+  }
+
+  /** Where a persisted storage state goes; removed at teardown. */
+  private authDir(): string {
+    return join(this.init.orchestrator.dataDir, 'runs', this.init.runId, 'auth');
+  }
+
+  /** Logs in once for the specs that require authentication (SPEC §3.3). Never throws. */
+  private async login(
+    stage: AuthStage,
+    pool: BrowserPool,
+    loginSpec: LoginSpec,
+    signal: AbortSignal,
+  ): Promise<AuthState> {
+    const credentials: TestCredentialSource = {
+      load: () => this.loadCredentials(stage),
+      ...(stage.credentials.persistence === undefined
+        ? {}
+        : { persistence: stage.credentials.persistence }),
+    };
+    const options: BootstrapAuthOptions = {
+      loginSpec,
+      originSet: this.origins,
+      credentials,
+      storageStatePath: join(this.authDir(), 'storage-state.json'),
+      signal,
+      redact: (text) => this.redactor.redact(text),
+    };
+    let result: AuthBootstrapResult;
+    try {
+      result =
+        stage.bootstrap === undefined
+          ? await bootstrapAuth(pool, options)
+          : await stage.bootstrap(pool, options);
+    } catch (error) {
+      result = { status: 'failed', message: message(error) };
+    }
+    if (result.status === 'ok') {
+      this.log('info', 'logged in once for the tests that require authentication');
+      return { status: 'ok', storageState: result.storageState };
+    }
+    if (result.status === 'skipped') return { status: 'skip', reason: NO_CREDENTIALS };
+    const reason = this.redactor.redact(`requires authentication; login failed: ${result.message}`);
+    this.log('warn', reason);
+    return { status: 'skip', reason };
   }
 
   private async executeSpec(
@@ -1028,12 +1251,18 @@ class RunExecution {
       this.init.runId,
       this.init.now(),
     );
-    this.emit({ type: 'test_started', testId: spec.slug, title: spec.title });
+    // `test_started` means the spec holds a browser context, not that it waits for one.
+    let started = false;
+    const start = (): void => {
+      if (started || item.settled) return;
+      started = true;
+      this.emit({ type: 'test_started', testId: spec.slug, title: spec.title });
+    };
     let result: SpecResult | undefined;
     let failure: string | undefined;
     try {
       result = await raceAbort(
-        this.init.orchestrator.stages.browser.runSpec(pool, spec, {
+        this.init.orchestrator.stages.browser.runSpec(onContext(pool, start), spec, {
           baseUrl,
           originSet: this.origins,
           evidence,
@@ -1041,6 +1270,7 @@ class RunExecution {
           signal,
           actionTimeoutMs: SMOKE_ACTION_TIMEOUT_MS,
           testTimeoutMs: SMOKE_TEST_TIMEOUT_MS,
+          ...(item.storageState === undefined ? {} : { storageState: item.storageState }),
         }),
         signal,
       );
@@ -1048,6 +1278,7 @@ class RunExecution {
       failure = signal.aborted ? 'stopped before it finished' : message(error);
     }
     if (item.settled) return;
+    start();
     item.settled = true;
     if (result === undefined) {
       this.recordResult(
@@ -1083,25 +1314,36 @@ class RunExecution {
   }
 
   /**
-   * Queued and in-flight specs that will not finish are recorded as skipped (SPEC §3.5).
+   * Queued, waiting and in-flight specs that will not finish are recorded as skipped (SPEC §3.5).
    * Returns how many were skipped.
    */
   private skipQueued(reason: string): number {
-    const pending = [...this.queue.splice(0), ...this.inFlight];
+    const pending = [
+      ...this.smokeQueue.splice(0),
+      ...this.llmQueue.splice(0),
+      ...this.deferred.splice(0),
+      ...this.authWaiting.splice(0),
+      ...this.inFlight,
+    ];
     let skipped = 0;
     for (const item of pending) {
-      if (item.settled) continue;
-      skipped += 1;
-      item.settled = true;
-      const revisionId = this.init.store.recordSpec(
-        this.init.projectId,
-        redactBySchema(TestSpecSchema, item.spec, this.redactor),
-        this.init.runId,
-        this.init.now(),
-      );
-      this.recordResult(item.spec, revisionId, emptyResult('skipped', reason), []);
+      if (this.skipItem(item, reason)) skipped += 1;
     }
     return skipped;
+  }
+
+  /** Records one spec that does not run as skipped; `false` when it already has a result. */
+  private skipItem(item: QueuedSpec, reason: string): boolean {
+    if (item.settled) return false;
+    item.settled = true;
+    const revisionId = this.init.store.recordSpec(
+      this.init.projectId,
+      redactBySchema(TestSpecSchema, item.spec, this.redactor),
+      this.init.runId,
+      this.init.now(),
+    );
+    this.recordResult(item.spec, revisionId, emptyResult('skipped', reason), []);
+    return true;
   }
 
   private recordResult(
@@ -1120,7 +1362,7 @@ class RunExecution {
         redactDeep(evidence, this.redactor),
       );
     }
-    if (result.status !== 'skipped') this.executedSpecs += 1;
+    if (result.status !== 'skipped' && spec.origin === 'llm') this.executedSpecs += 1;
     this.results.push({ priority: spec.priority, status: result.status });
     this.emit({
       type: 'test_finished',
@@ -1342,6 +1584,11 @@ class RunExecution {
     const app = this.app;
     this.pool = undefined;
     this.app = undefined;
+    // The authenticated state lives only as long as the run.
+    this.auth = { status: 'idle' };
+    if (this.init.orchestrator.stages.auth !== undefined) {
+      tasks.push(rm(this.authDir(), { recursive: true, force: true }).catch(() => undefined));
+    }
     if (pool !== undefined) tasks.push(pool.close().catch(() => undefined));
     if (app !== undefined) {
       const teardown = app.teardown({ timeoutMs: this.teardownBudget() }).then(
@@ -1536,6 +1783,65 @@ class RunExecution {
     } catch {
       // The event still reaches subscribers; the row is lost.
     }
+  }
+}
+
+/**
+ * The pool as one spec sees it: `onAcquired` runs once, when the spec's first browser context has
+ * been handed out (not while it waits for a free one).
+ */
+function onContext(pool: BrowserPool, onAcquired: () => void): BrowserPool {
+  return {
+    get workers() {
+      return pool.workers;
+    },
+    get closed() {
+      return pool.closed;
+    },
+    withContext: (fn, options) =>
+      pool.withContext((context, policy) => {
+        onAcquired();
+        return fn(context, policy);
+      }, options),
+    close: () => pool.close(),
+  };
+}
+
+/** A run budget that can be moved while it runs, measured from when it was created. */
+class RunWindow {
+  readonly signal: AbortSignal;
+  private readonly controller = new AbortController();
+  private readonly startedAt = performance.now();
+  private timer: NodeJS.Timeout | undefined;
+  private current = 0;
+
+  constructor(budgetMs: number, work: AbortSignal) {
+    this.signal = AbortSignal.any([work, this.controller.signal]);
+    this.set(budgetMs);
+  }
+
+  get budgetMs(): number {
+    return this.current;
+  }
+
+  /** Ends the window `budgetMs` after it started; at once when that moment has passed. */
+  set(budgetMs: number): void {
+    this.current = budgetMs;
+    clearTimeout(this.timer);
+    if (this.controller.signal.aborted) return;
+    const left = budgetMs - (performance.now() - this.startedAt);
+    if (left <= 0) {
+      this.controller.abort(new Error('run budget'));
+      return;
+    }
+    this.timer = setTimeout(() => {
+      this.controller.abort(new Error('run budget'));
+    }, left);
+    this.timer.unref();
+  }
+
+  close(): void {
+    clearTimeout(this.timer);
   }
 }
 

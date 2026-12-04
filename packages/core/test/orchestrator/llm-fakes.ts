@@ -3,6 +3,7 @@
 // over in-memory profiles and consents.
 import type { ServerResponse } from 'node:http';
 import { Calibrator, MemoryCalibrationCache } from '../../src/ai/calibrator.js';
+import type { CapabilityTable } from '../../src/ai/capabilities.js';
 import { SessionConsents, type CloudConsentCheck } from '../../src/ai/consent.js';
 import type { ResolvedApiKey } from '../../src/ai/profiles/keys.js';
 import type { ProviderProfile, RoleAssignments } from '../../src/ai/profiles/types.js';
@@ -53,16 +54,17 @@ export interface SpecInput {
   readonly title: string;
   readonly path: string;
   readonly heading?: string;
+  readonly requiresAuth?: boolean;
 }
 
 /** A generated spec in the LLM-facing shape. */
-export function specJson({ slug, title, path, heading }: SpecInput): string {
+export function specJson({ slug, title, path, heading, requiresAuth }: SpecInput): string {
   return JSON.stringify({
     slug,
     title,
     category: 'navigation',
     priority: 'p1',
-    requiresAuth: false,
+    requiresAuth: requiresAuth ?? false,
     steps: [
       { action: 'goto', path },
       { action: 'expect_visible', target: { by: 'role', role: 'heading', name: heading ?? title } },
@@ -75,6 +77,15 @@ export const SPECS: readonly SpecInput[] = [
   { slug: 'about-team', title: 'About page lists the team', path: '/about' },
   { slug: 'contact-form', title: 'Contact form is reachable', path: '/contact' },
 ];
+
+/** Frames of a generate answer for raw elements: the opening, one per element, the close. */
+export function elementFrames(elements: readonly string[]): string[] {
+  return [
+    contentFrame('{"specs":['),
+    ...elements.map((element, index) => contentFrame(`${index === 0 ? '' : ','}${element}`)),
+    contentFrame(']}'),
+  ];
+}
 
 /** Frames of a generate answer: one frame for the opening, one per spec, one for the close. */
 export function batchFrames(specs: readonly SpecInput[]): string[] {
@@ -203,6 +214,7 @@ export interface TestStageOptions {
   readonly keys?: Readonly<Record<string, ResolvedApiKey>>;
   readonly calibrator?: Calibrator;
   readonly transport?: LlmStageOptions['transport'];
+  readonly capabilities?: CapabilityTable;
 }
 
 export function testCalibrator(): Calibrator {
@@ -219,5 +231,6 @@ export function testLlmStage(options: TestStageOptions): LlmStage {
     resolveKey: (profile) => Promise.resolve(options.keys?.[profile.id] ?? null),
     calibrator: options.calibrator ?? testCalibrator(),
     ...(options.transport === undefined ? {} : { transport: options.transport }),
+    ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
   });
 }

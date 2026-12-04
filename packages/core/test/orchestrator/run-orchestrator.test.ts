@@ -107,7 +107,8 @@ describe('RunOrchestrator: state machine', () => {
     const row = db.db.select().from(runs).where(eq(runs.id, handle.runId)).get();
     expect(row).toMatchObject({ status: 'completed', phase: 'done', partial: false });
     const metrics = JSON.parse(row?.metricsJson ?? '{}') as RunSummary['metrics'];
-    expect(metrics).toMatchObject({ acceptedSpecs: 3, executedSpecs: 3, workers: 2, cacheHits: 1 });
+    // Accepted and executed count generated specs only (SPEC §3.5); this run is LLM-free.
+    expect(metrics).toMatchObject({ acceptedSpecs: 0, executedSpecs: 0, workers: 2, cacheHits: 1 });
     expect(metrics.firstDiagnosticMs).not.toBeNull();
     expect(metrics.firstDiagnosticMs ?? Infinity).toBeLessThan(30_000);
     expect(metrics.phaseMs.crawling).toBeTypeOf('number');
@@ -166,7 +167,9 @@ describe('RunOrchestrator: budgets and partial reports', () => {
     expect(summary.pages.length).toBeLessThan(slowSite.length);
     // Accepted specs that could not run are recorded as skipped, not lost.
     expect(summary.tests.skipped).toBeGreaterThan(0);
-    expect(summary.tests.total).toBe(summary.metrics.acceptedSpecs);
+    expect(summary.tests.total).toBe(
+      db.db.select().from(testResults).where(eq(testResults.runId, summary.runId)).all().length,
+    );
     expect(state.teardowns).toBe(1);
   });
 
