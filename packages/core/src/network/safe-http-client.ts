@@ -11,6 +11,7 @@ import type { OriginSet } from './origin-set.js';
 // - the host is resolved once and the connected address is checked: loopback-only callers, and
 //   every `localhost` / `*.localhost` name, refuse a non-loopback address (this also defeats DNS
 //   rebinding of `*.localhost`-style names);
+// - a redirect is decided from its status and headers alone; its body is destroyed unread;
 // - response size, decompressed size and total time are capped; bodies are streamed and aborted
 //   at the cap.
 // No cookie jar exists and caller `Cookie` headers are dropped.
@@ -44,6 +45,18 @@ export class SafeHttpError extends Error {
 /** Resolves a host name to its addresses; injectable for tests. */
 export type HostResolver = (hostname: string) => Promise<readonly LookupAddress[]>;
 
+/** Opens the raw connection for one origin (undici's connector contract). */
+export type SafeHttpConnector = buildConnector.connector;
+
+/**
+ * Builds the raw connector; injectable for tests. It receives the checked DNS lookup and the
+ * connect timeout. The connected-peer check is applied to whatever socket it returns.
+ */
+export type SafeHttpConnectorFactory = (options: {
+  readonly lookup: LookupFunction;
+  readonly timeout: number;
+}) => SafeHttpConnector;
+
 export interface SafeHttpClientOptions {
   /** Every hop's origin must be in this set. */
   readonly allowedOrigins: OriginSet;
@@ -53,6 +66,8 @@ export interface SafeHttpClientOptions {
   readonly timeoutMs?: number;
   readonly maxRedirects?: number;
   readonly resolveHost?: HostResolver;
+  /** Defaults to undici's `buildConnector`. */
+  readonly createConnector?: SafeHttpConnectorFactory;
 }
 
 export type SafeHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -170,7 +185,11 @@ export class SafeHttpClient {
       );
     };
 
-    const baseConnect = buildConnector({ lookup, timeout: this.#timeoutMs });
+    const createConnector: SafeHttpConnectorFactory =
+      options.createConnector ??
+      ((connectorOptions) =>
+        buildConnector({ lookup: connectorOptions.lookup, timeout: connectorOptions.timeout }));
+    const baseConnect = createConnector({ lookup, timeout: this.#timeoutMs });
     // Check the address the socket actually connected to.
     const connect: buildConnector.connector = (connectOptions, callback) => {
       baseConnect(connectOptions, (...args) => {
@@ -233,7 +252,9 @@ export class SafeHttpClient {
         });
         const location = response.headers['location'];
         if (REDIRECT_STATUSES.has(response.statusCode) && typeof location === 'string') {
-          await response.body.dump();
+          // Decided from the headers alone: the body is never read, so a redirect cannot make
+          // the client consume more than the cap (or wait on a body that never ends).
+          response.body.destroy();
           if (redirects.length >= this.#maxRedirects) {
             throw new SafeHttpError(
               'too_many_redirects',

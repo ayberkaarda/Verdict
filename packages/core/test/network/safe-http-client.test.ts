@@ -1,3 +1,5 @@
+import { connect as netConnect } from 'node:net';
+import type { ServerResponse } from 'node:http';
 import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -7,6 +9,7 @@ import {
   SafeHttpError,
   type HostResolver,
   type SafeHttpClientOptions,
+  type SafeHttpConnector,
 } from '../../src/network/index.js';
 import { redirect, startServer, type TestServer } from './servers.js';
 
@@ -15,6 +18,19 @@ let foreign: TestServer;
 const clients: SafeHttpClient[] = [];
 
 const MB = 1024 * 1024;
+
+/** Sends a redirect whose body trickles forever, never reaching any drain limit. */
+function endlessRedirect(res: ServerResponse, location: string): void {
+  res.writeHead(302, { location, 'content-type': 'application/octet-stream' });
+  const chunk = Buffer.alloc(1);
+  const timer = setInterval(() => {
+    if (res.destroyed) clearInterval(timer);
+    else res.write(chunk);
+  }, 20);
+  res.on('close', () => {
+    clearInterval(timer);
+  });
+}
 
 beforeAll(async () => {
   foreign = await startServer((_req, res) => {
@@ -31,6 +47,13 @@ beforeAll(async () => {
       const n = Number(path.slice('/hop/'.length));
       if (n > 0) redirect(res, `/hop/${String(n - 1)}`);
       else res.end('end');
+    } else if (path === '/endless-redirect-foreign') {
+      endlessRedirect(res, `${foreign.origin}/landing`);
+    } else if (path === '/endless-redirect-local') {
+      endlessRedirect(res, '/ok');
+    } else if (path.startsWith('/endless-hop/')) {
+      const n = Number(path.slice('/endless-hop/'.length));
+      endlessRedirect(res, `/endless-hop/${String(n + 1)}`);
     } else if (path === '/post-redirect') {
       redirect(res, '/ok', 303);
     } else if (path === '/big-declared') {
@@ -232,6 +255,39 @@ describe('SafeHttpClient', () => {
     });
   });
 
+  describe('redirect bodies', () => {
+    // Each redirect body never ends: a client that drains it before looking at `Location`
+    // runs into its timeout instead of the redirect decision.
+    it('refuses a disallowed redirect from its headers alone', async () => {
+      const start = Date.now();
+      const error = await failure(
+        client({ timeoutMs: 5000, maxResponseBytes: 1024 }).get(
+          `${app.origin}/endless-redirect-foreign`,
+        ),
+      );
+      expect(error.code).toBe('origin_not_allowed');
+      expect(Date.now() - start).toBeLessThan(2500);
+    });
+
+    it('refuses a redirect over the limit from its headers alone', async () => {
+      const start = Date.now();
+      const error = await failure(
+        client({ timeoutMs: 5000, maxResponseBytes: 1024 }).get(`${app.origin}/endless-hop/0`),
+      );
+      expect(error.code).toBe('too_many_redirects');
+      expect(Date.now() - start).toBeLessThan(2500);
+    });
+
+    it('follows an allowed redirect without reading its body', async () => {
+      const start = Date.now();
+      const response = await client({ timeoutMs: 5000, maxResponseBytes: 1024 }).get(
+        `${app.origin}/endless-redirect-local`,
+      );
+      expect(response.text()).toBe('hello');
+      expect(Date.now() - start).toBeLessThan(2500);
+    });
+  });
+
   describe('connected address', () => {
     const resolveTo =
       (address: string): HostResolver =>
@@ -272,6 +328,54 @@ describe('SafeHttpClient', () => {
         'address_not_allowed',
       );
       expect((await failure(http.get('http://203.0.113.10/'))).code).toBe('address_not_allowed');
+    });
+
+    it('destroys a socket whose connected peer is not loopback before dispatch', async () => {
+      // DNS says loopback; the socket says otherwise. Only the connected-peer check catches it.
+      const sockets: { destroyed: boolean }[] = [];
+      const lying: SafeHttpConnector = (options, callback) => {
+        const socket = netConnect({ host: '127.0.0.1', port: Number(options.port) });
+        sockets.push(socket);
+        socket.once('connect', () => {
+          Object.defineProperty(socket, 'remoteAddress', { value: '203.0.113.10' });
+          callback(null, socket);
+        });
+        socket.once('error', (error) => {
+          callback(error, null);
+        });
+      };
+      const before = app.requests.length;
+      const http = client({
+        allowedOrigins: new OriginSet([`http://app.localhost:${String(app.port)}`]),
+        resolveHost: resolveTo('127.0.0.1'),
+        createConnector: () => lying,
+      });
+      const error = await failure(http.get(`http://app.localhost:${String(app.port)}/ok`));
+      expect(error.code).toBe('address_not_allowed');
+      expect(sockets.length).toBeGreaterThan(0);
+      expect(sockets.every((socket) => socket.destroyed)).toBe(true);
+      expect(app.requests.length).toBe(before);
+    });
+
+    it('control: the same connector with a loopback peer is used for the request', async () => {
+      let connections = 0;
+      const honest: SafeHttpConnector = (options, callback) => {
+        connections += 1;
+        const socket = netConnect({ host: '127.0.0.1', port: Number(options.port) });
+        socket.once('connect', () => {
+          callback(null, socket);
+        });
+        socket.once('error', (error) => {
+          callback(error, null);
+        });
+      };
+      const http = client({
+        allowedOrigins: new OriginSet([`http://app.localhost:${String(app.port)}`]),
+        resolveHost: resolveTo('127.0.0.1'),
+        createConnector: () => honest,
+      });
+      expect((await http.get(`http://app.localhost:${String(app.port)}/ok`)).text()).toBe('hello');
+      expect(connections).toBe(1);
     });
   });
 });
