@@ -24,6 +24,17 @@ let app: TestServer;
 let cdn: TestServer;
 let foreign: TestServer;
 const open: PolicedContext[] = [];
+/** A secret that a URL cut at the 2 048-character log cap would leave half visible. */
+const URL_SECRET = 'policy-Secret-7c41d9a2e6';
+const redactSecret = (text: string): string => text.replaceAll(URL_SECRET, '[REDACTED:test]');
+
+/** `<origin>/landing?pad=...&token=<secret>`, with the log cap falling inside the secret. */
+function secretUrl(origin: string): string {
+  const head = `${origin}/landing?pad=`;
+  const pad = 'a'.repeat(2048 - head.length - '&token='.length - 8);
+  return `${head}${pad}&token=${URL_SECRET}`;
+}
+
 /** Requests to `/flip-landing` so far: the first one answers 200, later ones redirect away. */
 let flipLandingHits = 0;
 
@@ -65,6 +76,12 @@ beforeAll(async () => {
           return;
         case '/redirect-local':
           redirect(res, '/landing');
+          return;
+        case '/redirect-secret':
+          redirect(res, secretUrl(foreign.origin));
+          return;
+        case '/redirect-long':
+          redirect(res, secretUrl(app.origin));
           return;
         case '/chain-foreign':
           redirect(res, '/redirect-foreign', 301);
@@ -244,6 +261,44 @@ describe('NetworkPolicy', () => {
     await expect(page.goto(`http://0.0.0.0:${String(app.port)}/zero`)).rejects.toThrow();
     expect(app.requests.length).toBe(before);
     expect(policy.blocked.some((b) => b.url.includes('0.0.0.0'))).toBe(true);
+  });
+
+  describe('blocked-request log', () => {
+    it('redacts a blocked URL before it caps it', async () => {
+      const { context, policy } = await policed({ redact: redactSecret });
+      const page = await context.newPage();
+      await blockedGoto(page, secretUrl(foreign.origin));
+      const entry = policy.blocked.at(-1);
+      expect(entry).toMatchObject({ reason: 'origin_not_allowed', resourceType: 'document' });
+      expect(entry?.url.length).toBeLessThanOrEqual(2048);
+      expect(entry?.url).not.toContain(URL_SECRET.slice(0, 8));
+    });
+
+    it('redacts a refused redirect target before it caps it', async () => {
+      const { context, policy } = await policed({ redact: redactSecret });
+      const page = await context.newPage();
+      await blockedGoto(page, `${app.origin}/redirect-secret`);
+      const entry = policy.blocked.at(-1);
+      expect(entry).toMatchObject({ reason: 'redirect_not_allowed', resourceType: 'document' });
+      expect(entry?.redirectTo?.length).toBeLessThanOrEqual(2048);
+      expect(entry?.redirectTo).not.toContain(URL_SECRET.slice(0, 8));
+    });
+
+    it('follows a checked redirect to its full target while the log keeps it redacted', async () => {
+      const { context, policy } = await policed({ redact: redactSecret });
+      const page = await context.newPage();
+      const response = await gotoFollowingRedirects(page, policy, `${app.origin}/redirect-long`);
+      expect(response?.status()).toBe(200);
+      expect(page.url()).toBe(secretUrl(app.origin));
+      const entry = policy.blocked.at(-1);
+      expect(entry).toMatchObject({
+        reason: 'redirect_not_replayable',
+        url: `${app.origin}/redirect-long`,
+      });
+      // Redacted first, then capped: the cap may cut the marker, never the secret.
+      expect(entry?.redirectTo).toContain('&token=[REDACTE');
+      expect(JSON.stringify(policy.blocked)).not.toContain(URL_SECRET.slice(0, 8));
+    });
   });
 
   it('blocks a redirect to a foreign origin at the redirect hop', async () => {

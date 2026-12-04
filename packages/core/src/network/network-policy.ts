@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import {
   request as playwrightRequest,
   type APIResponse,
@@ -14,10 +15,12 @@ import {
 import {
   blockedSeverity,
   urlForLog,
+  withoutCredentials,
   type BlockedReason,
   type BlockedRequest,
 } from './blocked-request.js';
 import { destinationOrigin, type OriginSet } from './origin-set.js';
+import { cookieHeader, parseSetCookie } from './set-cookie.js';
 
 // NetworkPolicy (SPEC §4.4), browser side. Every request of a test context goes through one
 // route handler:
@@ -43,6 +46,13 @@ import { destinationOrigin, type OriginSet } from './origin-set.js';
 //   refused; for every other cross-origin request a response without
 //   `Access-Control-Allow-Origin` gets one that never matches, so the browser's own CORS check
 //   fails as it would without interception.
+// - a pinned host (a loopback attach name, SPEC §4.6) is fetched from its verified address with
+//   the name in `Host`: Playwright's request contexts resolve names in Node, so a DNS change
+//   after the check would otherwise move every routed request. Such a hop runs in a fresh request
+//   context; the browser context's cookies for the name are sent explicitly and the cookies it
+//   sets are stored under the name, so the jar behaves as if the name had been fetched;
+// - the `blocked_requests` log holds URLs without credentials, redacted as a whole and then
+//   capped; the full targets of checked redirects stay in memory for `gotoFollowingRedirects`.
 // WebSockets are routed too: OriginSet origins pass through, all others are closed. Playwright
 // only routes WebSockets of documents, so workers are disabled: every fulfilled document carries
 // `Content-Security-Policy: worker-src 'none'`, which local-scheme children (about:blank,
@@ -59,11 +69,25 @@ export interface NetworkPolicyOptions {
   readonly onBlocked?: (entry: BlockedRequest) => void;
   /** Timeout for each forwarded hop, in milliseconds (default 30 000). */
   readonly fetchTimeoutMs?: number;
+  /** Redacts each logged URL as a whole, before it is capped (SPEC §11.1). Default: none. */
+  readonly redact?: (text: string) => string;
+  /**
+   * Host name -> verified address (SPEC §4.6): hops to a pinned name connect to its address.
+   * The browser pool pins its own resolver to the same addresses.
+   */
+  readonly hostPins?: Readonly<Record<string, string>>;
 }
 
 export interface NetworkPolicy {
   /** The `blocked_requests` log, in order. */
   readonly blocked: readonly BlockedRequest[];
+  /**
+   * The full URL and redirect target of an entry of {@link blocked}: without credentials, but
+   * neither redacted nor capped. In memory only, to follow a checked redirect.
+   */
+  fullUrls(
+    entry: BlockedRequest,
+  ): { readonly url: string; readonly redirectTo?: string } | undefined;
   /** Stops recording; pending handlers abort. Call after the browser context is closed. */
   dispose(): Promise<void>;
 }
@@ -152,6 +176,31 @@ function withoutHeaders(
   return result;
 }
 
+/**
+ * Response headers dropped from a buffered OriginSet response: framing headers that no longer
+ * apply to the already-decoded body. Its cookies go to the browser with it.
+ */
+const DECODED_DROPPED_RESPONSE_HEADERS = new Set([
+  'content-encoding',
+  'content-length',
+  'transfer-encoding',
+]);
+
+function hostnameOf(url: string): string {
+  if (!URL.canParse(url)) return '';
+  const { hostname } = new URL(url);
+  return (hostname.startsWith('[') ? hostname.slice(1, -1) : hostname).toLowerCase();
+}
+
+function hostPinMap(pins: Readonly<Record<string, string>> | undefined): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const [host, address] of Object.entries(pins ?? {})) {
+    if (isIP(address) === 0) throw new Error(`not a host pin: ${host} -> ${address}`);
+    map.set(host.toLowerCase(), address);
+  }
+  return map;
+}
+
 /** One hop of a redirect chain as the handler fetches it. */
 interface Hop {
   readonly url: string;
@@ -160,11 +209,14 @@ interface Hop {
   readonly body: Buffer | null;
 }
 
-/** A fetched hop: the live response (OriginSet) or a buffered credential-free one. */
+/**
+ * A fetched hop: the live response of the browser context's request context (OriginSet), or a
+ * buffered one (credential-free, or fetched from a pinned address).
+ */
 type HopResult =
   | { readonly kind: 'origin'; readonly response: APIResponse }
   | {
-      readonly kind: 'credential_free';
+      readonly kind: 'buffered';
       readonly status: number;
       readonly headers: Readonly<Record<string, string>>;
       readonly body: Buffer;
@@ -252,20 +304,30 @@ export async function installNetworkPolicy(
   context: BrowserContext,
   options: NetworkPolicyOptions,
 ): Promise<NetworkPolicy> {
-  const { originSet, allowlist, onBlocked } = options;
+  const { originSet, allowlist, onBlocked, redact } = options;
   const timeout = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const pins = hostPinMap(options.hostPins);
   const blocked: BlockedRequest[] = [];
+  const full = new WeakMap<BlockedRequest, { url: string; redirectTo?: string }>();
   let disposed = false;
 
+  /** Logs `entry`; `url` and `redirectTo` are the raw URLs, prepared for the log here. */
   const record = (entry: Omit<BlockedRequest, 't' | 'severity'>): void => {
     if (disposed) return;
-    const full: BlockedRequest = {
+    const { url, redirectTo, ...rest } = entry;
+    const logged: BlockedRequest = {
       t: Date.now(),
       severity: blockedSeverity(entry.resourceType),
-      ...entry,
+      ...rest,
+      url: urlForLog(url, redact),
+      ...(redirectTo === undefined ? {} : { redirectTo: urlForLog(redirectTo, redact) }),
     };
-    blocked.push(full);
-    onBlocked?.(full);
+    full.set(logged, {
+      url: withoutCredentials(url),
+      ...(redirectTo === undefined ? {} : { redirectTo: withoutCredentials(redirectTo) }),
+    });
+    blocked.push(logged);
+    onBlocked?.(logged);
   };
 
   const block = async (
@@ -275,19 +337,96 @@ export async function installNetworkPolicy(
     redirectTo?: string,
   ): Promise<void> => {
     record({
-      url: urlForLog(req.url()),
+      url: req.url(),
       origin: destinationOrigin(req.url()),
       method: req.method(),
       resourceType: req.resourceType(),
       reason,
-      ...(redirectTo === undefined ? {} : { redirectTo: urlForLog(redirectTo) }),
+      ...(redirectTo === undefined ? {} : { redirectTo }),
     });
     await route.abort('blockedbyclient');
   };
 
   const isAllowed = (url: string): boolean => originSet.has(url) || (allowlist?.has(url) ?? false);
 
+  /** A hop to a pinned host: fetched from the pinned address in a fresh request context. */
+  const fetchPinned = async (hop: Hop, address: string, origin: boolean): Promise<HopResult> => {
+    const target = new URL(hop.url);
+    const host = target.host;
+    target.hostname = isIP(address) === 6 ? `[${address}]` : address;
+    const headers = origin
+      ? withoutHeaders(hop.headers, new Set([...HOP_HEADERS, 'cookie', 'cookie2']))
+      : externalHeaders(hop.headers);
+    headers['host'] = host;
+    if (origin) {
+      const cookie = cookieHeader(await context.cookies(hop.url));
+      if (cookie !== undefined) headers['cookie'] = cookie;
+    }
+    const api = await playwrightRequest.newContext();
+    try {
+      const response = await api.fetch(target.href, {
+        method: hop.method,
+        headers,
+        ...(origin && hop.body !== null ? { data: hop.body } : {}),
+        maxRedirects: 0,
+        failOnStatusCode: false,
+        timeout,
+      });
+      const body = await response.body();
+      const setCookies = response
+        .headersArray()
+        .filter((header) => header.name.toLowerCase() === 'set-cookie')
+        .map((header) => header.value);
+      if (origin) await storeCookies(hop.url, setCookies);
+      return {
+        kind: 'buffered',
+        status: response.status(),
+        headers: withoutHeaders(
+          response.headers(),
+          origin ? DECODED_DROPPED_RESPONSE_HEADERS : CREDENTIAL_FREE_DROPPED_RESPONSE_HEADERS,
+        ),
+        body,
+      };
+    } finally {
+      await api.dispose();
+    }
+  };
+
+  /** Stores the cookies a pinned OriginSet response set, under the pinned name. */
+  const storeCookies = async (url: string, headers: readonly string[]): Promise<void> => {
+    for (const header of headers) {
+      const cookie = parseSetCookie(header, url, Date.now());
+      if (cookie === undefined) continue;
+      try {
+        if (cookie.expired) {
+          await context.clearCookies({
+            name: cookie.name,
+            domain: cookie.domain,
+            path: cookie.path,
+          });
+        } else {
+          await context.addCookies([
+            {
+              name: cookie.name,
+              value: cookie.value,
+              domain: cookie.domain,
+              path: cookie.path,
+              expires: cookie.expires,
+              httpOnly: cookie.httpOnly,
+              secure: cookie.secure,
+              sameSite: cookie.sameSite,
+            },
+          ]);
+        }
+      } catch {
+        // A cookie the browser refuses is dropped, as the browser itself would drop it.
+      }
+    }
+  };
+
   const fetchHop = async (route: Route, hop: Hop, first: boolean): Promise<HopResult> => {
+    const address = pins.get(hostnameOf(hop.url));
+    if (address !== undefined) return fetchPinned(hop, address, originSet.has(hop.url));
     if (originSet.has(hop.url)) {
       // The browser context's own request context: it shares the cookie jar.
       const response = first
@@ -313,7 +452,7 @@ export async function installNetworkPolicy(
         timeout,
       });
       return {
-        kind: 'credential_free',
+        kind: 'buffered',
         status: response.status(),
         headers: withoutHeaders(response.headers(), CREDENTIAL_FREE_DROPPED_RESPONSE_HEADERS),
         body: await response.body(),
@@ -472,7 +611,7 @@ export async function installNetworkPolicy(
         return;
       }
       record({
-        url: urlForLog(url),
+        url,
         origin: destinationOrigin(url),
         method: 'GET',
         resourceType: 'websocket',
@@ -484,6 +623,7 @@ export async function installNetworkPolicy(
 
   return {
     blocked,
+    fullUrls: (entry) => full.get(entry),
     dispose(): Promise<void> {
       disposed = true;
       return Promise.resolve();
@@ -522,7 +662,7 @@ export async function gotoFollowingRedirects(
     try {
       return await page.goto(target, options);
     } catch (error) {
-      const requested = urlForLog(URL.canParse(target) ? new URL(target).href : target);
+      const requested = withoutCredentials(URL.canParse(target) ? new URL(target).href : target);
       const entry = policy.blocked
         .slice(mark)
         .find(
@@ -530,11 +670,11 @@ export async function gotoFollowingRedirects(
             blocked.reason === 'redirect_not_replayable' &&
             blocked.resourceType === 'document' &&
             blocked.method === 'GET' &&
-            blocked.url === requested,
+            policy.fullUrls(blocked)?.url === requested,
         );
-      const next = entry?.redirectTo;
-      // A capped `redirectTo` is not the real target; never navigate to a truncated URL.
-      if (next === undefined || next.length >= 2048 || hops >= NETWORK_POLICY_MAX_REDIRECTS) {
+      // The full target, never the logged one (redacted and capped).
+      const next = entry === undefined ? undefined : policy.fullUrls(entry)?.redirectTo;
+      if (next === undefined || hops >= NETWORK_POLICY_MAX_REDIRECTS) {
         throw error;
       }
       let timer: NodeJS.Timeout | undefined;
