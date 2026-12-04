@@ -12,6 +12,30 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.bundle.get",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.evidence.read",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.findings.list",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.heals.approve",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.heals.list",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.heals.reject",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.ping",
     "exposure": "renderer"
   },
@@ -77,6 +101,22 @@
   },
   {
     "name": "engine.run.start",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.runs.diff",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.runs.export",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.runs.get",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.runs.list",
     "exposure": "renderer"
   },
   {
