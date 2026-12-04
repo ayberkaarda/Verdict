@@ -351,13 +351,8 @@ export async function runSpec(
           consoleErrors: observations.consoleErrors(),
           httpErrors: [...observations.httpErrors],
           transportFailures: [...observations.transportFailures],
-          blocked: policy.blocked.map((blocked) => ({
-            ...blocked,
-            url: redactor.redact(blocked.url),
-            ...(blocked.redirectTo === undefined
-              ? {}
-              : { redirectTo: redactor.redact(blocked.redirectTo) }),
-          })),
+          // The policy redacts each URL as a whole before it caps it.
+          blocked: [...policy.blocked],
           evidence,
           durationMs: Date.now() - started,
         };
@@ -365,6 +360,7 @@ export async function runSpec(
       {
         originSet: opts.originSet,
         signal: opts.signal,
+        redact: (text) => redactor.redact(text),
         ...(opts.storageState === undefined ? {} : { storageState: opts.storageState }),
       },
     );

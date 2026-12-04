@@ -28,7 +28,8 @@ export interface BrowserPoolOptions {
   /**
    * Host name -> verified address. The browser's resolver maps each name to its address
    * (`--host-resolver-rules`), so its own connections, WebSockets included, cannot follow a DNS
-   * change to another address.
+   * change to another address; the network policy of every context fetches the requests it
+   * routes from the same addresses.
    */
   readonly hostPins?: Readonly<Record<string, string>>;
 }
@@ -56,6 +57,8 @@ export interface WithContextOptions {
   /** Aborting closes this context only. */
   readonly signal?: AbortSignal;
   readonly onBlocked?: (entry: BlockedRequest) => void;
+  /** Redacts the URLs of the context's `blocked_requests` log before they are capped. */
+  readonly redact?: (text: string) => string;
 }
 
 export interface BrowserPool {
@@ -90,6 +93,7 @@ interface Waiter {
 
 class Pool implements BrowserPool {
   readonly #browser: Browser;
+  readonly #hostPins: Readonly<Record<string, string>> | undefined;
   readonly #waiters: Waiter[] = [];
   #active = 0;
   #closed = false;
@@ -98,8 +102,10 @@ class Pool implements BrowserPool {
   constructor(
     browser: Browser,
     readonly workers: number,
+    hostPins: Readonly<Record<string, string>> | undefined,
   ) {
     this.#browser = browser;
+    this.#hostPins = hostPins;
   }
 
   get closed(): boolean {
@@ -120,6 +126,8 @@ class Pool implements BrowserPool {
           originSet: opts.originSet,
           ...(opts.allowlist === undefined ? {} : { allowlist: opts.allowlist }),
           ...(opts.onBlocked === undefined ? {} : { onBlocked: opts.onBlocked }),
+          ...(opts.redact === undefined ? {} : { redact: opts.redact }),
+          ...(this.#hostPins === undefined ? {} : { hostPins: this.#hostPins }),
         },
         {
           ...CONTEXT_DEFAULTS,
@@ -206,7 +214,7 @@ export async function createBrowserPool(opts: BrowserPoolOptions): Promise<Brows
           tracesDir: join(opts.userDataDir, 'traces'),
         }),
   });
-  const pool = new Pool(browser, workers);
+  const pool = new Pool(browser, workers, opts.hostPins);
   onAbort(opts.signal, () => {
     void pool.close();
   });

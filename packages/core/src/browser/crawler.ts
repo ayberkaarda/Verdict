@@ -236,11 +236,8 @@ async function visitPage(
           axe,
           vitals,
           screenshotPath,
-          blocked: policy.blocked.map((entry) => ({
-            ...entry,
-            url: redact(entry.url),
-            ...(entry.redirectTo === undefined ? {} : { redirectTo: redact(entry.redirectTo) }),
-          })),
+          // The policy redacts each URL as a whole before it caps it.
+          blocked: [...policy.blocked],
           durationMs: Date.now() - started,
         };
         return { page: crawled, links, finalKey: onApp ? crawlKey(finalUrl, origin) : null };
@@ -248,6 +245,7 @@ async function visitPage(
       {
         originSet,
         signal,
+        redact,
         ...(opts.storageState === undefined ? {} : { storageState: opts.storageState }),
       },
     );

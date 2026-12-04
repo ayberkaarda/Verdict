@@ -1,7 +1,7 @@
 import type { Page, Response } from 'playwright';
 import {
   gotoFollowingRedirects,
-  urlForLog,
+  withoutCredentials,
   type BlockedRequest,
   type NetworkPolicy,
 } from '../network/index.js';
@@ -14,7 +14,7 @@ import {
 /** A navigation whose redirect chain left the OriginSet. */
 export class BlockedRedirectError extends Error {
   override readonly name = 'BlockedRedirectError';
-  /** The refused redirect target (without credentials). */
+  /** The refused redirect target as logged (without credentials, redacted, capped). */
   readonly target: string;
 
   constructor(from: string, target: string) {
@@ -35,7 +35,7 @@ export async function navigate(
   try {
     return await gotoFollowingRedirects(page, policy, url, options);
   } catch (error) {
-    const refused = refusedRedirect(policy.blocked.slice(mark), url);
+    const refused = refusedRedirect(policy, policy.blocked.slice(mark), url);
     if (refused?.redirectTo !== undefined) {
       throw new BlockedRedirectError(refused.url, refused.redirectTo);
     }
@@ -43,18 +43,23 @@ export async function navigate(
   }
 }
 
-/** Walks the document redirect chain that started at `url` to the hop the policy refused. */
+/**
+ * Walks the document redirect chain that started at `url` to the hop the policy refused. The
+ * chain is matched on the full URLs; the returned entry carries the logged (redacted) ones.
+ */
 function refusedRedirect(
+  policy: NetworkPolicy,
   entries: readonly BlockedRequest[],
   url: string,
 ): BlockedRequest | undefined {
-  let current = urlForLog(URL.canParse(url) ? new URL(url).href : url);
+  let current = withoutCredentials(URL.canParse(url) ? new URL(url).href : url);
   for (const entry of entries) {
-    if (entry.resourceType !== 'document' || entry.url !== current) continue;
+    const full = policy.fullUrls(entry);
+    if (entry.resourceType !== 'document' || full?.url !== current) continue;
     if (entry.reason === 'redirect_not_allowed') return entry;
-    if (entry.reason !== 'redirect_not_replayable' || entry.redirectTo === undefined)
+    if (entry.reason !== 'redirect_not_replayable' || full.redirectTo === undefined)
       return undefined;
-    current = entry.redirectTo;
+    current = full.redirectTo;
   }
   return undefined;
 }
