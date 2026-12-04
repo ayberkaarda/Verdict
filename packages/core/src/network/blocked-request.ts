@@ -6,6 +6,20 @@ export type BlockedReason =
   | 'origin_not_allowed'
   /** A 3xx response pointed at an origin that is not allowed; blocked at the redirect hop. */
   | 'redirect_not_allowed'
+  /**
+   * An allowed redirect that cannot be handed to the browser without an unchecked hop or a
+   * response served under the wrong origin: any redirected navigation (`redirectTo` holds the
+   * checked target, see `gotoFollowingRedirects`), or a CORS-mode subresource that was
+   * redirected to another origin.
+   */
+  | 'redirect_not_replayable'
+  /**
+   * A request to an allowlisted origin outside the OriginSet that is not a bodyless `GET` or
+   * `HEAD`; those origins only serve assets.
+   */
+  | 'external_method_not_allowed'
+  /** A cross-origin fetch or XHR to the OriginSet from a document outside the OriginSet. */
+  | 'cross_origin_not_allowed'
   /** The URL's scheme is not http(s). */
   | 'scheme_not_allowed'
   /** A WebSocket to an origin outside the OriginSet. */
@@ -27,7 +41,10 @@ export interface BlockedRequest {
   readonly resourceType: string;
   readonly reason: BlockedReason;
   readonly severity: BlockedSeverity;
-  /** For `redirect_not_allowed`: the resolved redirect target, capped at 2 048 characters. */
+  /**
+   * For `redirect_not_allowed` and `redirect_not_replayable`: the resolved redirect target,
+   * capped at 2 048 characters.
+   */
   readonly redirectTo?: string;
 }
 
