@@ -79,15 +79,32 @@ jobs:
         timeout-minutes: 10
         run: pnpm test:ts --reporter=verbose
 
+      - name: Build Rust tests
+        timeout-minutes: 20
+        run: cargo test --workspace --no-run
+
+      # The runner masks secrets in every output line in time quadratic in the line length, so a
+      # single huge line wedges the job past every timeout: lines are cut at 4096 bytes before
+      # they reach it. The external timeout ends a hung test run on its own; it kills the whole
+      # tree (GNU timeout signals its process group; on Windows cargo's kill-on-close job takes
+      # the test processes down with it). With one test thread libtest prints each test's name
+      # when it starts, so the last name in the log is the test that hung.
       - name: Rust tests
         if: runner.os == 'Linux'
-        timeout-minutes: 10
-        run: xvfb-run -a cargo test --workspace -- --test-threads=1
+        timeout-minutes: 12
+        run: |
+          timeout --kill-after=30s 600 \
+            xvfb-run -a cargo test --workspace -- --test-threads=1 --nocapture 2>&1 \
+            | cut -b -4096
 
       - name: Rust tests
         if: runner.os == 'Windows'
-        timeout-minutes: 10
-        run: cargo test --workspace -- --test-threads=1
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          timeout --kill-after=30s 600 \
+            cargo test --workspace -- --test-threads=1 --nocapture 2>&1 \
+            | cut -b -4096
 
       - name: Build
         run: pnpm build
