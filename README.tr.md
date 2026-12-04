@@ -1,88 +1,255 @@
-English: [README.md](README.md)
+<div align="center">
 
 # Verdict
 
-**Verdict, yerel projenizin çalışıp çalışmadığını denetler, sorunları bulur ve nedenlerini açıklar.**
+**Yerel öncelikli bir masaüstü uygulaması: projenizi başlatır, gerçek bir tarayıcıda inceler, bir dil modelinin kod olarak yazmak yerine belirttiği testleri çalıştırır ve beş dakikalık süre içinde neyin, neden bozulduğunu açıklar.**
 
-## Tasarım önizlemesi
-> Planlanan arayüzün tasarım mockup'ları. Uygulama yayınlandığında gerçek ekran görüntüleriyle değiştirilecek.
+[English](README.md) | Türkçe
 
-![Çalıştırma görünümü: canlı günlük, testler ve sağlık puanı](docs/images/design/02-run-view.png)
+[![CI](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml/badge.svg)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
+[![CI (windows-latest)](https://img.shields.io/github/check-runs/ayberkaarda/Verdict/main?nameFilter=CI%20%28windows-latest%29&label=CI%20%28windows-latest%29)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
+[![CI (ubuntu-latest)](https://img.shields.io/github/check-runs/ayberkaarda/Verdict/main?nameFilter=CI%20%28ubuntu-latest%29&label=CI%20%28ubuntu-latest%29)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-| Kontrol paneli<br><img src="docs/images/design/01-dashboard.png" alt="Kontrol paneli" width="100%"> | Hata paketi<br><img src="docs/images/design/03-test-detail.png" alt="Hata paketi" width="100%"> |
-| --- | --- |
-| Geçmiş<br><img src="docs/images/design/04-history.png" alt="Geçmiş" width="100%"> | Sağlayıcılar<br><img src="docs/images/design/05-settings-providers.png" alt="Sağlayıcılar" width="100%"> |
-| Çalışma alanı güveni<br><img src="docs/images/design/06-workspace-trust.png" alt="Çalışma alanı güveni" width="100%"> | Bulut izni<br><img src="docs/images/design/07-cloud-consent.png" alt="Bulut izni" width="100%"> |
+<img src="docs/images/design/02-run-view.png" alt="Verdict çalışma görünümünün tasarım taslağı: beş dakikalık süreyi gösteren aşama çubuğu, servis rozetleri, canlı günlük, test tablosu ve geçici sağlık puanı" width="900">
 
-## Neden?
+</div>
 
-- **Önce yerel:** kaynak kod varsayılan olarak makinenizde kalır ve yerel model kullanılır; bulut modelleri (Anthropic, OpenAI, Google Gemini, Groq, OpenRouter ve OpenAI uyumlu diğer uç noktalar) kendi API anahtarınızla ve açık onayınızdan sonra kullanılabilir.
-- **Hızlı:** Hızlı mod, ilk sonucu beş dakika içinde vermek üzere tasarlanmıştır.
-- **Kod değil, test tanımları:** model, kısıtlı `TestSpec` belgeleri yazar; bunları deterministik bir çalıştırıcı yürütür.
-- **Regresyon belleği:** daha önce başarılı olan test tanımları önce çalışır; böylece dün çalışan akışları yeniden doğrulamak kolaylaşır.
-- **Hata paketleri:** her hata için başarısız adımlar, ekran görüntüsü, erişilebilirlik, konsol ve ağ kanıtları, kanıta dayalı bir varsayım ve mekanik olarak doğrulanan bir yama önerisi tek pakette sunulur.
+> **Alfa öncesi.** Teknik şartname, aşama planı ve mimari kararlar tamamlandı; 0. Aşama (iskelet) sürüyor. Ekran görüntüleri tasarım taslağıdır ve masaüstü uygulaması henüz bir projeyi baştan sona çalıştırmıyor. Bkz. [Proje durumu](#project-status).
 
-## Nasıl çalışır?
+**Öne çıkanlar:**
 
-```text
-keşfet → başlat/bağlan → tara + temel denetimler → planla → akışlı üretim → çalıştır
-  → bilinen hata kataloğu → yığın eşleme → LLM analizi → deterministik eleştiri → rapor
+- **Model kod değil, test tanımları yazar.** Testler, kapalı ve Zod ile doğrulanan bir DSL içindeki `TestSpec` belgeleridir: sabit bir adım eylemleri kümesi, yalnızca role/label/text/test-id seçicileri (CSS veya XPath yok), göreli yollar ve düzenli ifadeler yerine doğrusal zamanda çalışan küçük bir URL kalıbı dilbilgisi. Deterministik bir çalıştırıcı bunları yorumlar; model çıktısı hiçbir zaman `eval` edilmez, süreç olarak başlatılmaz veya yol olarak kullanılmaz. Bkz. [ADR-0003](docs/adr/0003-testspec-dsl.md) ve [SPEC §5](docs/SPEC.md#5-testspec-dsl-the-only-thing-the-llm-produces).
+- **Önce deterministik işlemler, kesin bir hız bütçesi.** Hızlı modda beş dakikalık süre sınırı, aşama başına alt bütçeler ve her çalıştırmada tek sayaçla izlenen en fazla altı çıkarım isteği vardır; yeniden denemeler ve kalibrasyon da her çağrıdan önce sayaçtan düşülür. Keşif, rota çıkarımı, tarama, temel testler ve bilinen hata kataloğu model kullanmadan çalışır; süre dolarsa boş rapor yerine kısmi rapor üretilir ([SPEC §3](docs/SPEC.md#3-speed-budget-non-negotiable)).
+- **Gözetimli Node sidecar üzerinde Tauri kabuğu.** Renderer'da Node yoktur ve yalnızca bir komut bulunur: `engine_call`. Rust kabuğu JSON-RPC ile sarmalayıp NDJSON üzerinden engine sidecar'a iletmeden önce pencereyi, origin'i, yöntem izin listesini ve boyutu denetler. Windows'ta sidecar, kapatılınca sonlandırılan bir Job Object içinde; Linux'ta kendi süreç grubunda ve `PR_SET_PDEATHSIG` ile çalışır ([ADR-0005](docs/adr/0005-tauri-shell-node-sidecar.md), [ADR-0004](docs/adr/0004-process-supervision.md)).
+- **Politika katmanı ve açık güven modeli.** `PathPolicy`, `CommandPolicy`, `NetworkPolicy`, `OriginSet` ve `SafeHttpClient`, Verdict'in okuduğu, başlattığı ve bağlandığı her şeyi denetler. Bir projeyi kurmak veya başlatmak için klasörün güvenilir olması gerekir; güvenilmeyen klasörler yine de attach modunda test edilebilir. Verdict, kendi uygulamanızı sandbox içinde çalıştırmadığını açıkça belirtir ([SPEC §4.4](docs/SPEC.md#44-policy-layer-the-agents-own-safety), [§4.8](docs/SPEC.md#48-trust-model)).
+- **Bulut modelleri yalnızca onayla ve her zaman hassas bilgilerden arındırılmış olarak.** Varsayılan model yerel çalışır. Bulut sağlayıcı, tam origin'ine bağlı onay alınmadan hiçbir istek almaz; model listesi isteği bile gönderilmez. API anahtarları yalnızca işletim sisteminin keyring'inde tutulur ve sadece girildikleri origin'e gönderilir. Her payload, olay ve günlük satırı önce redactor'dan geçirilir; belgelerde bunun garanti değil, katmanlı savunma olduğu belirtilir ([SPEC §4.8](docs/SPEC.md#48-trust-model), [§11.1](docs/SPEC.md#111-redaction)).
+- **Kanıta dayalı bulgular, deterministik bir eleştirmen tarafından denetlenir.** Modelin bulgusundaki her gözlem, hata paketinde bulunan bir kanıta atıfta bulunmalıdır. Dosyalar `PathPolicy` ile doğrulanır; önerilen yama, doğrulanmış dosyalar üzerinde bellekte uygulanır ve denetimler başarısız olursa güven düzeyi düşürülür. Bunların hiçbiri için ek model çağrısı yapılmaz ([SPEC §8.4](docs/SPEC.md#84-llm-finding-schema), [§8.5](docs/SPEC.md#85-findingcritic-deterministic-verification)).
+
+## Özellikler
+
+Aşağıdakilerin tümü şartnamede tanımlanmış ve planlanmıştır; hangi aşamada sunulacaklarını [yol haritası](#project-status) gösterir. Şu an yalnızca 0. Aşama iskeleti mevcut.
+
+- **Yönetilen başlatma ve attach modu.** Verdict, JavaScript ve TypeScript projelerini (`npm`, `pnpm`, `yarn`, `bun`; çok servisli workspace'ler dâhil) algılar, başlatma planını gösterir ve tüm servisleri başlatır. Yerel URL'de zaten çalışan, teknoloji yığınından bağımsız her uygulama attach modunda test edilebilir.
+- **Deterministik keşif.** Framework, paket yöneticisi ve geliştirme komutu algılama; rota çıkarımı (Next.js, React Router, Express, Fastify, NestJS, Vue Router); sayfa hataları, konsol hataları, HTTP hataları, axe sonuçları ve Web Vitals toplayan aynı origin'le sınırlı tarayıcı; keşfedilen her sayfa için bir temel test.
+- **Planlanan ve üretilen testler.** Planlayıcı ve akışla çalışan spec üreticisi; her spec akış içinde tamamlanır tamamlanmaz doğrulanıp kuyruğa alınır, böylece üretim sürerken testler çalışır.
+- **Hata paketleri.** Başarısız adım ve komşu adımları, ekran görüntüsü, ARIA anlık görüntüsü, konsol ve ağ kanıtları, source map'ler üzerinden `file:line:column` biçimine eşlenen stack trace'ler, kök neden varsayımı ve mekanik olarak denetlenen yama önerisi.
+- **Regresyon belleği.** Başarılı spec'ler saklanır ve bir sonraki çalıştırmada önce yürütülür. History iki çalıştırmayı karşılaştırır (düzeldi, yeni hata, hâlâ başarısız, yeni kararsız). Kararsızlık için yeniden deneme ve parmak izine dayalı self-heal yalnızca onaydan sonra uygulanır.
+- **Sağlık puanı.** İşlevsellik, kararlılık ve erişilebilirlik alt puanları (5. Aşamadan itibaren güvenlik puanı), p0 üst sınırı ve sahte 100 yerine `n/a` ([SPEC §7](docs/SPEC.md#7-health-score)).
+- **Standard ve Deep modları.** Uyarlamalı turlar, OpenAPI GET temel testleri, görsel regresyon, statik güvenlik tarayıcısı ve yalnızca çalıştırmanın loopback origin'lerinde çalışan etkin güvenlik sondaları.
+- **Yerel ve bulut model sağlayıcıları.** Varsayılan olarak Ollama ve OpenAI uyumlu yerel sunucular (LM Studio, llama.cpp, vLLM); kendi API anahtarınız ve onayınızla Anthropic ve OpenAI uyumlu OpenAI, Google Gemini, Groq, OpenRouter ve Mistral gibi bulut uç noktaları. Planlayıcı ve analiz rollerinde farklı sağlayıcılar kullanılabilir.
+- **Üç arayüz, tek engine.** Masaüstü uygulaması, pipeline'lar için CLI (`verdict run --json`, çıkış kodları) ve MCP sunucusu (`verdict mcp`); hepsi `@verdict/core` üzerinden aynı `packages/cli` giriş noktasını kullanır.
+
+## Mimari
+
+```mermaid
+flowchart LR
+    Renderer["Renderer<br/>Sistem webview'ında React<br/>(WebView2 / WebKitGTK)"] -->|"engine_call(method, params)"| Shell["Rust shell (Tauri v2)<br/>pencere + origin denetimi, izin listesi,<br/>boyut sınırları, JSON-RPC kimlikleri"]
+    Shell -->|"engine://event, engine://status"| Renderer
+    Shell <-->|"JSON-RPC 2.0, stdio üzerinden NDJSON"| Sidecar["Engine sidecar<br/>verdict engine --stdio<br/>paketlenmiş Node üzerinde"]
+    Shell -.->|"Job Object / süreç grubu"| Sidecar
+    Sidecar --> Core["@verdict/core<br/>orkestratör, servisler,<br/>politika katmanı, redactor"]
+    Core -->|"PathPolicy, CommandPolicy"| App["Uygulamanızın süreçleri<br/>(yönetilen başlatma)"]
+    Core -->|"NetworkPolicy, OriginSet"| Browser["Playwright + Chromium"]
+    Browser --> App
+    Core -->|"SafeHttpClient"| LLM["LLM sağlayıcısı<br/>varsayılan olarak yerel,<br/>onaydan sonra bulut"]
+    Core --> DB[("SQLite<br/>better-sqlite3 + Drizzle")]
 ```
 
-## Temel ilkeler
+Hızlı bir çalıştırmanın tasarlanan akışı:
 
-- **Önce deterministik yöntemler:** model çağrısı yapmadan öğrenilebilecek her şey önce toplanır.
-- **Politika katmanı:** model çıktısı doğrulanır; dosya sistemi, gezinme ve yama işlemleri açık politikalardan geçirilir.
-- **Varsayılan olarak yerel:** proje verileri makinenizde kalır; bulut sağlayıcıları yalnızca açık onayınızdan sonra kullanılabilir ve makinenizden yalnızca hassas bilgilerden arındırılmış alıntılar çıkar.
-- **Gizleme, katmanlı bir savunmadır:** sırlar model yüklerinde, kanıtlarda ve dışa aktarımlarda maskelenir; ancak bu işlem garanti değildir.
-- **Açık güven ilkesi:** Verdict bir projeyi yalnızca klasör güvenilir olarak işaretlendikten sonra kurar veya başlatır; güvenilmeyen projeler yine de bağlanma modunda test edilebilir. Verdict kendi uygulamanızı yalıtımlı bir ortamda çalıştırmaz.
+1. Renderer, `{ method, params }` değerini `engine_call` üzerinden gönderir. Rust shell çağıran pencereyi ve origin'i, oluşturulmuş yöntem izin listesini ve 1 MiB sınırını denetler; kendi `id` değeriyle JSON-RPC isteğini oluşturur, sidecar'ın stdin'ine yazar. Engine, parametreleri Zod ile doğrular.
+2. Engine projeyi yalnızca `PathPolicy` üzerinden okur, parmak izini hesaplar ve hiçbir şey değişmediyse önbellekteki analizi yeniden kullanır. Güvenilir klasör `CommandPolicy` ile başlatılır; güvenilmeyen klasöre yalnızca URL ile bağlanılabilir.
+3. Doğrulanmış servis origin'leri çalıştırmanın `OriginSet`'ini oluşturur. Servisler durum bildirirken tarayıcı bağlamlarında tarama ve temel testler paralel yürütülür; sıcak bir projede ilk tanı sonucunun 30 saniye içinde gelmesi bu sayede hedeflenir.
+4. Bir planlama çağrısı ve bir akışlı üretim çağrısı `TestSpec` belgelerini oluşturur; her belge doğrulanınca tamamlanır tamamlanmaz çalıştırıcıya verilir.
+5. Hatalar gruplandırılır; bilinen hata kataloğu model kullanmadan açıklayabildiklerini açıklar, stack trace'ler kaynak koda eşlenir ve kalan gruplar, çalıştırmanın çağrı sayacı izin verdiği ölçüde birer analiz çağrısı alır. Eleştirmen her bulguyu denetler.
+6. Olaylar `run.event` bildirimleri olarak akar; saklanmadan veya yayımlanmadan önce redactor'dan geçirilir ve shell tarafından renderer'a `engine://event` olarak iletilir. Her şey SQLite'a yazılır; iptal işlemi Verdict'in başlattığı her süreci 2 saniye içinde durdurur.
+
+Süreç diyagramı, shell güvenliği, politika katmanı, süreç yönetimi ve güven modeli [docs/SPEC.md §4](docs/SPEC.md#4-architecture) içinde; bunların ardındaki kararlar ise [docs/adr/](docs/adr/) içindedir.
+
+## Tasarım önizlemesi
+
+Bunlar planlanan arayüzün tasarım taslaklarıdır; uygulama yayımlandığında gerçek ekran görüntüleriyle değiştirilecekler. Arkalarındaki tasarım sistemi [docs/DESIGN.md](docs/DESIGN.md) içindedir.
+
+### Kontrol paneli
+
+Güven durumunu gösteren proje kartı, kalibre edilmiş test tahminini içeren mod kartları ve her role göre model durumu.
+
+![Kontrol paneli taslağı](docs/images/design/01-dashboard.png)
+
+### Çalıştırma görünümü
+
+Bütçeye göre geçen süre, aşama çubuğu, servis rozetleri, canlı günlük, test tablosu ve sağlık paneli.
+
+![Çalıştırma görünümü taslağı](docs/images/design/02-run-view.png)
+
+### Hata paketi
+
+Ekran görüntüsü, adım zaman çizelgesi ve gözlemler, varsayım, öneri, yama ve kanıt sekmeleri.
+
+![Hata paketi taslağı](docs/images/design/03-test-detail.png)
+
+### Geçmiş
+
+İki çalıştırmanın karşılaştırması: puan farkı, yeni hatalar, düzeltilenler, hâlâ başarısız olanlar ve yeni kararsızlar.
+
+![Geçmiş taslağı](docs/images/design/04-history.png)
+
+### Ayarlar: sağlayıcılar
+
+Planlayıcı ve analiz rolleri, yerel ve bulut profilleri, OS keyring'de tutulan maskeli API anahtarı ve onay durumu.
+
+![Sağlayıcı ayarları taslağı](docs/images/design/05-settings-providers.png)
+
+### Workspace güveni
+
+Kanoniğe dönüştürülmüş klasör yolu, Verdict'in projeyi sandbox içinde çalıştırmadığını belirten açıklama ve çözümlenmiş komutlarla başlatma planı.
+
+![Workspace güven penceresi taslağı](docs/images/design/06-workspace-trust.png)
+
+### Bulut onayı
+
+Sağlayıcının origin'i, makineden gönderilecekler, redaction uyarısı ve kalıcı "Cloud model" rozeti.
+
+![Bulut onay penceresi taslağı](docs/images/design/07-cloud-consent.png)
 
 ## Teknoloji yığını
 
-| Alan | Teknoloji |
-|---|---|
-| Çalışma alanı | pnpm workspaces monorepo |
-| Masaüstü | Tauri v2 (Rust) kabuğu, React, TypeScript; Node motoru yan süreç olarak |
-| Çekirdek | TypeScript, Playwright |
-| Veritabanı | SQLite, Drizzle ORM |
-| Doğrulama | Zod |
-| Model sağlayıcıları | Ollama, LM Studio ve diğer OpenAI uyumlu sunucular (yerel); Anthropic, OpenAI, Gemini, Groq, OpenRouter (bulut, isteğe bağlı) |
-| Testler | Vitest; Verdict'in kendi uçtan uca testleri için Playwright (7. Aşama) |
+| Bileşen | Yol | Teknoloji |
+|---|---|---|
+| desktop | [`apps/desktop`](apps/desktop) | Dialog plugin'iyle Tauri 2.13 (Rust, stable toolchain); React 18.3, strict TypeScript, Vite 8, Tailwind CSS 4.3, Zustand, TanStack Query kullanan renderer |
+| shared | [`packages/shared`](packages/shared) | Zod 4.6 şemaları ve türleri: engine JSON-RPC sözleşmesi, NDJSON çerçeveleme ve dispatch, domain enum'ları |
+| core | [`packages/core`](packages/core) | Node üzerinde TypeScript engine'i: `better-sqlite3` 13.2 ve Drizzle ORM 0.45 ile SQLite, drizzle-kit migration'ları, sırlar için `@napi-rs/keyring`, pino günlükleme; Playwright 1. Aşamadan itibaren |
+| cli | [`packages/cli`](packages/cli) | Commander üzerinde `verdict` komutu: bugün `engine --stdio`, ileride `run` ve `mcp` |
+| model sağlayıcıları | (2. Aşama) | SDK kullanmayan HTTP adaptörleri: Ollama, OpenAI uyumlu (yerel ve bulut), Anthropic |
+| araçlar | [`package.json`](package.json) | pnpm workspaces, TypeScript 6.0, ESLint 10 (flat config, strict), Prettier 3.10, Vitest 5.1, rustfmt, `-D warnings` ile clippy, `cargo test` |
+| CI | [`.github/workflows`](.github/workflows) | GitHub Actions: Windows ve Ubuntu matrisinde tek `CI` workflow'u |
 
-## Depo yapısı
+## Hızlı başlangıç
 
-| Yol | Amaç |
-|---|---|
-| `apps/desktop` | Tauri masaüstü uygulaması (React arayüzü + Rust kabuğu) |
-| `packages/core` | Test düzenleme ve analiz motoru |
-| `packages/shared` | Paylaşılan türler ve sözleşmeler |
-| `packages/cli` | Komut satırı arayüzü |
-| `fixtures` | Geliştirme ve değerlendirme için örnek projeler |
-| `eval` | Değerlendirme düzeneği ve ölçümler |
-| `docs` | Teknik şartname, aşama planı, kararlar ve durum |
+Verdict alfa öncesi aşamadadır. Aşağıdaki adımlar workspace'i derler ve kalite kapılarını çalıştırır; henüz çalışan bir masaüstü uygulaması sağlamaz.
 
-## Yol haritası
+**Gereksinimler:**
 
-| Aşama | Kapsam |
-|---|---|
-| 0 | Monorepo iskeleti, tür denetimli IPC sözleşmesi, veritabanı, katı lint, testler, CI (Windows + Ubuntu) |
-| 1 | Çalışma alanı güveni, keşif, çok servisli başlatma ve bağlanma modu, tarayıcı, Web Vitals, temel testler, gizli bilgi maskeleme, CLI, değerlendirme düzeneği v0 |
-| 2 | Yerel ve bulut LLM sağlayıcıları, donanım kalibrasyonu, planlama, akışlı test tanımı üretimi |
-| 3 | Bilinen hata kataloğu, source map ile yığın eşleme, LLM ile hata analizi, deterministik eleştiri, regresyon belleği, kararsız (flaky) testlerin yeniden denenmesi, onaylı otomatik düzeltme |
-| 4 | Uyarlamalı test, test tanımı dışa aktarımı, OpenAPI temel denetimi, görsel regresyon, MCP sunucusu |
-| 5 | Statik güvenlik tarayıcısı |
-| 6 | Etkin güvenlik sondaları (yalnızca localhost) |
-| 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri (Tauri bundler), demo |
+- [`.node-version`](.node-version) dosyasındaki Node.js **22** (22.23.2; en az 22.12.0).
+- `package.json` içindeki `packageManager` değerinde belirtilen pnpm **12.8.1** (örneğin Corepack aracılığıyla).
+- `rustfmt` ve `clippy` içeren Rust stable ([`rust-toolchain.toml`](rust-toolchain.toml) bunları seçer).
+- Windows: WebView2 runtime (Windows 11'de yüklü gelir) ve Microsoft C++ Build Tools.
+- Linux: WebKitGTK 4.1 içeren Tauri önkoşulları; örneğin Ubuntu 22.04 veya üzeri:
 
-**Durum:** Alfa öncesi: teknik şartname tamamlandı, 0. Aşama henüz başlamadı.
+  ```sh
+  sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+    libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  ```
 
-## Demo ve değerlendirme
+**Klonlama, kurulum ve derleme:**
 
-Demo kaydı ile ölçülen tespit oranı ve çalışma süresi, 1. ve 3. Aşamalar tamamlandığında yayımlanacaktır.
+```sh
+git clone https://github.com/ayberkaarda/Verdict.git
+cd Verdict
+pnpm install
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+```
+
+**Engine ile iletişim.** `pnpm build` sonrasında engine sidecar elle kullanılabilir: stdin'de satır başına bir JSON-RPC isteği okur ve stdout'a yanıt verir.
+
+```sh
+echo '{"jsonrpc":"2.0","id":1,"method":"engine.ping","params":{"message":"hello"}}' \
+  | node packages/cli/dist/main.js engine --stdio
+# {"jsonrpc":"2.0","id":1,"result":{"message":"hello","engineVersion":"0.0.0","receivedAt":...}}
+```
+
+`node packages/cli/dist/main.js --version` engine sürümünü yazdırır. `node packages/cli/dist/main.js db check --data-dir <dir>` ise `<dir>` içindeki veritabanını açıp migration'ları uygular ve tablolarını JSON olarak yazdırır.
+
+## Testler ve kalite kapıları
+
+| Kapı | Komut (depo kök dizininde) | Çalıştırdığı |
+|---|---|---|
+| tür denetimi | `pnpm typecheck` | Her pakette `tsc -b` (project references) |
+| lint | `pnpm lint` | Oluşturulmuş engine yöntem listesi denetimi (`pnpm gen:check`), sıfır uyarıyla ESLint, `cargo fmt --check`, `cargo clippy -D warnings` |
+| testler | `pnpm test` | TypeScript paketleri için Vitest, ardından `cargo test --workspace` |
+| derleme | `pnpm build` | `tsc -b`, Vite renderer derlemesi, ardından `cargo build --workspace` |
+| oluşturulan kod | `pnpm gen` | `packages/shared` içindeki engine sözleşmesinden shell yöntem izin listesini yeniden oluşturur |
+
+Rust shell yöntem izin listesi (`apps/desktop/src-tauri/generated/engine-methods.json`) sözleşmeden oluşturulur ve elle düzenlenmez: yalnızca exposure değeri `renderer` veya `shell-local` olan yöntemler listeye girer; dosya güncel değilse `pnpm lint` başarısız olur. `pnpm format` ve `pnpm format:check`, Prettier ve rustfmt'i çalıştırır.
+
+### CI
+
+`main` dalına yapılan pull request'ler ve push'lar, işletim sistemi başına bir matris işi olan tek bir `CI` workflow'u çalıştırır: `CI (windows-latest)` ve `CI (ubuntu-latest)`. Her iş `packageManager` üzerinden pnpm'i, `.node-version` üzerinden Node'u, clippy ve rustfmt içeren stable Rust'ı kurar; pnpm ve cargo önbelleklerini kullanır, Ubuntu'ya WebKitGTK 4.1 önkoşullarını yükler ve ardından `pnpm install --frozen-lockfile` ile dört kalite kapısını çalıştırır. Ubuntu'da testler görünür pencere gerektirmemesi için Xvfb altında yürür. Workflow token'ı salt okunurdur; pull request yalnızca CI başarılı olduğunda birleştirilir.
+
+## Güvenlik notları
+
+Bunlar şartnamedeki tasarım taahhütleridir; her birini uygulayan aşamada, bunları güvence altına alan testler de eklenir ([SPEC §11.2](docs/SPEC.md#112-invariants-enforced-by-tests)).
+
+- **Renderer yalıtımı:** Node yok; `shell`, `fs`, `http` veya `process` plugin'i yok; `withGlobalTauri` kapalı; asset protokolü devre dışı; yalnızca `main` penceresi için tek bir capability dosyası; sadece Tauri IPC'ye izin veren katı CSP `connect-src`; gezinme ve yeni pencereler reddedilir; release derlemelerinde devtools kapalıdır ([SPEC §4.3](docs/SPEC.md#43-shell-security)).
+- **Engine sınırı:** sözleşmeden oluşturulan yöntem izin listesi, çağıran pencere ve origin denetimleri, 1 MiB istek sınırı, en fazla 8 MiB okuyan NDJSON okuyucusu ve engine içindeki her istekte Zod doğrulaması.
+- **Model çıktısı:** yalnızca `TestSpec` belgeleri, yürütmeden önce doğrulanır; gezinme hedefleri uygulama origin'ine göre çözümlenip çalıştırmanın `OriginSet`'iyle denetlenir; proje içeriği, güvenilmeyen veri olduğunu belirten etiketler içinde modele gönderilir.
+- **Süreç başlatma:** paket yöneticileri workspace dışındaki mutlak yollara çözümlenir; script adları katı bir kalıpla eşleştirilir; `shell: true` kullanılmaz; Windows `.cmd` shim'leri için `cmd.exe` satırı tam olarak serileştirilir ([SPEC §4.5](docs/SPEC.md#45-process-handling-on-windows-and-linux)).
+- **Ağ:** yalnızca çalıştırmanın origin'lerine ve izin listesine erişebilen tarayıcı (service worker'lar engellenir, WebSocket'ler yönlendirilir, yönlendirmeler her atlamada denetlenir); ayrıca core içinde her atlamanın origin'ini ve bağlı adresini denetleyen, boyut ve süre sınırı uygulayan tek HTTP istemcisi.
+- **Gizli bilgiler:** API anahtarları ve test kimlik bilgileri yalnızca OS keyring'de (Windows Credential Manager, Linux Secret Service) tutulur; daha zayıf bir depolama yerine yalnızca oturum boyunca geçerli yedek kullanılır. Anahtarlar girildikleri origin'e bağlanır.
+- **Dış bağlantılar:** test edilen uygulamanın yanı sıra Verdict yalnızca model sağlayıcısına, tek seferlik tarayıcı indirmesine ve ayrıca etkinleştirme izni verildikten sonra bağımlılık denetimi için paket kayıt deposuna bağlanır ([SPEC §11.3](docs/SPEC.md#113-outbound-connections)).
+
+## Proje durumu
+
+| Aşama | Kapsam | Durum |
+|---|---|---|
+| 0 | İskelet: pnpm workspace, `ping` içeren engine sözleşmesi, CLI `engine --stdio`, Rust shell proxy ve sidecar gözetimi, Drizzle şeması ve migration, `SecretStore`, katı lint, testler, Windows ve Ubuntu'da CI | Sürüyor |
+| 1 | Workspace güveni, keşif, çok servisli başlatma ve attach modu, politika katmanı, tarayıcı, Web Vitals, temel testler, redaction, puanlayıcı, CLI `run`, fixture'lar ve değerlendirme düzeneği v0 | Planlandı |
+| 2 | Yerel ve bulut model sağlayıcıları, onay, donanım kalibrasyonu, planlama, akışlı spec üretimi, Settings | Planlandı |
+| 3 | Bilinen hata kataloğu, source map üzerinden stack eşleme, hata analizi, deterministik eleştirmen, regresyon belleği, kararsızlık için yeniden deneme, onaylı self-heal | Planlandı |
+| 4 | Uyarlamalı turlarla Standard modu, spec'i `.spec.ts` dosyasına aktarma, OpenAPI temel testleri, görsel regresyon, MCP sunucusu | Planlandı |
+| 5 | Statik güvenlik tarayıcısı ve isteğe bağlı bağımlılık denetimi | Planlandı |
+| 6 | Etkin güvenlik sondaları, yalnızca loopback | Planlandı |
+| 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri, ilk çalıştırma hazırlığı, demo | Planlandı |
+
+0. Aşamada şimdiye kadar: workspace, araçlar ve CI; NDJSON çerçeveleme, dispatch ve oluşturulmuş izin listesiyle engine sözleşmesi (`engine.ping`, `engine.shutdown`, `shell.pickFolder`); CLI'ın `engine --stdio` sunucusu; ilk migration'ı içeren Drizzle şeması, veritabanı servisi, `SecretStore` ve satır eşleyicileriyle paylaşılan domain enum'ları tamamlandı. Engine proxy'sinin Rust tarafı ve sidecar gözetimi geliştiriliyor; tamamlanana kadar masaüstü shell'inin `engine_call` komutu sidecar'a ulaşmıyor. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Ölçülen çalışma süreleri ve algılama oranları, 1. ve 3. Aşamalar tamamlandığında değerlendirme düzeneğinden yayımlanacak.
+
+### Bilinen sınırlamalar
+
+- **Henüz kullanılamaz:** bugün Verdict üzerinden proje çalıştırmanın yolu yok; masaüstü uygulaması bir iskeletten ibaret.
+- **Sandbox değildir:** yönetilen başlatma, projenin script'lerini ve bağımlılıklarını terminal gibi sizin yetkilerinizle çalıştırır. Politikalar Verdict'in yaptıklarını sınırlar, uygulamanızın yaptıklarını değil ([SPEC §1.1](docs/SPEC.md#11-scope)).
+- **Redaction en iyi çabadır:** herhangi bir şey saklanmadan veya gönderilmeden önce gizli bilgiler kalıplara ve bilinen değerlere göre maskelenir. Ancak görüntülerdeki metin güvenilir biçimde arındırılamaz ve hiçbir kalıp kümesi her şeyi yakalayamaz ([SPEC §11.1](docs/SPEC.md#111-redaction)).
+- **Süreçleri kapsamanın açıkları var:** iki adet 500 ms örnekleme arasında ayrılan bir alt süreç engine tarafından kaçırılabilir; Linux'ta sidecar'ın süreç grubundan ayrılan süreçler sidecar veya shell çöktüğünde çalışmayı sürdürebilir. Sahip olunan bir cgroup ve CLI için Job Object yardımcısı sonraki işler arasındadır ([ADR-0004](docs/adr/0004-process-supervision.md)).
+- **SQLite sürücüsü doğrulaması beklemede:** [ADR-0002](docs/adr/0002-sqlite-driver-abi.md), 0. Aşamada Windows ve Ubuntu'da CI ölçümleri alınması koşuluyla kabul edildi.
+- **Kapsam:** yönetilen başlatma JavaScript ve TypeScript projelerini destekler; diğer yığınlar yalnızca attach moduyla ele alınır. Windows ve Linux desteklenir; macOS kapsam dışıdır.
+
+## Proje yapısı
+
+```text
+Verdict/
+├── apps/
+│   └── desktop/           Tauri v2 uygulaması: src/ (React renderer), src-tauri/ (Rust shell, capabilities, oluşturulan izin listesi)
+├── packages/
+│   ├── shared/            Engine JSON-RPC sözleşmesi, çerçeveleme ve dispatch, domain enum'ları; izin listesi oluşturucu
+│   ├── core/              Engine: veritabanı (Drizzle şeması, migration'lar, eşleyiciler), sırlar; 1. Aşamadan itibaren orkestratör ve servisler
+│   └── cli/               verdict komutu: engine --stdio, db check
+├── docs/                  Şartname, aşama planı, durum, ADR'ler, arayüz tasarım referansı ve tasarım taslakları
+├── .github/workflows/     CI: Windows ve Ubuntu matrisinde tek workflow
+├── Cargo.toml             Rust workspace
+├── package.json           Kök script'ler: typecheck, lint, test, build, gen, format
+└── pnpm-workspace.yaml
+```
+
+Tohumlanmış hatalar içeren demo uygulamalarından oluşan `fixtures/` ve değerlendirme düzeneği olan `eval/`, 1. Aşamada eklenecek.
 
 ## Belgeler
 
-- [Teknik şartname](docs/SPEC.md)
-- [Aşama planı](docs/PHASES.md)
-- [Mimari kararlar](docs/adr/)
-- [Güncel durum](docs/STATUS.md)
+| Belge | İçerik |
+|---|---|
+| [docs/SPEC.md](docs/SPEC.md) | Ürün ve teknik şartname: hız bütçesi, mimari, shell güvenliği, politika katmanı, güven modeli, TestSpec DSL, veri modeli, sağlık puanı, hata analizi, arayüz, güvenlik ve gizlilik |
+| [docs/PHASES.md](docs/PHASES.md) | 0'dan 7'ye kadar aşamaların kapsamı ve kabul ölçütleri, çalışma anlaşması ve tamamlanma tanımı |
+| [docs/adr/](docs/adr/) | Mimari karar kayıtları: [0001](docs/adr/0001-monorepo-core-package.md) shell'den bağımsız core içeren monorepo, [0002](docs/adr/0002-sqlite-driver-abi.md) SQLite sürücüsü, [0003](docs/adr/0003-testspec-dsl.md) TestSpec DSL, [0004](docs/adr/0004-process-supervision.md) süreç gözetimi, [0005](docs/adr/0005-tauri-shell-node-sidecar.md) Node sidecar kullanan Tauri shell |
+| [docs/DESIGN.md](docs/DESIGN.md) | Arayüz tasarım referansı: token'lar, Tailwind tema eşlemesi, bileşenler, ekran düzenleri |
+| [docs/STATUS.md](docs/STATUS.md) | Güncel aşama, açık pull request, son CI sonucu, sıradaki adım |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Dallar ve commit'ler, pull request öncesi kalite kapıları, oluşturulan dosyalar |
+
+## Katkıda bulunma
+
+Bu kişisel bir portföy projesidir ve şu anda dış katkılara açık değildir; issue'lar ve öneriler memnuniyetle karşılanır. [CONTRIBUTING.md](CONTRIBUTING.md) iş akışını açıklar: her değişiklik için bir dal, küçük ve odaklı commit'ler, pull request öncesi çalıştırılacak kalite kapıları ve birleştirme öncesi başarılı CI. Oluşturulan engine yöntem listesi elle düzenlenmez; `pnpm gen` ile yeniden oluşturun, çünkü sözleşmeyle uyuşmadığında `pnpm lint` başarısız olur.
+
+## Lisans
+
+[MIT Lisansı](LICENSE) altında yayımlanmıştır.

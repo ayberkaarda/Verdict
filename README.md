@@ -1,88 +1,255 @@
-Türkçe: [README.tr.md](README.tr.md)
+<div align="center">
 
 # Verdict
 
-**Verdict checks whether your local project works, finds what is broken, and explains why.**
+**A local-first desktop app that starts your project, explores it in a real browser, runs tests a language model specifies but never writes as code, and explains what is broken and why, within a five-minute budget.**
 
-## Design preview
-> Design mockups of the planned interface. They will be replaced by real screenshots once the app ships.
+English | [Türkçe](README.tr.md)
 
-![Run view: live log, tests and health score](docs/images/design/02-run-view.png)
+[![CI](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml/badge.svg)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
+[![CI (windows-latest)](https://img.shields.io/github/check-runs/ayberkaarda/Verdict/main?nameFilter=CI%20%28windows-latest%29&label=CI%20%28windows-latest%29)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
+[![CI (ubuntu-latest)](https://img.shields.io/github/check-runs/ayberkaarda/Verdict/main?nameFilter=CI%20%28ubuntu-latest%29&label=CI%20%28ubuntu-latest%29)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-| Dashboard<br><img src="docs/images/design/01-dashboard.png" alt="Dashboard" width="100%"> | Failure bundle<br><img src="docs/images/design/03-test-detail.png" alt="Failure bundle" width="100%"> |
-| --- | --- |
-| History<br><img src="docs/images/design/04-history.png" alt="History" width="100%"> | Providers<br><img src="docs/images/design/05-settings-providers.png" alt="Providers" width="100%"> |
-| Workspace trust<br><img src="docs/images/design/06-workspace-trust.png" alt="Workspace trust" width="100%"> | Cloud consent<br><img src="docs/images/design/07-cloud-consent.png" alt="Cloud consent" width="100%"> |
+<img src="docs/images/design/02-run-view.png" alt="Design mockup of the Verdict run view: phase bar against the five-minute budget, service chips, live log, test table and a provisional health score" width="900">
 
-## Why
+</div>
 
-- **Local-first:** source code stays on your machine by default with a local model; cloud models (Anthropic, OpenAI, Google Gemini, Groq, OpenRouter, any OpenAI-compatible endpoint) can be used with your own API key after explicit consent.
-- **Fast:** Quick mode is designed to deliver a first verdict within five minutes.
-- **Specs, not code:** a model writes constrained `TestSpec` documents; a deterministic runner executes them.
-- **Regression memory:** previously passing specs run first, making yesterday's working flows easy to recheck.
-- **Failure bundles:** each failure brings together the failing steps, screenshot, accessibility, console and network evidence, an evidence-backed hypothesis, and a mechanically checked suggested patch.
+> **Pre-alpha.** The specification, phase plan and architecture decisions are complete; Phase 0 (the skeleton) is in progress. The screenshots are design mockups, and the desktop app does not run a project end to end yet. See [Project status](#project-status).
 
-## How it works
+**Worth a look:**
 
-```text
-discover → launch/attach → crawl + smoke → plan → streamed generation → run
-  → known-failure catalog → stack mapping → LLM analysis → deterministic critic → report
+- **The model writes specs, not code.** Tests are `TestSpec` documents in a closed, Zod-validated DSL: a fixed set of step actions, role/label/text/test-id locators only (no CSS or XPath), relative paths, and a small linear-time URL pattern grammar instead of regular expressions. A deterministic runner interprets them; model output is never `eval`ed, spawned or used as a path. See [ADR-0003](docs/adr/0003-testspec-dsl.md) and [SPEC §5](docs/SPEC.md#5-testspec-dsl-the-only-thing-the-llm-produces).
+- **Deterministic first, with a hard speed budget.** Quick mode has a five-minute deadline, per-phase sub-budgets and at most six inference requests, counted by one per-run counter that is debited before every call, retries and calibration included. Discovery, route extraction, crawling, smoke tests and a known-failure catalog run without a model, and an expired deadline produces a partial report, never an empty one ([SPEC §3](docs/SPEC.md#3-speed-budget-non-negotiable)).
+- **A Tauri shell over a supervised Node sidecar.** The renderer has no Node and exactly one command, `engine_call`, checked for window, origin, method allowlist and size before the Rust shell wraps it in JSON-RPC and forwards it over NDJSON to the engine sidecar. On Windows the sidecar runs in a kill-on-close Job Object, on Linux in its own process group with `PR_SET_PDEATHSIG` ([ADR-0005](docs/adr/0005-tauri-shell-node-sidecar.md), [ADR-0004](docs/adr/0004-process-supervision.md)).
+- **A policy layer and an explicit trust model.** `PathPolicy`, `CommandPolicy`, `NetworkPolicy`, `OriginSet` and `SafeHttpClient` govern everything Verdict itself reads, spawns and connects to. Installing or launching a project needs a trusted folder; untrusted folders can still be tested in attach mode. Verdict states plainly that it does not sandbox your own app ([SPEC §4.4](docs/SPEC.md#44-policy-layer-the-agents-own-safety), [§4.8](docs/SPEC.md#48-trust-model)).
+- **Cloud models only with consent, always redacted.** The default model runs locally. A cloud provider receives no request of any kind, not even a model listing, before a consent bound to its exact origin; API keys live only in the OS keyring and are sent only to the origin they were entered for. Every payload, event and log line passes a redactor first, which the documentation calls defence in depth, not a guarantee ([SPEC §4.8](docs/SPEC.md#48-trust-model), [§11.1](docs/SPEC.md#111-redaction)).
+- **Evidence-backed findings, checked by a deterministic critic.** Every observation in a model's finding must cite evidence present in the failure bundle; files are verified through `PathPolicy`, a suggested patch is applied in memory against the verified files, and confidence is cut when checks fail, all without another model call ([SPEC §8.4](docs/SPEC.md#84-llm-finding-schema), [§8.5](docs/SPEC.md#85-findingcritic-deterministic-verification)).
+
+## Features
+
+Everything below is specified and planned; the [roadmap](#project-status) shows which phase delivers it. Only the Phase 0 skeleton exists today.
+
+- **Managed launch and attach mode.** Verdict detects JavaScript and TypeScript projects (`npm`, `pnpm`, `yarn`, `bun`, including multi-service workspaces), shows the launch plan and starts every service. Any app already running on a local URL, whatever its stack, can be tested in attach mode.
+- **Deterministic discovery.** Framework, package manager and dev command detection, route extraction (Next.js, React Router, Express, Fastify, NestJS, Vue Router), a same-origin crawler with page errors, console errors, HTTP errors, axe results and Web Vitals, and one smoke test per discovered page.
+- **Planned and generated tests.** A planner and a streamed spec generator; each spec is validated and queued as soon as it closes in the stream, so tests run while generation continues.
+- **Failure bundles.** The failing step with its neighbours, screenshot, ARIA snapshot, console and network evidence, stack traces mapped to `file:line:column` through source maps, a root-cause hypothesis and a mechanically checked suggested patch.
+- **Regression memory.** Specs that passed are kept and run first next time; History compares two runs (fixed, new failure, still failing, newly flaky). Flaky retry and fingerprint-based self-heal, applied only after approval.
+- **Health score.** Functional, stability and accessibility sub-scores (security from Phase 5) with a p0 cap and `n/a` instead of a fake 100 ([SPEC §7](docs/SPEC.md#7-health-score)).
+- **Standard and Deep modes.** Adaptive rounds, OpenAPI GET smoke tests, visual regression, a static security scanner, and active security probes that run only against loopback origins of the run.
+- **Local and cloud model providers.** Ollama and OpenAI-compatible local servers (LM Studio, llama.cpp, vLLM) by default; with your own API key and consent, Anthropic and OpenAI-compatible cloud endpoints such as OpenAI, Google Gemini, Groq, OpenRouter and Mistral. Planner and analyzer roles can use different providers.
+- **Three front ends, one engine.** The desktop app, a CLI for pipelines (`verdict run --json`, exit codes) and an MCP server (`verdict mcp`), all running the same `packages/cli` entry point over `@verdict/core`.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Renderer["Renderer<br/>React in the system webview<br/>(WebView2 / WebKitGTK)"] -->|"engine_call(method, params)"| Shell["Rust shell (Tauri v2)<br/>window + origin check, allowlist,<br/>size caps, JSON-RPC ids"]
+    Shell -->|"engine://event, engine://status"| Renderer
+    Shell <-->|"JSON-RPC 2.0, NDJSON over stdio"| Sidecar["Engine sidecar<br/>verdict engine --stdio<br/>on the bundled Node"]
+    Shell -.->|"Job Object / process group"| Sidecar
+    Sidecar --> Core["@verdict/core<br/>orchestrator, services,<br/>policy layer, redactor"]
+    Core -->|"PathPolicy, CommandPolicy"| App["Your app's processes<br/>(managed launch)"]
+    Core -->|"NetworkPolicy, OriginSet"| Browser["Playwright + Chromium"]
+    Browser --> App
+    Core -->|"SafeHttpClient"| LLM["LLM provider<br/>local by default,<br/>cloud after consent"]
+    Core --> DB[("SQLite<br/>better-sqlite3 + Drizzle")]
 ```
 
-## Key principles
+How a Quick run is designed to flow:
 
-- **Deterministic first:** gather what can be learned without a model before making model calls.
-- **Policy layer:** validate model output and route filesystem, navigation and patch actions through explicit policies.
-- **Local only:** project source and run data stay on the machine; the default provider is local.
-- **Redaction is defence in depth:** secrets are masked across model payloads, evidence and exports, but redaction is not a guarantee.
-- **Explicit trust:** Verdict installs or launches a project only after the folder is marked trusted; untrusted projects can still be tested in attach mode. Verdict does not sandbox your own app.
+1. The renderer sends `{ method, params }` through `engine_call`. The Rust shell checks the caller window and origin, the generated method allowlist and the 1 MiB cap, builds the JSON-RPC request with its own `id`, and writes it to the sidecar's stdin; the engine validates the params with Zod.
+2. The engine reads the project only through `PathPolicy`, computes a fingerprint and reuses the cached analysis when nothing changed. A trusted folder is launched through `CommandPolicy`; an untrusted one can only be attached to by URL.
+3. The verified service origins become the run's `OriginSet`. The crawler and smoke tests run in parallel browser contexts while services report their status, which is how the first diagnostic result is meant to appear within 30 seconds on a warm project.
+4. One planning call and one streamed generation call produce `TestSpec` documents; each is validated and handed to the runner as soon as it is complete.
+5. Failures are grouped; the known-failure catalog explains what it can without a model, stack traces are mapped to source, and remaining groups get one analysis call each while the run's call counter allows. The critic checks every finding.
+6. Events flow back as `run.event` notifications, redacted before they are stored or emitted, and the shell re-emits them to the renderer as `engine://event`. Everything is written to SQLite, and cancel stops every process Verdict started within 2 seconds.
+
+The process diagram, shell security, policy layer, process handling and trust model are described in [docs/SPEC.md §4](docs/SPEC.md#4-architecture); the decisions behind them are in [docs/adr/](docs/adr/).
+
+## Design preview
+
+These are design mockups of the planned interface; they will be replaced by real screenshots when the app ships. The design system behind them is in [docs/DESIGN.md](docs/DESIGN.md).
+
+### Dashboard
+
+Project card with trust state, mode cards with the calibrated test estimate, and model status per role.
+
+![Dashboard mockup](docs/images/design/01-dashboard.png)
+
+### Run view
+
+Elapsed time against the budget, a phase bar, service chips, the live log, the test table and the health panel.
+
+![Run view mockup](docs/images/design/02-run-view.png)
+
+### Failure bundle
+
+Screenshot, step timeline and tabs for observations, hypothesis, recommendation, patch and evidence.
+
+![Failure bundle mockup](docs/images/design/03-test-detail.png)
+
+### History
+
+Two runs compared: score delta, new failures, fixed, still failing and newly flaky.
+
+![History mockup](docs/images/design/04-history.png)
+
+### Settings: providers
+
+Planner and analyzer roles, local and cloud profiles, the masked API key kept in the OS keyring, and consent status.
+
+![Provider settings mockup](docs/images/design/05-settings-providers.png)
+
+### Workspace trust
+
+The canonical folder path, the statement that Verdict does not sandbox the project, and the launch plan with resolved commands.
+
+![Workspace trust dialog mockup](docs/images/design/06-workspace-trust.png)
+
+### Cloud consent
+
+The provider origin, what leaves the machine, the redaction caveat and the persistent "Cloud model" badge.
+
+![Cloud consent dialog mockup](docs/images/design/07-cloud-consent.png)
 
 ## Tech stack
 
-| Area | Technology |
-|---|---|
-| Workspace | pnpm workspaces monorepo |
-| Desktop | Tauri v2 (Rust) shell, React, TypeScript; Node engine as a sidecar |
-| Core | TypeScript, Playwright |
-| Database | SQLite, Drizzle ORM |
-| Validation | Zod |
-| Model providers | Ollama, LM Studio and other OpenAI-compatible servers (local); Anthropic, OpenAI, Gemini, Groq, OpenRouter (cloud, opt-in) |
-| Tests | Vitest; Playwright for Verdict end-to-end tests in Phase 7 |
+| Component | Path | Stack |
+|---|---|---|
+| desktop | [`apps/desktop`](apps/desktop) | Tauri 2.13 (Rust, stable toolchain) with the dialog plugin; renderer in React 18.3, TypeScript strict, Vite 8, Tailwind CSS 4.3, Zustand, TanStack Query |
+| shared | [`packages/shared`](packages/shared) | Zod 4.6 schemas and types: the engine JSON-RPC contract, NDJSON framing and dispatch, domain enums |
+| core | [`packages/core`](packages/core) | The engine in TypeScript on Node: SQLite through `better-sqlite3` 13.2 and Drizzle ORM 0.45 with drizzle-kit migrations, `@napi-rs/keyring` for secrets, pino logging; Playwright from Phase 1 |
+| cli | [`packages/cli`](packages/cli) | `verdict` command on Commander: `engine --stdio` today, `run` and `mcp` later |
+| model providers | (Phase 2) | SDK-less HTTP adapters: Ollama, OpenAI-compatible (local and cloud), Anthropic |
+| tooling | [`package.json`](package.json) | pnpm workspaces, TypeScript 6.0, ESLint 10 (flat config, strict), Prettier 3.10, Vitest 5.1, rustfmt, clippy with `-D warnings`, `cargo test` |
+| CI | [`.github/workflows`](.github/workflows) | GitHub Actions: one `CI` workflow on a Windows and Ubuntu matrix |
 
-## Repository layout
+## Quick start
 
-| Path | Purpose |
-|---|---|
-| `apps/desktop` | Tauri desktop application (React renderer + Rust shell) |
-| `packages/core` | Test orchestration and analysis engine |
-| `packages/shared` | Shared types and contracts |
-| `packages/cli` | Command-line interface |
-| `fixtures` | Example projects for development and evaluation |
-| `eval` | Evaluation harness and measurements |
-| `docs` | Specification, phase plan, decisions and status |
+Verdict is pre-alpha. The steps below build the workspace and run the gates; they do not give you a working desktop app yet.
 
-## Roadmap
+**Requirements:**
 
-| Phase | Scope |
-|---|---|
-| 0 | Monorepo skeleton, typed IPC contract, database, strict lint, tests, CI (Windows + Ubuntu) |
-| 1 | Workspace trust, discovery, multi-service launch and attach mode, crawler, Web Vitals, smoke tests, redaction, CLI, evaluation harness v0 |
-| 2 | Local and cloud LLM providers, hardware calibration, planning, streamed spec generation |
-| 3 | Known-failure catalog, source-map stack mapping, LLM failure analysis, deterministic critic, regression memory, flaky retry, approved self-heal |
-| 4 | Adaptive testing, spec export, OpenAPI smoke, visual regression, MCP server |
-| 5 | Static security scanner |
-| 6 | Active security probes (localhost only) |
-| 7 | Verdict's own end-to-end tests, Windows and Linux installers (Tauri bundler), demo |
+- Node.js **22**, the version in [`.node-version`](.node-version) (22.23.2; at least 22.12.0).
+- pnpm **12.8.1**, from `packageManager` in `package.json` (for example through Corepack).
+- Rust stable with `rustfmt` and `clippy` ([`rust-toolchain.toml`](rust-toolchain.toml) selects them).
+- Windows: the WebView2 runtime (included in Windows 11) and the Microsoft C++ Build Tools.
+- Linux: the Tauri prerequisites with WebKitGTK 4.1, for example on Ubuntu 22.04 or later:
 
-**Status:** Pre-alpha: specification complete, Phase 0 not started.
+  ```sh
+  sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+    libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+  ```
 
-## Demo and evaluation
+**Clone, install and build:**
 
-The demo recording and measured detection rate and run time will be published once Phases 1 and 3 land.
+```sh
+git clone https://github.com/ayberkaarda/Verdict.git
+cd Verdict
+pnpm install
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+```
+
+**Talk to the engine.** After `pnpm build`, the engine sidecar can be driven by hand: it reads one JSON-RPC request per line on stdin and answers on stdout.
+
+```sh
+echo '{"jsonrpc":"2.0","id":1,"method":"engine.ping","params":{"message":"hello"}}' \
+  | node packages/cli/dist/main.js engine --stdio
+# {"jsonrpc":"2.0","id":1,"result":{"message":"hello","engineVersion":"0.0.0","receivedAt":...}}
+```
+
+`node packages/cli/dist/main.js --version` prints the engine version, and `node packages/cli/dist/main.js db check --data-dir <dir>` opens and migrates a database in `<dir>` and prints its tables as JSON.
+
+## Testing and quality gates
+
+| Gate | Command (from the repository root) | What it runs |
+|---|---|---|
+| types | `pnpm typecheck` | `tsc -b` over every package (project references) |
+| lint | `pnpm lint` | The generated engine method list check (`pnpm gen:check`), ESLint with zero warnings, `cargo fmt --check`, `cargo clippy -D warnings` |
+| tests | `pnpm test` | Vitest for the TypeScript packages, then `cargo test --workspace` |
+| build | `pnpm build` | `tsc -b`, the Vite renderer build, then `cargo build --workspace` |
+| generated code | `pnpm gen` | Regenerates the shell's method allowlist from the engine contract in `packages/shared` |
+
+The Rust shell's method allowlist (`apps/desktop/src-tauri/generated/engine-methods.json`) is generated from the contract and never edited by hand: only methods whose exposure is `renderer` or `shell-local` enter it, and `pnpm lint` fails when the file is stale. `pnpm format` and `pnpm format:check` run Prettier and rustfmt.
+
+### CI
+
+Pull requests and pushes to `main` run one workflow, `CI`, as a matrix job per OS: `CI (windows-latest)` and `CI (ubuntu-latest)`. Each job installs pnpm from `packageManager`, Node from `.node-version`, stable Rust with clippy and rustfmt, caches pnpm and cargo, installs the WebKitGTK 4.1 prerequisites on Ubuntu, and runs `pnpm install --frozen-lockfile` followed by the four gates. On Ubuntu the tests run under Xvfb so no visible window is needed. The workflow token is read-only, and a pull request is merged only when CI is green.
+
+## Security highlights
+
+These are design commitments from the specification; the phase that implements each one also adds the tests that enforce it ([SPEC §11.2](docs/SPEC.md#112-invariants-enforced-by-tests)).
+
+- **Renderer isolation:** no Node, no `shell`, `fs`, `http` or `process` plugin, `withGlobalTauri` off, the asset protocol disabled, one capability file for the `main` window only, a strict CSP whose `connect-src` allows only Tauri's IPC, navigation and new windows refused, devtools off in release builds ([SPEC §4.3](docs/SPEC.md#43-shell-security)).
+- **Engine boundary:** a method allowlist generated from the contract, caller window and origin checks, a 1 MiB request cap, an 8 MiB bounded NDJSON reader, and Zod validation of every request inside the engine.
+- **Model output:** only `TestSpec` documents, validated before execution; navigation targets resolved against the app origin and checked against the run's `OriginSet`; project content sent to the model inside tags that mark it as untrusted data.
+- **Process launch:** package managers resolved to absolute paths outside the workspace, script names matched against a strict pattern, never `shell: true`, and an exactly serialised `cmd.exe` line for Windows `.cmd` shims ([SPEC §4.5](docs/SPEC.md#45-process-handling-on-windows-and-linux)).
+- **Network:** a browser that reaches only the run's origins plus an allowlist (service workers blocked, WebSockets routed, redirects checked per hop), and one HTTP client in core that checks every hop's origin and connected address and caps size and time.
+- **Secrets:** API keys and test credentials only in the OS keyring (Windows Credential Manager, Linux Secret Service), with a session-only fallback instead of a weaker store; keys bound to the origin they were entered for.
+- **Outbound connections:** besides the app under test, Verdict itself contacts only the model provider, the one-time browser download and, after a separate opt-in, the package registry for a dependency audit ([SPEC §11.3](docs/SPEC.md#113-outbound-connections)).
+
+## Project status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 0 | Skeleton: pnpm workspace, engine contract with `ping`, CLI `engine --stdio`, Rust shell proxy and sidecar supervision, Drizzle schema and migration, `SecretStore`, strict lint, tests, CI on Windows and Ubuntu | In progress |
+| 1 | Workspace trust, discovery, multi-service launch and attach mode, policy layer, crawler, Web Vitals, smoke tests, redaction, scorer, CLI `run`, fixtures and evaluation harness v0 | Planned |
+| 2 | Local and cloud model providers, consent, hardware calibration, planning, streamed spec generation, Settings | Planned |
+| 3 | Known-failure catalog, source-map stack mapping, failure analysis, deterministic critic, regression memory, flaky retry, approved self-heal | Planned |
+| 4 | Standard mode with adaptive rounds, spec export to `.spec.ts`, OpenAPI smoke, visual regression, MCP server | Planned |
+| 5 | Static security scanner and opt-in dependency audit | Planned |
+| 6 | Active security probes, loopback only | Planned |
+| 7 | Verdict's own end-to-end tests, Windows and Linux installers, first-run provisioning, demo | Planned |
+
+Phase 0 so far: the workspace, tooling and CI; the engine contract (`engine.ping`, `engine.shutdown`, `shell.pickFolder`) with NDJSON framing, dispatch and the generated allowlist; the CLI's `engine --stdio` server; the Drizzle schema with its first migration, the database service, `SecretStore`, and the shared domain enums with row mappers. The Rust side of the engine proxy and sidecar supervision is being built; until it lands, the desktop shell's `engine_call` does not reach the sidecar. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates will be published from the evaluation harness once Phases 1 and 3 land.
+
+### Known limitations
+
+- **Not usable yet:** there is no way to run a project through Verdict today; the desktop app is a skeleton.
+- **Not a sandbox:** managed launch runs the project's scripts and dependencies with your privileges, as a terminal would. The policies limit what Verdict itself does, not what your app does ([SPEC §1.1](docs/SPEC.md#11-scope)).
+- **Redaction is best effort:** secrets are masked by pattern and by known values before anything is stored or sent, but text inside images cannot be redacted reliably, and no pattern set catches everything ([SPEC §11.1](docs/SPEC.md#111-redaction)).
+- **Process containment has gaps:** a descendant that detaches between two 500 ms samples can be missed by the engine; on Linux, processes that left the sidecar's process group can survive a crash of the sidecar or the shell. An owned cgroup and a Job Object helper for the CLI are follow-ups ([ADR-0004](docs/adr/0004-process-supervision.md)).
+- **SQLite driver verification pending:** [ADR-0002](docs/adr/0002-sqlite-driver-abi.md) is accepted pending Phase 0 CI measurements on Windows and Ubuntu.
+- **Scope:** managed launch supports JavaScript and TypeScript projects; other stacks are covered through attach mode only. Windows and Linux are supported; macOS is out of scope.
+
+## Project structure
+
+```text
+Verdict/
+├── apps/
+│   └── desktop/           Tauri v2 app: src/ (React renderer), src-tauri/ (Rust shell, capabilities, generated allowlist)
+├── packages/
+│   ├── shared/            Engine JSON-RPC contract, framing and dispatch, domain enums; the allowlist generator
+│   ├── core/              Engine: database (Drizzle schema, migrations, mappers), secrets; orchestrator and services from Phase 1
+│   └── cli/               The verdict command: engine --stdio, db check
+├── docs/                  Specification, phase plan, status, ADRs, UI design reference, design mockups
+├── .github/workflows/     CI: one workflow, Windows and Ubuntu matrix
+├── Cargo.toml             Rust workspace
+├── package.json           Root scripts: typecheck, lint, test, build, gen, format
+└── pnpm-workspace.yaml
+```
+
+`fixtures/` (demo apps with seeded, labelled bugs) and `eval/` (the evaluation harness) arrive in Phase 1.
 
 ## Documentation
 
-- [Specification](docs/SPEC.md)
-- [Phase plan](docs/PHASES.md)
-- [Architecture decisions](docs/adr/)
-- [Current status](docs/STATUS.md)
+| Document | Contents |
+|---|---|
+| [docs/SPEC.md](docs/SPEC.md) | Product and technical specification: speed budget, architecture, shell security, policy layer, trust model, TestSpec DSL, data model, health score, failure analysis, UI, security and privacy |
+| [docs/PHASES.md](docs/PHASES.md) | Phase plan with scope and acceptance criteria for phases 0 to 7, the working agreement and the definition of done |
+| [docs/adr/](docs/adr/) | Architecture decision records: [0001](docs/adr/0001-monorepo-core-package.md) monorepo with a shell-independent core, [0002](docs/adr/0002-sqlite-driver-abi.md) SQLite driver, [0003](docs/adr/0003-testspec-dsl.md) TestSpec DSL, [0004](docs/adr/0004-process-supervision.md) process supervision, [0005](docs/adr/0005-tauri-shell-node-sidecar.md) Tauri shell with a Node sidecar |
+| [docs/DESIGN.md](docs/DESIGN.md) | UI design reference: tokens, Tailwind theme mapping, components, screen layouts |
+| [docs/STATUS.md](docs/STATUS.md) | Current phase, open pull request, last CI result, next step |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Branches and commits, gates before a pull request, generated files |
+
+## Contributing
+
+This is a personal portfolio project and is not open for outside contributions at the moment; issues and suggestions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) describes the workflow: one branch per change, small focused commits, the gates to run before a pull request, and green CI before merge. The generated engine method list is never edited by hand; regenerate it with `pnpm gen`, because `pnpm lint` fails when it differs from the contract.
+
+## License
+
+Released under the [MIT License](LICENSE).
