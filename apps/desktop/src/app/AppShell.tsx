@@ -4,7 +4,7 @@ import { GridIcon, HistoryIcon, PlayCircleIcon, SlidersIcon } from '../component
 import { ConnectionDot, LocalityBadge, TONE_TEXT } from '../components/ProviderBadges';
 import type { StatusView } from '../engine/types';
 import { ROLE_INFO } from '../ui/providers';
-import { type ViewName, useNav } from './nav';
+import { type ViewName, railView, useNav } from './nav';
 import { useRoleViews } from './provider-views';
 
 const NAV: { view: ViewName; label: string; Icon: ComponentType<SVGProps<SVGSVGElement>> }[] = [
@@ -32,7 +32,7 @@ function Logo() {
 
 /** Icon rail: logo, then one item per screen (active = bg-3 with an accent icon). */
 function Rail({ runLive }: { runLive: boolean }) {
-  const view = useNav((state) => state.view);
+  const view = useNav((state) => railView(state.view, state.test));
   const go = useNav((state) => state.go);
   return (
     <nav

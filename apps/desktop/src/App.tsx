@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { AppShell } from './app/AppShell';
 import { BackendContext } from './app/backend';
+import { HistoryContext } from './app/history';
 import { type ViewName, useNav } from './app/nav';
 import { ConsentHost } from './components/ConsentHost';
 import { EngineFailurePanel } from './components/EngineFailurePanel';
 import { engineCall, onEngineStatus } from './engine/client';
+import type { HistoryBackend } from './engine/history-backend';
 import { providersStore } from './engine/providers-store';
 import type { RunBackend } from './engine/run-backend';
 import { folderName } from './engine/run-state';
@@ -21,6 +23,7 @@ import { DashboardScreen } from './screens/DashboardScreen';
 import { HistoryScreen } from './screens/HistoryScreen';
 import { RunViewScreen } from './screens/RunViewScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { TestDetailScreen } from './screens/TestDetailScreen';
 
 const UNAVAILABLE: StatusView = { label: 'Unavailable', tone: 'failed', busy: false };
 const PREVIEW: StatusView = { label: 'Preview', tone: 'neutral', busy: false, detail: 'demo data' };
@@ -90,23 +93,29 @@ function Screen({ view, onPingReply }: { view: ViewName; onPingReply: (ok: boole
       return <HistoryScreen />;
     case 'settings':
       return <SettingsScreen onPingReply={onPingReply} />;
+    case 'test':
+      return <TestDetailScreen />;
   }
 }
 
-export function App({ backend }: { backend: RunBackend }) {
+export function App({ backend, history }: { backend: RunBackend; history: HistoryBackend }) {
   const preview = backend.kind === 'demo';
   const engine = useEngineStatus(!preview);
   const failure = describeFailure(engine.status);
   const view = useNav((state) => state.view);
   const historyRunId = useNav((state) => state.historyRunId);
+  const testKey = useNav((state) => (state.test === null ? '' : state.test.resultId));
+  const testRunId = useNav((state) => state.test?.runId);
   const chosenPath = useNav((state) => state.projectPath);
   const recent = useRunStore((state) => state.projects[0]);
   const shownRun = useRunStore((state) =>
-    view !== 'run'
-      ? undefined
-      : historyRunId === null
-        ? state.current
-        : state.history.find((run) => run.runId === historyRunId),
+    view === 'test'
+      ? [state.current, ...state.history].find((run) => run?.runId === testRunId)
+      : view !== 'run'
+        ? undefined
+        : historyRunId === null
+          ? state.current
+          : state.history.find((run) => run.runId === historyRunId),
   );
   const runLive = useRunStore((state) => state.current?.status === 'running');
 
@@ -140,22 +149,27 @@ export function App({ backend }: { backend: RunBackend }) {
 
   return (
     <BackendContext.Provider value={backend}>
-      <AppShell
-        engine={preview ? PREVIEW : engine.view}
-        runLive={runLive}
-        projectName={projectName}
-        projectPath={projectPath}
-        banner={
-          <Presence show={failure !== undefined} className="border-b border-line px-6 py-4">
-            {failure === undefined ? null : <EngineFailurePanel failure={failure} />}
-          </Presence>
-        }
-      >
-        <ViewTransition viewKey={`${view}:${historyRunId ?? ''}`} className="min-h-full">
-          <Screen view={view} onPingReply={engine.setLastPingOk} />
-        </ViewTransition>
-      </AppShell>
-      <ConsentHost />
+      <HistoryContext.Provider value={history}>
+        <AppShell
+          engine={preview ? PREVIEW : engine.view}
+          runLive={runLive}
+          projectName={projectName}
+          projectPath={projectPath}
+          banner={
+            <Presence show={failure !== undefined} className="border-b border-line px-6 py-4">
+              {failure === undefined ? null : <EngineFailurePanel failure={failure} />}
+            </Presence>
+          }
+        >
+          <ViewTransition
+            viewKey={`${view}:${historyRunId ?? ''}:${testKey}`}
+            className="min-h-full"
+          >
+            <Screen view={view} onPingReply={engine.setLastPingOk} />
+          </ViewTransition>
+        </AppShell>
+        <ConsentHost />
+      </HistoryContext.Provider>
     </BackendContext.Provider>
   );
 }
