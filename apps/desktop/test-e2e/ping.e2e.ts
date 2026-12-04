@@ -8,23 +8,35 @@ import { waitFor } from './driver';
 // Phase 0 acceptance: renderer -> engine_call -> Rust shell -> sidecar -> core -> back, shown in
 // the app, with the window never shown, against one database shared with the CLI.
 
-let app: RunningApp;
-let dataDir: string;
+let started: RunningApp | undefined;
+let dataDir: string | undefined;
+
+/** The running app; the scenarios never run when `beforeAll` failed to start it. */
+function running(): RunningApp {
+  if (started === undefined) {
+    throw new Error('the app did not start');
+  }
+  return started;
+}
 
 test.beforeAll(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'verdict-e2e-data-'));
   // The CLI creates and migrates the database first; the sidecar must open this same file.
   const database = prepareDatabase(dataDir);
   expect(database.tables.length).toBeGreaterThan(0);
-  app = await launchApp(dataDir);
+  started = await launchApp(dataDir);
 });
 
 test.afterAll(async () => {
-  await app.stop();
-  rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  // After a failed start there is nothing to stop: `launchApp` already cleaned up.
+  await started?.stop();
+  if (dataDir !== undefined) {
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 test('the app is served from its own origin in a window that is never shown', async () => {
+  const app = running();
   const { driver } = app;
   expect(await driver.url()).toMatch(new RegExp(`^${app.origin.replace(/[.]/g, '\\.')}/`));
   expect(await driver.evaluate<boolean>("'__TAURI_INTERNALS__' in window")).toBe(true);
@@ -33,7 +45,7 @@ test('the app is served from its own origin in a window that is never shown', as
 });
 
 test('ping round trip through the shell, the sidecar and core', async () => {
-  const { driver } = app;
+  const { driver } = running();
   await waitFor(
     'the engine status "Running"',
     () => driver.text('[data-testid="engine-status"]'),
@@ -55,7 +67,7 @@ test('ping round trip through the shell, the sidecar and core', async () => {
   expect(await driver.text('[data-testid="engine-failure"]')).toBeNull();
 
   // The sidecar opened the database the CLI prepared, in the data directory it was given.
-  expect(existsSync(join(dataDir, 'verdict.db'))).toBe(true);
+  expect(existsSync(join(running().dataDir, 'verdict.db'))).toBe(true);
 });
 
 /** Wraps a permission probe so a platform that never answers yields 'no-answer' instead of hanging. */
@@ -67,7 +79,7 @@ function probe(expression: string): string {
 }
 
 test('webview permission requests are denied by the shell', async () => {
-  const { driver } = app;
+  const { driver } = running();
   const notifications = await driver.evaluate<string>(
     probe("typeof Notification === 'undefined' ? 'denied' : Notification.requestPermission()"),
   );
