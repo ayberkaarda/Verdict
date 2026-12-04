@@ -27,6 +27,7 @@ import {
   type FindingDraft,
   type LlmObservation,
 } from './finding-schema.js';
+import { EXCERPT_RADIUS, type SourceExcerpt } from './stack/excerpt.js';
 
 /** Output budget of one analyze call. */
 export const ANALYZE_MAX_OUTPUT_TOKENS = 2_048;
@@ -35,18 +36,7 @@ export const FALLBACK_CONFIDENCE = 0.2;
 /** Characters of a failed request's body the model sees (SPEC §8.4). */
 export const REQUEST_BODY_CHARS = 300;
 /** Lines kept on each side of a mapped location at most (SPEC §8.3). */
-export const EXCERPT_RADIUS = 40;
 
-/** Source lines around one mapped location, read through PathPolicy by the caller. */
-export interface SourceExcerpt {
-  /** Workspace-relative path, verified through PathPolicy. */
-  readonly file: string;
-  /** 1-based number of the first line of `text`. */
-  readonly startLine: number;
-  /** The mapped line the excerpt is centred on. */
-  readonly focusLine: number;
-  readonly text: string;
-}
 
 /** What the analyzer needs about one group, besides the call context. */
 export interface FailureContextInput {
