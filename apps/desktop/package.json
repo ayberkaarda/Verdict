@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "build:renderer": "vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:e2e": "vite build && cargo build -p verdict-desktop --features e2e --target-dir ../../target/e2e"
   },
   "dependencies": {
     "@tanstack/react-query": "5.108.4",
