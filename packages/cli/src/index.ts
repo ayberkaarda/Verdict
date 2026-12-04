@@ -4,10 +4,10 @@ import { createEngineHandlers, ENGINE_VERSION } from '@verdict/core';
 import { ENGINE_EVENT_METHOD, encodeFrame, type RunEvent } from '@verdict/shared';
 import { redirectConsoleToStderr } from './console-guard.js';
 import { checkDatabase, openDataDirDatabase } from './db-check.js';
-import { runEngine } from './engine.js';
+import { continueWithoutModel, runEngine } from './engine.js';
 import { defaultDataDir, runCommand } from './run.js';
 
-export { runEngine, type EngineIo } from './engine.js';
+export { continueWithoutModel, runEngine, type EngineIo } from './engine.js';
 export { redirectConsoleToStderr } from './console-guard.js';
 export {
   checkDatabase,
@@ -24,7 +24,20 @@ export {
   type RunCommandOptions,
   type RunStages,
 } from './run.js';
-export { buildLlmStage, parseRoleFlag, type LlmFlags, type LlmIo } from './llm.js';
+export {
+  buildLlmStage,
+  childEnvironment,
+  parseRoleFlag,
+  providerKeyVariables,
+  type LlmFlags,
+  type LlmIo,
+} from './llm.js';
+export {
+  buildAuthStage,
+  TEST_PASSWORD_VARIABLE,
+  TEST_USERNAME_VARIABLE,
+  type AuthFlags,
+} from './auth.js';
 export const CLI_VERSION = ENGINE_VERSION;
 
 /** Runs still emitting events; the engine waits for them to finish teardown on shutdown. */
@@ -103,6 +116,9 @@ export function createProgram(): Command {
             runs: {
               dataDir: options.dataDir,
               signal: runsStop.signal,
+              // Nobody can be asked over stdio yet: a run whose model provider cannot be used
+              // continues without a model, with a warning on stderr.
+              confirmLlmFallback: continueWithoutModel(process.stderr),
               onEvent: (event, seq, runId) => {
                 runs.onEvent(event, runId);
                 // Run events are JSON-RPC notifications; each frame is one write, so frames
@@ -167,6 +183,10 @@ export function createProgram(): Command {
       [] as string[],
     )
     .option('--no-llm', 'run without the LLM: smoke tests only')
+    .option(
+      '--login-spec <path>',
+      'JSON login page for tests that require authentication; credentials come from VERDICT_TEST_USERNAME and VERDICT_TEST_PASSWORD',
+    )
     .option('--data-dir <dir>', 'directory holding the database and run evidence')
     .action(
       async (
@@ -184,6 +204,7 @@ export function createProgram(): Command {
           analyzer?: string;
           allowCloudProvider: string[];
           llm: boolean;
+          loginSpec?: string;
         },
       ) => {
         const interactive = process.stdin.isTTY;
@@ -221,6 +242,7 @@ export function createProgram(): Command {
               analyzer: options.analyzer,
               allowCloudProvider: options.allowCloudProvider,
               noLlm: !options.llm,
+              loginSpec: options.loginSpec,
             },
             {
               stdout: process.stdout,
