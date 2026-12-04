@@ -130,7 +130,9 @@ describe('Calibrator', () => {
   function rig(reply: FakeInference, budgetLimit = 6) {
     const budget = new LlmCallBudget(budgetLimit);
     const transport = new RecordingTransport((call) =>
-      call.method === 'GET' ? { json: { models: [] } } : { json: reply },
+      call.method === 'GET'
+        ? { json: { models: [{ id: 'qwen2.5-coder:7b', cloudBacked: false }] } }
+        : { json: reply },
     );
     const profile = builtIn('ollama');
     const gate = ProviderGate.create({
@@ -164,6 +166,7 @@ describe('Calibrator', () => {
     return {
       budget,
       transport,
+      inferences: () => transport.calls.filter((call) => call.method === 'POST'),
       cache,
       calibrator,
       ensure,
@@ -179,7 +182,7 @@ describe('Calibrator', () => {
   };
 
   it('measures the planner model once and consumes one analysis slot', async () => {
-    const { budget, transport, ensure } = rig(ollamaReply);
+    const { budget, inferences, ensure } = rig(ollamaReply);
     const outcome = await ensure();
     expect(outcome).toMatchObject({
       status: 'measured',
@@ -194,8 +197,8 @@ describe('Calibrator', () => {
       outputTokens: 120,
       usageReported: true,
     });
-    expect(transport.calls).toHaveLength(1);
-    expect(JSON.parse(transport.calls[0]?.body ?? '{}')).toMatchObject({
+    expect(inferences()).toHaveLength(1);
+    expect(JSON.parse(inferences()[0]?.body ?? '{}')).toMatchObject({
       model: 'qwen2.5-coder:7b',
     });
     expect(budget.debits()).toEqual([{ seq: 1, purpose: 'calibrate' }]);
@@ -203,25 +206,25 @@ describe('Calibrator', () => {
   });
 
   it('reuses a cached calibration for 7 days without a request or a debit', async () => {
-    const { budget, transport, ensure, advance, calibrator } = rig(ollamaReply);
+    const { budget, inferences, ensure, advance, calibrator } = rig(ollamaReply);
     await ensure();
     advance(CALIBRATION_MAX_AGE_MS - 1);
     expect(calibrator.isDue(roles)).toBe(false);
     expect((await ensure()).status).toBe('cached');
-    expect(transport.calls).toHaveLength(1);
+    expect(inferences()).toHaveLength(1);
     expect(budget.analysisSlots(2)).toBe(3);
 
     advance(1);
     expect(calibrator.isDue(roles)).toBe(true);
     expect((await ensure()).status).toBe('measured');
-    expect(transport.calls).toHaveLength(2);
+    expect(inferences()).toHaveLength(2);
   });
 
   it('recalibrates on demand', async () => {
-    const { transport, ensure } = rig(ollamaReply);
+    const { inferences, ensure } = rig(ollamaReply);
     await ensure();
     expect((await ensure(true)).status).toBe('measured');
-    expect(transport.calls).toHaveLength(2);
+    expect(inferences()).toHaveLength(2);
   });
 
   it('keeps calibrations per profile, model and machine', async () => {
@@ -246,7 +249,9 @@ describe('Calibrator', () => {
       record: { tokensPerSec: 300 },
     });
 
-    const none = rig({ chunks: ['x'.repeat(40), 'y'.repeat(40)], usage: null });
+    // 80 characters of valid calibration JSON, no usage: 20 estimated tokens / 0.1 s.
+    const answer = '{"numbers":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]}'.padEnd(80);
+    const none = rig({ chunks: [answer.slice(0, 40), answer.slice(40)], usage: null });
     expect(await none.ensure()).toMatchObject({
       status: 'measured',
       record: { tokensPerSec: 200, estimated: true },
@@ -254,11 +259,38 @@ describe('Calibrator', () => {
     });
   });
 
-  it('is not sent when the budget cannot be debited', async () => {
-    const { transport, ensure, cache } = rig(ollamaReply, 0);
+  it.each([
+    ['arbitrary text', { chunks: ['x'.repeat(40), 'y'.repeat(40)], usage: null }],
+    [
+      'arbitrary text with usage',
+      {
+        chunks: ['Sure! Here are the numbers.'],
+        usage: { inputTokens: 1, outputTokens: 50, generationNs: 1e9 },
+      },
+    ],
+    [
+      'empty output with positive usage',
+      { chunks: [], usage: { inputTokens: 1, outputTokens: 50, generationNs: 1e9 } },
+    ],
+    ['the wrong shape', { chunks: ['{"values":[1,2,3]}'], usage: null }],
+    [
+      'an empty list',
+      { chunks: ['{"numbers":[]}'], usage: { inputTokens: 1, outputTokens: 5, generationNs: 1e9 } },
+    ],
+  ] as const)('caches nothing for %s (finding 13)', async (_name, reply) => {
+    const { ensure, cache } = rig({ chunks: [...reply.chunks], usage: reply.usage });
     const outcome = await ensure();
     expect(outcome.status).toBe('failed');
-    expect(transport.calls).toEqual([]);
+    expect(
+      cache.latest({ profileId: 'ollama', model: 'qwen2.5-coder:7b', machineId: 'machine-1' }),
+    ).toBeNull();
+  });
+
+  it('is not sent when the budget cannot be debited', async () => {
+    const { inferences, ensure, cache } = rig(ollamaReply, 0);
+    const outcome = await ensure();
+    expect(outcome.status).toBe('failed');
+    expect(inferences()).toEqual([]);
     expect(
       cache.latest({ profileId: 'ollama', model: 'qwen2.5-coder:7b', machineId: 'machine-1' }),
     ).toBeNull();

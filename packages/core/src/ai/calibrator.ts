@@ -190,6 +190,18 @@ export const CALIBRATION_MESSAGES = [
 
 const CALIBRATION_MAX_OUTPUT_TOKENS = 200;
 
+/** True when `text` is the fixed calibration answer's shape with at least one number. */
+export function isCalibrationAnswer(text: string): boolean {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  const parsed = CalibrationOutputSchema.safeParse(value);
+  return parsed.success && parsed.data.numbers.length > 0;
+}
+
 export type CalibrationOutcome =
   | { readonly status: 'no_planner' }
   | { readonly status: 'cached'; readonly record: CalibrationRecord }
@@ -301,6 +313,14 @@ export class Calibrator {
     }
     const { usage } = await stream.done;
     const endedAt = this.monotonic();
+    // Only a parsable answer of the expected shape is a measurement: arbitrary text, or usage
+    // reported for an empty answer, would cache a throughput for a week.
+    if (!isCalibrationAnswer(text)) {
+      return {
+        status: 'failed',
+        error: new Error('Calibration answer was not the expected JSON'),
+      };
+    }
     const throughput = measureThroughput({
       adapter: request.provider.adapter,
       usage,
