@@ -8,7 +8,7 @@ import type { LlmRoleUsage } from '@verdict/shared';
 import type { LlmCallBudget } from '../ai/budget.js';
 import { Calibrator, DbCalibrationCache } from '../ai/calibrator.js';
 import { CapabilityTable, type GenerationOverlap } from '../ai/capabilities.js';
-import { anyConsent, CloudConsentStore, type CloudConsentCheck } from '../ai/consent.js';
+import { CloudConsentStore, type CloudConsentCheck } from '../ai/consent.js';
 import type { LlmTarget } from '../ai/planner.js';
 import {
   createProviderHttpClient,
@@ -82,7 +82,7 @@ export interface LlmProfileSource {
 
 export interface LlmStageOptions {
   readonly profiles: LlmProfileSource;
-  /** Stored consents, plus the CLI's `--allow-cloud-provider` origins. */
+  /** The consents the run may rely on: the stored ones, or the CLI's own grants. */
   readonly consents: CloudConsentCheck;
   /** The key bound to the profile's current origin, or null (keyring, or the CLI's env var). */
   readonly resolveKey: (profile: ProviderProfile) => Promise<ResolvedApiKey | null>;
@@ -281,8 +281,12 @@ export interface StoredLlmStageOptions {
   readonly db: DatabaseService;
   /** Opens the keyring; called on the first key lookup only, so LLM-free runs never touch it. */
   readonly secrets: () => Promise<SecretStore>;
-  /** Consents beyond the stored ones (the CLI's `--allow-cloud-provider`). */
-  readonly extraConsents?: CloudConsentCheck;
+  /**
+   * Replaces the stored consents. The CLI passes only what its own invocation granted
+   * (`--allow-cloud-provider` and TTY answers): a consent stored by the desktop app never lets a
+   * headless run send project data or read a key.
+   */
+  readonly consents?: CloudConsentCheck;
   /** Where a profile's key variable is read from (the CLI); keyring only when omitted. */
   readonly env?: KeyEnvironment;
   /** Per-role overrides of the stored roles. */
@@ -305,8 +309,7 @@ export function createStoredLlmStage(options: StoredLlmStageOptions): LlmStage {
   const stored = new CloudConsentStore(settings);
   return createLlmStage({
     profiles,
-    consents:
-      options.extraConsents === undefined ? stored : anyConsent(stored, options.extraConsents),
+    consents: options.consents ?? stored,
     resolveKey: async (profile) => {
       // The stage hands every key it resolves to the run's redactor itself.
       const vault = new ProviderKeyVault(profiles, await keyring(), { add: () => undefined });

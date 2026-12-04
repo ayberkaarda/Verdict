@@ -24,12 +24,15 @@ export {
   SMOKE_ACTION_TIMEOUT_MS,
   SMOKE_TEST_TIMEOUT_MS,
   type BrowserStage,
+  type SharedStorageState,
+  type StageRunSpecOptions,
 } from './browser-stage.js';
 export {
   createDefaultStages,
   createLoopbackHealthCheck,
   type AppStage,
   type AppStageInput,
+  type AuthStage,
   type DefaultStagesOptions,
   type DiscoveryInput,
   type DiscoveryResult,
@@ -62,3 +65,4 @@ export {
   type LlmStageOptions,
 } from './llm-stage.js';
 export { LLM_TOKEN_FLUSH_CHARS, LlmFallbackDeclined } from './llm-run.js';
+export { parseLoginSpec, type LoginSpecParse } from './auth-stage.js';
