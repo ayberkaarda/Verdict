@@ -487,8 +487,11 @@ describe('ANALYZING', () => {
     const stats = found.filter((finding) => text(finding).includes('/api/stats'));
     expect(report).toHaveLength(1);
     expect(stats).toHaveLength(1);
-    expect(text(report[0])).not.toContain('/api/stats');
-    expect(text(stats[0])).not.toContain('/api/report');
+    const [reportOnly] = report;
+    const [statsOnly] = stats;
+    if (reportOnly === undefined || statsOnly === undefined) throw new Error('missing finding');
+    expect(text(reportOnly)).not.toContain('/api/stats');
+    expect(text(statsOnly)).not.toContain('/api/report');
     expect(report[0]?.critic).toMatchObject({ location: 'server.ts:3:9' });
     expect(stats[0]?.critic).toMatchObject({ location: 'unknown' });
     expect(stats[0]?.files).toEqual([]);

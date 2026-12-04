@@ -12,7 +12,6 @@ export {
   type StackMapperLimits,
   type StackMapperOptions,
   type StackMapResult,
-  type TimedEvidenceItem,
 } from '../stack-mapper.js';
 export { EXCERPT_RADIUS, readSourceExcerpt, type SourceExcerpt } from './excerpt.js';
 export { isFrameLine, parseFrameLine, parseV8Frames, type StackFrame } from './frames.js';

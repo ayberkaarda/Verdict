@@ -159,13 +159,11 @@ export interface ServiceOutput {
 }
 
 /**
- * An `http_response` evidence item may carry the time the browser received it (epoch ms). It is
- * then correlated around that time rather than around the whole failing step.
+ * The time the browser received an `http_response` (`at`, epoch ms): it is then correlated around
+ * that time rather than around the whole failing step.
  */
-export type TimedEvidenceItem = EvidenceItem & { readonly at?: number };
-
 function responseTime(item: EvidenceItem): number | null {
-  const at = (item as TimedEvidenceItem).at;
+  const at = item.at;
   return typeof at === 'number' && Number.isFinite(at) ? at : null;
 }
 

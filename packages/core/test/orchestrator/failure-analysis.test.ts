@@ -272,6 +272,59 @@ describe('FailureAnalysis', () => {
     );
   });
 
+  it('correlates a server error by the time its response arrived, not the whole step', async () => {
+    workspace.write('api/src/server.ts', APP_TS);
+    workspace.write(
+      'api/src/long.ts',
+      Array.from({ length: 200 }, (_, i) => `// line ${String(i + 1)}`).join('\n'),
+    );
+    const started = Date.now();
+    // A long step: the 500 arrived 10 s after it started.
+    const steps = history(started).map((entry, index) =>
+      index === 3 ? { ...entry, t: started + 12_000, durationMs: 12_000 } : entry,
+    );
+    const respondedAt = started + 10_000;
+    const stack = (at: number, file: string): { line: string; at: number }[] => [
+      { line: 'Error: exploded 4', at },
+      {
+        line: `    at explode (${file}:${String(sourceThrow.line)}:${String(sourceThrow.column)})`,
+        at,
+      },
+    ];
+    const h = harness(app.origin, {
+      services: () => [
+        {
+          name: 'api',
+          origins: [app.origin],
+          lines: [
+            // Logged inside the step but 10 s before the response: another request's stack.
+            ...stack(started + 7, join(workspace.root, 'api', 'src', 'long.ts')),
+            ...stack(respondedAt - 20, join(workspace.root, 'api', 'src', 'server.ts')),
+          ],
+        },
+      ],
+    });
+    await analyze(h, [
+      candidate(app.origin, {
+        actionHistory: steps,
+        httpErrors: [
+          {
+            t: respondedAt,
+            url: `${app.origin}/api/report`,
+            method: 'GET',
+            status: 500,
+            resourceType: 'fetch',
+            fromOriginSet: true,
+            bodyPreview: null,
+          },
+        ],
+      }),
+    ]);
+    expect(h.reported[0]?.location).toBe(
+      `api/src/server.ts:${String(sourceThrow.line)}:${String(sourceThrow.column)}`,
+    );
+  });
+
   describe('citations', () => {
     const draft = (observations: FindingDraft['observations']): AnalyzeOutcome => ({
       source: 'llm',

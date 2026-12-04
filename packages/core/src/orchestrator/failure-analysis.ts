@@ -323,6 +323,8 @@ async function buildBundle(
         text: redactor.redact(`${head}${body}`),
         url: redactor.redact(response.url),
         status: response.status,
+        // Each server error is correlated by its own arrival time, not the whole step's.
+        at: response.t,
       },
       'http_response',
     );

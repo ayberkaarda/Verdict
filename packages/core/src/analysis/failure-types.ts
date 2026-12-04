@@ -10,6 +10,11 @@ export interface EvidenceItem {
   readonly status?: number;
   /** Service that produced stderr evidence. */
   readonly service?: string;
+  /**
+   * When the evidence was recorded (epoch ms). An `http_response` carries the time the browser
+   * received it, so server stacks are correlated around that response rather than the step.
+   */
+  readonly at?: number;
 }
 
 /** A source location resolved from a stack frame (SPEC §8.3). */
