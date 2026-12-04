@@ -11,6 +11,7 @@ import type {
   LoginSpecInput,
 } from '../auth/bootstrap.js';
 import type { TestCredentialSource } from '../auth/credentials.js';
+import type { ServiceOutput } from '../analysis/stack-mapper.js';
 import type { DatabaseService } from '../db/database.js';
 import { projects } from '../db/schema.js';
 import { OriginSet, normaliseOrigin } from '../network/origin-set.js';
@@ -20,6 +21,7 @@ import type { ConfirmationPort } from '../policy/confirmation.js';
 import type { PathPolicy } from '../policy/path-policy.js';
 import { AppLauncher, type HealthCheck } from '../process/app-launcher.js';
 import { createProcessTable } from '../process/process-table.js';
+import type { OutputLine } from '../process/ring-buffer.js';
 import type { ProcessTable } from '../process/types.js';
 import { planLaunch } from '../project/launch-planner.js';
 import { analyzeProject } from '../project/project-analyzer.js';
@@ -44,6 +46,8 @@ export interface DiscoveryResult {
   readonly routes: readonly string[];
   /** `.env*` values of the root and every workspace package, for the redactor (SPEC §11.1). */
   readonly dynamicSecrets: readonly string[];
+  /** Detected frameworks, for the analyzer's framework notes (SPEC §8.2). */
+  readonly frameworks?: readonly string[];
 }
 
 export interface ServiceStatusUpdate {
@@ -104,6 +108,11 @@ export interface AppStage {
    * returns by then, reporting what it could not verify instead of blocking.
    */
   teardown(options?: { readonly timeoutMs?: number }): Promise<TeardownSummary>;
+  /**
+   * The redacted output each service wrote so far, with the time of every line, for correlating
+   * a 5xx response with a logged stack (SPEC §8.3). Absent: no server stacks are correlated.
+   */
+  output?(): readonly ServiceOutput[];
 }
 
 export interface ReachabilityResult {
@@ -192,6 +201,7 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
         launchPlan: plan.services.length === 0 ? null : plan,
         routes: analysis.routes.map((route) => route.path),
         dynamicSecrets: secrets,
+        frameworks: analysis.frameworks,
       };
     },
 
@@ -203,6 +213,8 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
       // Per-service state as it settles, for a snapshot at the startup cutoff.
       const states = new Map<string, { status: ServiceStatus; origin?: string; detail?: string }>();
       const tails = new Map<string, string[]>();
+      // Every line with its time, for stack correlation after the tests ran.
+      const outputs = new Map<string, OutputLine[]>();
       const commandPolicy = new CommandPolicy({
         paths: input.paths,
         trust: input.trust,
@@ -218,6 +230,10 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
         confirm: input.confirm,
         timeoutMs: input.timeoutMs,
         onOutput: (service, line) => {
+          const lines = outputs.get(service) ?? [];
+          lines.push(line);
+          if (lines.length > OUTPUT_LINES) lines.splice(0, lines.length - OUTPUT_LINES);
+          outputs.set(service, lines);
           if (line.stream !== 'stderr') return;
           const tail = tails.get(service) ?? [];
           tail.push(line.line);
@@ -270,6 +286,16 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
             };
           });
         },
+        output() {
+          return input.plan.services.map((planned) => {
+            const origin = states.get(planned.name)?.origin;
+            return {
+              name: planned.name,
+              origins: origin === undefined ? [] : [origin],
+              lines: [...(outputs.get(planned.name) ?? [])],
+            };
+          });
+        },
         async teardown(options) {
           try {
             const report = await launcher.teardown(
@@ -318,6 +344,8 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
 
 /** Lines of stderr kept per service for the startup diagnosis. */
 const STDERR_TAIL = 20;
+/** Output lines kept per service for stack correlation (SPEC §8.3). */
+const OUTPUT_LINES = 2_000;
 
 export interface LoopbackHealthCheck {
   readonly check: HealthCheck;

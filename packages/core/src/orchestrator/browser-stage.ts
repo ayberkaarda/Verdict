@@ -8,11 +8,14 @@ import {
   createBrowserPool,
   EvidenceWriter,
   runSpec,
+  runSpecWithRetry,
   type BrowserPool,
   type BrowserPoolOptions,
   type CrawledPage,
   type CrawlOptions,
   type CrawlResult,
+  type RetriedSpecResult,
+  type RunnerFindingDraft,
   type RunSpecOptions,
   type SpecResult,
 } from '../browser/index.js';
@@ -20,7 +23,16 @@ import type { TestSpec } from '@verdict/shared';
 import type { StorageState } from '../auth/bootstrap.js';
 
 export { EvidenceWriter };
-export type { BrowserPool, CrawledPage, CrawlOptions, CrawlResult, RunSpecOptions, SpecResult };
+export type {
+  BrowserPool,
+  CrawledPage,
+  CrawlOptions,
+  CrawlResult,
+  RetriedSpecResult,
+  RunnerFindingDraft,
+  RunSpecOptions,
+  SpecResult,
+};
 
 /**
  * The authenticated state a spec runs with: the state file's path, or the state itself when it
@@ -36,6 +48,15 @@ export interface BrowserStage {
   crawl(pool: BrowserPool, options: CrawlOptions): Promise<CrawlResult>;
   buildSmokeSpecs(pages: readonly CrawledPage[]): TestSpec[];
   runSpec(pool: BrowserPool, spec: TestSpec, options: StageRunSpecOptions): Promise<SpecResult>;
+  /**
+   * `runSpec` with the flaky retry (SPEC §9.1): a failure is retried once in a fresh context.
+   * Stages without it run every spec once.
+   */
+  runSpecWithRetry?(
+    pool: BrowserPool,
+    spec: TestSpec,
+    options: StageRunSpecOptions,
+  ): Promise<RetriedSpecResult>;
 }
 
 /** The real browser stage (headless Chromium through Playwright). */
@@ -44,6 +65,7 @@ export const playwrightBrowserStage: BrowserStage = {
   crawl,
   buildSmokeSpecs,
   runSpec,
+  runSpecWithRetry,
 };
 
 /** Per-action and per-test timeouts for smoke specs (SPEC §5.2). */
@@ -61,4 +83,16 @@ export function pageErrorCount(page: CrawledPage): number {
     page.httpErrors.length +
     page.failedRequests.length
   );
+}
+
+/** Runs `spec` through the stage's retry when it has one, otherwise once. */
+export async function runWithRetry(
+  stage: BrowserStage,
+  pool: BrowserPool,
+  spec: TestSpec,
+  options: StageRunSpecOptions,
+): Promise<RetriedSpecResult> {
+  if (stage.runSpecWithRetry !== undefined) return stage.runSpecWithRetry(pool, spec, options);
+  const result = await stage.runSpec(pool, spec, options);
+  return { ...result, attempts: 1, attemptResults: [result], runnerFinding: null };
 }
