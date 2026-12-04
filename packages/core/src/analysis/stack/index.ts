@@ -12,20 +12,25 @@ export {
   type StackMapperLimits,
   type StackMapperOptions,
   type StackMapResult,
+  type TimedEvidenceItem,
 } from '../stack-mapper.js';
 export { EXCERPT_RADIUS, readSourceExcerpt, type SourceExcerpt } from './excerpt.js';
 export { isFrameLine, parseFrameLine, parseV8Frames, type StackFrame } from './frames.js';
 export {
+  DEFAULT_MAP_COMPLEXITY_CAPS,
   decodeDataUrl,
   findSourceMappingUrl,
   MAP_DECODE_BUDGET_MS,
   MAP_FETCH_TIMEOUT_MS,
   MAX_DATA_MAP_BYTES,
   MAX_MAP_BYTES,
+  MAX_MAP_MAPPINGS_LENGTH,
+  MAX_MAP_SEGMENTS,
   MAX_MAPS_PER_RUN,
   originalPosition,
   parseSourceMap,
   SourceMapError,
+  type MapComplexityCaps,
   type OriginalPosition,
   type ParsedSourceMap,
 } from './source-maps.js';

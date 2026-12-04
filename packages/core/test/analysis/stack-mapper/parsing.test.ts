@@ -3,6 +3,7 @@ import { parseFrameLine, parseV8Frames } from '../../../src/analysis/stack/frame
 import {
   findSourceMappingUrl,
   decodeDataUrl,
+  parseSourceMap,
   SourceMapError,
 } from '../../../src/analysis/stack/source-maps.js';
 import { extractLoggedStacks, findRequestLine } from '../../../src/analysis/stack/stderr.js';
@@ -146,5 +147,41 @@ describe('source map references', () => {
     expect(() => decodeDataUrl(`data:application/json,${encodeURIComponent(json)}`, 10)).toThrow(
       SourceMapError,
     );
+  });
+});
+
+describe('parseSourceMap caps', () => {
+  const map = (mappings: string, extra: Record<string, unknown> = {}): string =>
+    JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings, ...extra });
+
+  it('rejects a map whose mappings exceed the segment cap before decoding', () => {
+    expect(() =>
+      parseSourceMap(map('AAAA,'.repeat(50)), 1_000, () => 0, { maxSegments: 10 }),
+    ).toThrow(expect.objectContaining({ code: 'too_complex' }));
+  });
+
+  it('rejects a map whose mappings string exceeds the length cap', () => {
+    expect(() =>
+      parseSourceMap(map('AAAA;'.repeat(50)), 1_000, () => 0, { maxMappingsLength: 100 }),
+    ).toThrow(expect.objectContaining({ code: 'too_complex' }));
+  });
+
+  it('counts the mappings of every section of an indexed map', () => {
+    const section = (line: number) => ({
+      offset: { line, column: 0 },
+      map: { version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA,'.repeat(8) },
+    });
+    const indexed = JSON.stringify({ version: 3, sections: [section(0), section(10)] });
+    expect(() => parseSourceMap(indexed, 1_000, () => 0, { maxSegments: 10 })).toThrow(
+      expect.objectContaining({ code: 'too_complex' }),
+    );
+    expect(parseSourceMap(indexed, 1_000, () => 0, { maxSegments: 100 }).sources).toEqual([
+      'a.ts',
+      'a.ts',
+    ]);
+  });
+
+  it('accepts a map within the caps', () => {
+    expect(parseSourceMap(map('AAAA,CAAC'), 1_000, () => 0).sources).toEqual(['a.ts']);
   });
 });

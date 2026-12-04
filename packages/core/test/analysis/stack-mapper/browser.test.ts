@@ -210,4 +210,45 @@ describe('StackMapper browser stacks', () => {
     );
     expect(result.dropped[0]?.reason).toBe('map_too_large');
   });
+
+  it('refuses a map over the mapping caps without decoding it', async () => {
+    let decodeChecks = 0;
+    const capped = mapper({
+      limits: { maxMapSegments: 2 },
+      clock: () => {
+        decodeChecks += 1;
+        return 0;
+      },
+    });
+    const result = await capped.mapBrowserStack(pageError('/assets/app.js'), 'page_error#9');
+    expect(result.dropped[0]?.reason).toBe('map_too_large');
+    expect(result.locations).toHaveLength(0);
+    // Only the start of parsing read the clock: the map never reached the decoder.
+    expect(decodeChecks).toBe(1);
+  });
+
+  it('stops loading maps once the run is cancelled', async () => {
+    const controller = new AbortController();
+    const origins = new OriginSet([app.origin]);
+    const inner = new SafeHttpClient({ allowedOrigins: origins, loopbackOnly: true });
+    const requested: string[] = [];
+    const cancelling = mapper({
+      signal: controller.signal,
+      http: {
+        get: async (url, init) => {
+          requested.push(String(url));
+          const response = await inner.get(url, init);
+          // The run is cancelled while the first map is being fetched.
+          if (String(url).endsWith('.map')) controller.abort();
+          return response;
+        },
+      },
+    });
+    const first = await cancelling.mapBrowserStack(pageError('/assets/app.js'), 'a');
+    const second = await cancelling.mapBrowserStack(pageError('/src/app.ts'), 'b');
+    expect(first.locations).toHaveLength(0);
+    expect(first.dropped[0]?.reason).toBe('cancelled');
+    expect(second.dropped.map((frame) => frame.reason)).toEqual(['cancelled', 'cancelled']);
+    expect(requested.filter((url) => url.includes('/src/app.ts'))).toHaveLength(0);
+  });
 });

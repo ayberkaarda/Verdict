@@ -8,11 +8,19 @@ export const MAP_FETCH_TIMEOUT_MS = 10_000;
 export const MAX_DATA_MAP_BYTES = 5 * 1024 * 1024;
 export const MAX_MAPS_PER_RUN = 20;
 export const MAP_DECODE_BUDGET_MS = 2_000;
+/** Length cap of a map's `mappings` text (summed over the sections of an indexed map). */
+export const MAX_MAP_MAPPINGS_LENGTH = 8 * 1024 * 1024;
+/** Cap on decoded segments (summed over sections), counted from the encoded text. */
+export const MAX_MAP_SEGMENTS = 2_000_000;
+/** Cap on `sources` entries and on sections (indexed maps). */
+export const MAX_MAP_SOURCES = 20_000;
+export const MAX_MAP_SECTIONS = 1_000;
 
 export class SourceMapError extends Error {
   override readonly name = 'SourceMapError';
   constructor(
-    readonly code: 'invalid_data_url' | 'too_large' | 'invalid_map' | 'decode_budget',
+    readonly code:
+      'invalid_data_url' | 'too_large' | 'invalid_map' | 'decode_budget' | 'too_complex',
     message: string,
     options?: ErrorOptions,
   ) {
@@ -80,14 +88,82 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Bounds on the work a map may cause, checked on the encoded map before anything is decoded. */
+export interface MapComplexityCaps {
+  readonly maxMappingsLength: number;
+  readonly maxSegments: number;
+  readonly maxSources: number;
+  readonly maxSections: number;
+}
+
+export const DEFAULT_MAP_COMPLEXITY_CAPS: MapComplexityCaps = {
+  maxMappingsLength: MAX_MAP_MAPPINGS_LENGTH,
+  maxSegments: MAX_MAP_SEGMENTS,
+  maxSources: MAX_MAP_SOURCES,
+  maxSections: MAX_MAP_SECTIONS,
+};
+
+/** Segments a `mappings` text decodes into: one per non-empty `,`/`;`-separated field. */
+function countSegments(mappings: string): number {
+  let count = 0;
+  let open = false;
+  for (let index = 0; index < mappings.length; index++) {
+    const code = mappings.charCodeAt(index);
+    if (code === 44 || code === 59) {
+      // `,` or `;` ends a field.
+      open = false;
+    } else if (!open) {
+      open = true;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** Throws `too_complex` when the encoded map would exceed `caps` once decoded. */
+function checkComplexity(raw: Record<string, unknown>, caps: MapComplexityCaps): void {
+  const totals = { length: 0, segments: 0, sources: 0, sections: 0 };
+  const refuse = (what: string): never => {
+    throw new SourceMapError('too_complex', `Source map exceeds the ${what} cap`);
+  };
+  const visit = (map: Record<string, unknown>, depth: number): void => {
+    if (depth > 4) refuse('nesting');
+    const sections = map['sections'];
+    if (Array.isArray(sections)) {
+      totals.sections += sections.length;
+      if (totals.sections > caps.maxSections) refuse('section');
+      for (const section of sections as unknown[]) {
+        const inner = isRecord(section) ? section['map'] : undefined;
+        if (isRecord(inner)) visit(inner, depth + 1);
+      }
+      return;
+    }
+    const sources = map['sources'];
+    if (Array.isArray(sources)) {
+      totals.sources += sources.length;
+      if (totals.sources > caps.maxSources) refuse('source');
+    }
+    const mappings = map['mappings'];
+    if (typeof mappings !== 'string') return;
+    totals.length += mappings.length;
+    if (totals.length > caps.maxMappingsLength) refuse('mappings length');
+    totals.segments += countSegments(mappings);
+    if (totals.segments > caps.maxSegments) refuse('segment');
+  };
+  visit(raw, 0);
+}
+
 /**
- * Parses and fully decodes a map. Decoding is synchronous, so the budget is checked once the work
- * is done: a map that took longer is refused (the size caps bound the work itself).
+ * Parses and fully decodes a map. The work is bounded before decoding: the encoded map must stay
+ * within `caps` (mappings length, segment, source and section counts) or it is refused without
+ * being decoded. Decoding itself is synchronous, so the time budget is checked again once it is
+ * done.
  */
 export function parseSourceMap(
   text: string,
   budgetMs = MAP_DECODE_BUDGET_MS,
   now: () => number = () => performance.now(),
+  caps: Partial<MapComplexityCaps> = {},
 ): ParsedSourceMap {
   const started = now();
   let raw: unknown;
@@ -99,6 +175,7 @@ export function parseSourceMap(
   if (!isRecord(raw) || raw['version'] !== 3) {
     throw new SourceMapError('invalid_map', 'Not a version 3 source map');
   }
+  checkComplexity(raw, { ...DEFAULT_MAP_COMPLEXITY_CAPS, ...caps });
   let map: TraceMap;
   try {
     map = new AnyMap(raw as unknown as ConstructorParameters<typeof AnyMap>[0]);
