@@ -10,7 +10,7 @@
   "scripts": {
     "typecheck": "tsc -b",
     "lint": "pnpm gen:check && pnpm lint:ts && pnpm lint:rust",
-    "lint:ts": "eslint --max-warnings 0 .",
+    "lint:ts": "node --max-old-space-size=8192 node_modules/eslint/bin/eslint.js --max-warnings 0 .",
     "lint:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings",
     "test": "pnpm test:ts && pnpm test:timing && pnpm test:rust",
     "test:ts": "vitest run --project=!timing",
