@@ -9,6 +9,7 @@ import type {
   HealthScore,
   RunEvent,
   RunLlmInfo,
+  RunMode,
   RunSummary,
   RunTarget,
   TestPriority,
@@ -70,29 +71,84 @@ export interface DemoVariant {
   target?: RunTarget;
   /** A planner model is configured: Plan and Generate run, generated specs join the smoke tests. */
   planner?: boolean;
+  /** The run's mode (the stream itself is the Quick run). */
+  mode?: RunMode;
+  /** Outcome overrides for generated specs, by title. */
+  outcomes?: Readonly<Record<string, 'passed' | 'failed' | 'flaky'>>;
 }
 
 interface GeneratedSpec {
   title: string;
   priority: TestPriority;
   durationMs: number;
+  /** Fails with this message (0-based failing step in `failedStep`). */
   error?: string;
+  failedStep?: number;
+  /** Failed once, passed on the retry (SPEC §9.1). */
+  flaky?: string;
+  /** A locator was healed; the kept spec waits for approval (SPEC §9.2). */
+  heal?: true;
 }
+
+/** Titles of the generated specs the regression-memory fixture refers to. */
+export const DEMO_SPEC = {
+  guestOrder: 'Checkout › place order as guest',
+  quantity: 'Cart › update quantity',
+  proceed: 'Cart › proceed to checkout',
+  emptySearch: 'Search › empty results message',
+} as const;
 
 /** Specs the demo planner streams, in arrival order. */
 const GENERATED: readonly GeneratedSpec[] = [
   { title: 'Cart › add item to cart', priority: 'p0', durationMs: 2400 },
   { title: 'Product › open product detail', priority: 'p0', durationMs: 1800 },
   {
-    title: 'Checkout › place order as guest',
+    title: DEMO_SPEC.guestOrder,
     priority: 'p0',
     durationMs: 8400,
-    error: 'expect_response: POST /api/orders returned 500',
+    error: 'expect_url: timed out after 5000 ms waiting for /order/confirmed',
+    failedStep: 8,
+    heal: true,
   },
-  { title: 'Search › empty results message', priority: 'p2', durationMs: 1300 },
+  { title: DEMO_SPEC.emptySearch, priority: 'p2', durationMs: 1300 },
   { title: 'Auth › sign in with email', priority: 'p0', durationMs: 3200 },
   { title: 'Account › order history list', priority: 'p1', durationMs: 2000 },
+  {
+    title: DEMO_SPEC.quantity,
+    priority: 'p1',
+    durationMs: 3100,
+    flaky: 'expect_text: quantity stayed 1 after 2000 ms',
+  },
+  { title: DEMO_SPEC.proceed, priority: 'p1', durationMs: 2600, heal: true },
 ];
+
+/** The result id the demo stores for a test of a run. */
+export function demoResultId(runId: string, testId: string): string {
+  return `r${runId}-${testId}`;
+}
+
+/** Gives a demo event its run: findings name their result by the run's result id. */
+export function bindDemoEvent(event: RunEvent, runId: string): RunEvent {
+  const bind = (finding: FindingSummary): FindingSummary =>
+    typeof finding.resultId === 'string'
+      ? { ...finding, resultId: demoResultId(runId, finding.resultId) }
+      : finding;
+  if (event.type === 'finding') {
+    return { ...event, finding: bind(event.finding) };
+  }
+  if (event.type === 'run_finished') {
+    const listed = event.summary.findings;
+    return {
+      ...event,
+      summary: {
+        ...event.summary,
+        runId,
+        ...(listed === undefined ? {} : { findings: listed.map(bind) }),
+      },
+    };
+  }
+  return event;
+}
 
 /** Plan after this many crawled pages (SPEC §4.7 overlaps planning with the crawl). */
 const PLAN_AFTER_PAGES = 5;
@@ -145,6 +201,7 @@ function summary(
     durationMs: number;
     partial: boolean;
     target?: RunTarget | undefined;
+    mode?: RunMode | undefined;
   },
   rest: Partial<RunSummary>,
 ): RunSummary {
@@ -153,7 +210,7 @@ function summary(
     status: 'completed',
     partial: init.partial,
     partialReason: null,
-    mode: 'quick',
+    mode: init.mode ?? 'quick',
     target: init.target ?? DEMO_TARGET,
     startedAt: init.startedAt,
     finishedAt: init.startedAt + init.durationMs,
@@ -250,7 +307,13 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       type: 'run_finished',
       partial: true,
       summary: summary(
-        { startedAt, durationMs: 14_000, partial: true, target: variant.target },
+        {
+          startedAt,
+          durationMs: 14_000,
+          partial: true,
+          target: variant.target,
+          mode: variant.mode,
+        },
         {
           partialReason: 'startup',
           diagnosis: ['api did not start: port 3001 is already in use (EADDRINUSE)'],
@@ -306,22 +369,39 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       failedStepIndex: defect === undefined ? null : 1,
       errorMessage: null,
     };
-    const finding = (id: string, severity: FindingSummary['severity'], title: string) => {
-      findings.push({ atMs: end + 200, finding: { id, severity, title, target: page.path } });
+    const finding = (
+      id: string,
+      severity: FindingSummary['severity'],
+      title: string,
+      source: NonNullable<FindingSummary['source']>,
+      location: string,
+    ) => {
+      findings.push({
+        atMs: end + 200,
+        finding: { id, severity, title, target: page.path, source, resultId: testId, location },
+      });
     };
     switch (defect) {
       case 'page_error':
         result.errorMessage =
           'expect_no_page_errors: Hydration failed because the server-rendered HTML did not match the client';
-        finding('f-checkout', 'high', 'Checkout page throws during hydration');
+        result.failedStepIndex = 2;
+        finding(
+          'f-checkout',
+          'high',
+          'Checkout page throws during hydration',
+          'catalog',
+          'apps/web/src/pages/Checkout.tsx:58:9',
+        );
         break;
       case 'server_error':
         result.errorMessage = 'expect_no_server_errors: GET /api/orders returned 500';
-        finding('f-orders', 'high', 'GET /api/orders returns 500');
+        result.failedStepIndex = 4;
+        finding('f-orders', 'high', 'GET /api/orders returns 500', 'llm', 'unknown');
         break;
       case 'not_found':
         result.errorMessage = 'expect_document_status: 404, expected 2xx';
-        finding('f-team', 'medium', 'Broken link to /about/team (404)');
+        finding('f-team', 'medium', 'Broken link to /about/team (404)', 'llm', 'unknown');
         break;
       case undefined:
         break;
@@ -331,6 +411,7 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
         atMs: found + 400,
         finding: {
           id: `f-axe-${String(index)}`,
+          source: 'scanner',
           severity: 'medium',
           title:
             page.path === '/cart'
@@ -378,23 +459,64 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       at(accepted, { type: 'test_started', testId, title: spec.title });
       const end = accepted + spec.durationMs;
       lastEnd = Math.max(lastEnd, end);
-      at(end, {
-        type: 'test_finished',
-        testId,
-        result: {
-          slug: spec.title.toLowerCase().replace(/\W+/g, '-'),
-          status: spec.error === undefined ? 'passed' : 'failed',
-          priority: spec.priority,
-          durationMs: spec.durationMs,
-          failedStepIndex: spec.error === undefined ? null : 3,
-          errorMessage: spec.error ?? null,
-        },
-      });
-      finished.push({
+      const natural =
+        spec.error !== undefined ? 'failed' : spec.flaky !== undefined ? 'flaky' : 'passed';
+      const status = variant.outcomes?.[spec.title] ?? natural;
+      // Overridden outcomes are older runs, from before the button label changed: no heal.
+      const healed = spec.heal === true && variant.outcomes?.[spec.title] === undefined;
+      const result: TestResultSummary = {
+        slug: spec.title.toLowerCase().replace(/\W+/g, '-'),
+        status,
         priority: spec.priority,
-        status: spec.error === undefined ? 'passed' : 'failed',
-        endMs: end,
-      });
+        durationMs: spec.durationMs,
+        failedStepIndex: status === 'failed' ? (spec.failedStep ?? 2) : null,
+        errorMessage:
+          status === 'failed'
+            ? (spec.error ?? 'expect_visible: no results message after 5000 ms')
+            : null,
+      };
+      if (status === 'flaky') {
+        result.attempts = 2;
+      }
+      if (status === 'failed' && spec.error !== undefined) {
+        result.attempts = 2;
+      }
+      if (healed) {
+        result.heal = 'pending';
+        if (status === 'passed') {
+          result.note = 'passed with heal (pending approval)';
+        }
+      }
+      at(end, { type: 'test_finished', testId, result });
+      finished.push({ priority: spec.priority, status, endMs: end });
+      if (status === 'flaky') {
+        findings.push({
+          atMs: end + 100,
+          finding: {
+            id: `f-flaky-${testId}`,
+            source: 'runner',
+            severity: 'low',
+            title: `Flaky test: ${spec.title}`,
+            target: null,
+            resultId: testId,
+            location: 'unknown',
+          },
+        });
+      }
+      if (status === 'failed' && spec.title === DEMO_SPEC.guestOrder) {
+        findings.push({
+          atMs: end + 2400,
+          finding: {
+            id: `f-guest-${testId}`,
+            source: 'llm',
+            severity: 'high',
+            title: 'POST /api/orders returns 500 for guest checkout',
+            target: '/checkout',
+            resultId: testId,
+            location: 'apps/api/src/orders/totals.ts:42:31',
+          },
+        });
+      }
     });
     const generateDone = accepted + 300;
     at(generateDone, {
@@ -447,7 +569,13 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
     type: 'run_finished',
     partial: false,
     summary: summary(
-      { startedAt, durationMs: runDone + 1900, partial: false, target: variant.target },
+      {
+        startedAt,
+        durationMs: runDone + 1900,
+        partial: false,
+        target: variant.target,
+        mode: variant.mode,
+      },
       {
         pages,
         tests: {
@@ -459,6 +587,7 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
           timeout: count('timeout'),
         },
         score: demoScore(finished, PAGES.length, pageErrors, axeSerious),
+        findings: findings.map((entry) => entry.finding),
       },
     ),
   });
@@ -470,13 +599,13 @@ export const DEMO_TARGET: RunTarget = { kind: 'managed', projectPath: DEMO_PROJE
 
 /** Replays the stream up to `untilMs` (all of it by default) into a run state. */
 export function replayDemoRun(
-  init: { runId: string; startedAt: number; target?: RunTarget },
+  init: { runId: string; startedAt: number; target?: RunTarget; mode?: RunMode },
   events: readonly TimedEvent[] = demoRunEvents({ startedAt: init.startedAt }),
   untilMs = Number.POSITIVE_INFINITY,
 ): RunState {
   let state = createRunState({
     runId: init.runId,
-    mode: 'quick',
+    mode: init.mode ?? 'quick',
     target: init.target ?? DEMO_TARGET,
     startedAt: init.startedAt,
   });
@@ -484,7 +613,7 @@ export function replayDemoRun(
     if (atMs > untilMs) {
       break;
     }
-    state = applyRunEvent(state, event, atMs);
+    state = applyRunEvent(state, bindDemoEvent(event, init.runId), atMs);
   }
   return state;
 }
@@ -492,18 +621,65 @@ export function replayDemoRun(
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 
-/** Seed History and recent projects for the preview, relative to `now`. */
-export function demoSeed(now: number): { history: RunState[]; projects: RecentProject[] } {
+const PASSING_GENERATED = {
+  [DEMO_SPEC.guestOrder]: 'passed',
+  [DEMO_SPEC.quantity]: 'passed',
+  [DEMO_SPEC.proceed]: 'passed',
+} as const;
+
+/**
+ * The preview's run history, newest first: #42 is the recorded run (a guest checkout that now
+ * fails, a flaky quantity test, a healed checkout button); #41 before it had the guest checkout
+ * passing and the empty-search test failing, so the History diff of #42 against #41 shows a new
+ * failure, a fix, tests still failing and a newly flaky test. `latest: false` leaves #42 out (it
+ * plays live instead).
+ */
+export function demoHistoryRuns(now: number, latest = true): RunState[] {
   const replay = (runId: string, startedAt: number, variant: DemoVariant = {}) =>
-    replayDemoRun({ runId, startedAt }, demoRunEvents({ ...variant, startedAt }));
-  const run41 = replay('41', now - 3 * HOUR);
-  const run40 = replay('40', now - DAY - 2 * HOUR, { fixed: ['page_error', 'server_error'] });
-  const run39 = replay('39', now - DAY - 7 * HOUR, { fixed: ['page_error'] });
-  const run38 = replay('38', now - 2 * DAY - 4 * HOUR, { apiFails: true });
-  const run37 = replay('37', now - 3 * DAY - 1 * HOUR, {
-    fixed: ['page_error', 'server_error', 'not_found'],
-  });
-  const history = [run41, run40, run39, run38, run37];
+    replayDemoRun(
+      { runId, startedAt, mode: variant.mode ?? 'quick' },
+      demoRunEvents({ ...variant, startedAt }),
+    );
+  const runs = [
+    replay('41', now - 3 * HOUR - 27 * 60_000, {
+      planner: true,
+      outcomes: { ...PASSING_GENERATED, [DEMO_SPEC.emptySearch]: 'failed' },
+    }),
+    replay('40', now - DAY - 2 * HOUR, {
+      planner: true,
+      mode: 'standard',
+      fixed: ['page_error', 'server_error'],
+      outcomes: PASSING_GENERATED,
+    }),
+    replay('39', now - DAY - 7 * HOUR, {
+      planner: true,
+      fixed: ['page_error'],
+      outcomes: { ...PASSING_GENERATED, [DEMO_SPEC.quantity]: 'flaky' },
+    }),
+    replay('38', now - 2 * DAY - 4 * HOUR, {
+      planner: true,
+      fixed: ['not_found'],
+      outcomes: PASSING_GENERATED,
+    }),
+    replay('37', now - 2 * DAY - 9 * HOUR, {
+      planner: true,
+      mode: 'deep',
+      fixed: ['page_error', 'server_error', 'not_found'],
+      outcomes: PASSING_GENERATED,
+    }),
+    replay('36', now - 3 * DAY - 1 * HOUR, { fixed: ['page_error', 'server_error', 'not_found'] }),
+    replay('35', now - 3 * DAY - 9 * HOUR, { apiFails: true }),
+  ];
+  return latest ? [replay('42', now - 28 * 60_000, { planner: true }), ...runs] : runs;
+}
+
+/** Seed History and recent projects for the preview, relative to `now`. */
+export function demoSeed(
+  now: number,
+  options: { latest?: boolean } = {},
+): { history: RunState[]; projects: RecentProject[] } {
+  const history = demoHistoryRuns(now, options.latest ?? true);
+  const newest = history[0];
   const lastOf = (run: RunState): NonNullable<RecentProject['lastRun']> => ({
     runId: run.runId,
     at: run.startedAt,
@@ -517,7 +693,7 @@ export function demoSeed(now: number): { history: RunState[]; projects: RecentPr
         path: DEMO_PROJECT_PATH,
         name: 'northwind-shop',
         trusted: true,
-        lastRun: lastOf(run41),
+        ...(newest === undefined ? {} : { lastRun: lastOf(newest) }),
       },
       {
         path: 'D:\\work\\pocket-ledger',

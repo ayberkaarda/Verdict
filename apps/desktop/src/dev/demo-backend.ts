@@ -9,6 +9,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import {
   DEMO_PROJECT_PATH,
   DEMO_TARGET,
+  bindDemoEvent,
   demoRunEvents,
   demoTrustStatus,
   type TimedEvent,
@@ -81,7 +82,7 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
         planner: options.planner?.() ?? false,
       }).map(({ atMs, event }) =>
         setTimeout(() => {
-          emit({ runId, event });
+          emit({ runId, event: bindDemoEvent(event, runId) });
         }, atMs / speed),
       );
       timers.set(runId, pending);
@@ -154,12 +155,13 @@ export function playDemoRunFrom(
   const timers: ReturnType<typeof setTimeout>[] = [];
   const events = variant.events ?? demoRunEvents({ startedAt, planner: variant.planner ?? false });
   for (const { atMs, event } of events) {
+    const bound = bindDemoEvent(event, runId);
     if (atMs <= offsetMs) {
-      store.getState().receive({ runId, event }, startedAt + atMs);
+      store.getState().receive({ runId, event: bound }, startedAt + atMs);
     } else {
       timers.push(
         setTimeout(() => {
-          store.getState().receive({ runId, event }, Date.now());
+          store.getState().receive({ runId, event: bound }, Date.now());
         }, atMs - offsetMs),
       );
     }
