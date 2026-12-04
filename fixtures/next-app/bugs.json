@@ -1,6 +1,64 @@
 [
-  { "id": "next-page-error-crash", "kind": "page_error", "path": "/crash", "detail": "After hydration a deferred callback dereferences null and throws an uncaught TypeError; the page stays rendered" },
-  { "id": "next-server-error-orders", "kind": "server_error", "path": "/orders", "detail": "Page fetches /api/orders which always returns HTTP 500" },
-  { "id": "next-broken-link-spring-sale", "kind": "broken_link", "path": "/", "detail": "Link to /deals/spring-sale returns 404" },
-  { "id": "next-a11y-about", "kind": "a11y", "path": "/about", "detail": "Image without alt text and low-contrast paragraph" }
+  {
+    "id": "next-page-error-crash",
+    "kind": "page_error",
+    "path": "/crash",
+    "detail": "After hydration a deferred callback dereferences null and throws an uncaught TypeError; the page stays rendered"
+  },
+  {
+    "id": "next-server-error-orders",
+    "kind": "server_error",
+    "path": "/orders",
+    "detail": "Page fetches /api/orders which always returns HTTP 500"
+  },
+  {
+    "id": "next-broken-link-spring-sale",
+    "kind": "broken_link",
+    "path": "/",
+    "detail": "Link to /deals/spring-sale returns 404"
+  },
+  {
+    "id": "next-a11y-about",
+    "kind": "a11y",
+    "path": "/about",
+    "detail": "Image without alt text and low-contrast paragraph"
+  },
+  {
+    "id": "next-flaky-page",
+    "kind": "flaky",
+    "path": "/flaky",
+    "detail": "The marker button is missing on the first load of /flaky after the app started and present on every later load: the first attempt fails, the retry passes",
+    "scenario": "flaky"
+  },
+  {
+    "id": "next-heal-label-renamed",
+    "kind": "heal",
+    "path": "/heal",
+    "detail": "HEAL_VARIANT=a renames the checkout button label and keeps its data-testid: healed, pending approval",
+    "scenario": "heal-a",
+    "env": {
+      "HEAL_VARIANT": "a"
+    }
+  },
+  {
+    "id": "next-heal-testid-removed",
+    "kind": "heal",
+    "path": "/heal",
+    "detail": "HEAL_VARIANT=b removes the data-testid, renames the button and adds a look-alike: not healed, locator update needed",
+    "scenario": "heal-b",
+    "env": {
+      "HEAL_VARIANT": "b"
+    }
+  },
+  {
+    "id": "next-regression-products",
+    "kind": "page_error",
+    "path": "/products",
+    "detail": "REGRESSION=1: a previously passing page throws an uncaught TypeError after hydration (new failure in the history diff)",
+    "scenario": "history-diff",
+    "env": {
+      "REGRESSION": "1",
+      "FIXED": "1"
+    }
+  }
 ]

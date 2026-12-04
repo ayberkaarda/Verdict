@@ -36,3 +36,16 @@ pnpm start        # both services via concurrently; or: pnpm dev
 | vx-page-error-profile | page_error | /profile | a deferred callback throws a TypeError after mount; the page stays rendered |
 | vx-broken-link-archive | broken_link | / | link to `/archive/2020` shows the not-found view with HTTP 404 |
 | vx-a11y-profile | a11y | /profile | image without alt, low-contrast text |
+
+## Scenario toggles
+
+Every toggle is an environment variable read by the fixture at start; the default (unset) behaviour is the original one, so the seeded defects above and `pnpm eval:smoke` are unchanged. `bugs.json` lists scenario-only entries with a `scenario` field (and optional `env`); the default eval run ignores them. Optional `location` (`{ file, line }`, or `null` for "must stay unknown") and `expectedSource` fields describe where a finding should point and which source should produce it.
+
+| fixture | toggle | effect |
+| --- | --- | --- |
+| vite-express | `VX_API_DOWN=1` | the web proxy targets a port nothing listens on (`VX_DEAD_API_PORT`, default 3299): `/api/*` fails with ECONNREFUSED in the web server log and as 5xx in the console; the logged 500 (`/api/report`) and silent 500 (`/api/stats`) are replaced by it while set |
+| next-app | `/flaky` page (flaky target, not linked) | the marker button is missing on the first load after the app started and present on every later load: the first attempt fails, the retry passes. State is in server memory, so each app start is cold |
+| next-app | `HEAL_VARIANT=a` | `/heal` checkout button is renamed ("Place order" to "Complete purchase"), `data-testid="checkout"` kept: healable |
+| next-app | `HEAL_VARIANT=b` | `/heal` checkout button loses its test id, is renamed ("Confirm purchase") and a look-alike "Place order later" is added: not healable |
+| next-app | `REGRESSION=1` | `/products`, passing by default, throws a deferred TypeError after hydration (a new failure) |
+| next-app | `FIXED=1` | `/api/orders` answers 200, repairing `next-server-error-orders` |
