@@ -114,6 +114,34 @@ describe('exportRun', () => {
     expect(healed?.heal).toMatchObject({ steps: [{ stepIndex: 2 }] });
   });
 
+  it('masks credentials recognisable only from their key in inline evidence', () => {
+    const plain = 'correct-horse-battery';
+    seeded.runStore.insertEvidence(seeded.run2, 'result', seeded.results.home2, [
+      {
+        kind: 'http_response',
+        pathOrJson: JSON.stringify({
+          request: { url: '/login', body: { user: 'ada', password: plain } },
+          headers: [
+            { name: 'Authorization', value: `Basic ${plain}-header` },
+            { name: 'Accept', value: 'text/html' },
+          ],
+          nested: [{ api_key: `${plain}-key`, client_secret: { value: `${plain}-deep` } }],
+          session_token: `${plain}-session`,
+          inputTokens: 12,
+        }),
+      },
+    ]);
+    const document = exportOf(seeded.run2, []);
+    const text = JSON.stringify(document);
+    expect(text).not.toContain(plain);
+    const inline = document?.evidence.find((item) => item.kind === 'http_response')?.inline;
+    expect(inline).toMatchObject({
+      request: { url: '/login', body: { user: 'ada' } },
+      headers: [{ name: 'Authorization' }, { name: 'Accept', value: 'text/html' }],
+      inputTokens: 12,
+    });
+  });
+
   it('returns null for an unknown run', () => {
     expect(exportOf('missing')).toBeNull();
   });

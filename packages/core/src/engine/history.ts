@@ -56,7 +56,14 @@ import {
   testResults,
   testSpecs,
 } from '../db/schema.js';
-import { PendingHealSchema, SpecStore, StaleHealError, type PendingHeal } from '../memory/index.js';
+import {
+  HealNotPendingError,
+  PendingHealSchema,
+  SpecStore,
+  StaleHealError,
+  type ExpectedHeal,
+  type PendingHeal,
+} from '../memory/index.js';
 import { evidenceName, isInlineEvidence } from '../report/evidence-names.js';
 import { exportRun, targetInfo } from '../report/json-export.js';
 import { redactValue } from '../report/redact.js';
@@ -147,8 +154,26 @@ const CriticJsonSchema = z.object({
     .optional(),
 });
 
-/** The critic report (SPEC §8.5) as the bundle shows it; null when the finding has none. */
-function criticSummary(critic: JsonValue): CriticSummary | null {
+/**
+ * The analysis document failure analysis stores in `findings.critic_json`: the critic report is
+ * its `critic` member (null without a workspace), the ranked mapped locations its `locations`,
+ * whose `evidenceId` is a bundle id that `evidenceMap` turns into a stored evidence id.
+ */
+const AnalysisDocumentSchema = z.object({
+  analysis: z.string(),
+  critic: z.unknown().optional(),
+  locations: z.array(z.unknown()).optional(),
+  evidenceMap: z.record(z.string(), z.string()).optional(),
+});
+
+/**
+ * The critic report (SPEC §8.5) as the bundle shows it; null when the finding has none. Reads the
+ * analysis document's `critic` member, and a bare critic report as older rows store it.
+ */
+function criticSummary(stored: JsonValue): CriticSummary | null {
+  const document = AnalysisDocumentSchema.safeParse(stored);
+  const critic = document.success ? document.data.critic : stored;
+  if (critic === undefined || critic === null) return null;
   const parsed = CriticJsonSchema.safeParse(critic);
   if (!parsed.success) return null;
   const { files, observations, patch, confidence } = parsed.data;
@@ -179,9 +204,17 @@ const StoredLocationSchema = z.object({
   evidenceId: z.string().optional(),
 });
 
-/** Mapped locations stored in a `stack` evidence item (SPEC §8.3): one object or a list. */
-function storedLocations(value: unknown): BundleLocation[] {
-  const items = Array.isArray(value) ? value : [value];
+/** A `stack` evidence row as failure analysis stores it: the stack and the locations it maps to. */
+const StackRowSchema = z.object({ locations: z.array(z.unknown()) });
+
+/**
+ * Locations parsed from stored items; `evidenceId` turns each item's own evidence id into the
+ * stored evidence id the bundle names (null when it names none).
+ */
+function parseLocations(
+  items: readonly unknown[],
+  evidenceId: (stored: string | undefined) => string | null,
+): BundleLocation[] {
   const locations: BundleLocation[] = [];
   for (const item of items) {
     const parsed = StoredLocationSchema.safeParse(item);
@@ -191,10 +224,40 @@ function storedLocations(value: unknown): BundleLocation[] {
       line: parsed.data.line,
       column: parsed.data.column,
       source: parsed.data.source ?? null,
-      evidenceId: parsed.data.evidenceId ?? null,
+      evidenceId: evidenceId(parsed.data.evidenceId),
     });
   }
   return locations;
+}
+
+/**
+ * Mapped locations of a `stack` evidence row (SPEC §8.3): `{ locations: [...] }` as failure
+ * analysis writes it, or one location object or a list as older rows store it. The row itself is
+ * the evidence carrying the stack.
+ */
+function stackRowLocations(value: unknown, rowId: string): BundleLocation[] {
+  const row = StackRowSchema.safeParse(value);
+  const items = row.success ? row.data.locations : Array.isArray(value) ? value : [value];
+  return parseLocations(items, () => rowId);
+}
+
+/**
+ * Mapped locations of a finding's analysis document, ranked best first. Browser stacks are mapped
+ * only here (their stack is the `page_error`/`console` evidence, not a `stack` row). A location's
+ * evidence id is kept only when it resolves to evidence of the bundle.
+ */
+function findingLocations(
+  stored: JsonValue,
+  bundleEvidence: ReadonlySet<string>,
+): BundleLocation[] {
+  const document = AnalysisDocumentSchema.safeParse(stored);
+  if (!document.success || document.data.locations === undefined) return [];
+  const evidenceMap = document.data.evidenceMap ?? {};
+  return parseLocations(document.data.locations, (id) => {
+    if (id === undefined) return null;
+    const mapped = Object.hasOwn(evidenceMap, id) ? evidenceMap[id] : id;
+    return mapped !== undefined && bundleEvidence.has(mapped) ? mapped : null;
+  });
 }
 
 function parseJson(text: string): unknown {
@@ -612,7 +675,11 @@ export class RunHistory {
       .orderBy(asc(sql`rowid`))
       .all();
     const index: EvidenceIndexEntry[] = [];
-    const locations: BundleLocation[] = [];
+    const bundleEvidence = new Set(evidenceRows.map((item) => item.id));
+    // The findings' ranked locations first, then those of stack rows no finding names.
+    const locations: BundleLocation[] = findingRows.flatMap((finding) =>
+      findingLocations(finding.critic, bundleEvidence),
+    );
     for (const item of evidenceRows) {
       index.push(await this.indexEntry(item));
       if (item.kind === 'stack') locations.push(...(await this.stackLocations(item)));
@@ -686,11 +753,13 @@ export class RunHistory {
   }
 
   private async stackLocations(row: EvidenceRow): Promise<BundleLocation[]> {
-    if (isInlineEvidence(row.pathOrJson)) return storedLocations(parseJson(row.pathOrJson));
+    if (isInlineEvidence(row.pathOrJson)) {
+      return stackRowLocations(parseJson(row.pathOrJson), row.id);
+    }
     const file = await this.files?.locate(row.runId, row.pathOrJson);
     if (file == null || file.bytes > STACK_READ_BYTES) return [];
     const bytes = await this.files?.read(file, STACK_READ_BYTES);
-    return bytes == null ? [] : storedLocations(parseJson(bytes.toString('utf8')));
+    return bytes == null ? [] : stackRowLocations(parseJson(bytes.toString('utf8')), row.id);
   }
 
   /**
@@ -825,56 +894,50 @@ export class RunHistory {
     return this.redact({ heals });
   }
 
-  /** The pending heal a heal id names, or why it cannot be decided. */
-  private healFor(healId: string): { specId: string } | HealDecisionResult {
+  /**
+   * Runs a heal decision on the heal a heal id names. The id's result is checked against the
+   * stored pending heal inside the decision's own transaction (SpecStore), so a heal replaced by
+   * another connection after it was listed is never decided in its place.
+   */
+  private decideHeal(
+    healId: string,
+    decide: (specId: string, expected: ExpectedHeal) => HealDecisionResult,
+  ): HealDecisionResult {
     const parts = parseHealId(healId);
     if (parts === null) return { ok: false, code: 'not_found', message: 'Unknown heal' };
-    const spec = this.db
-      .select({ pendingHealJson: testSpecs.pendingHealJson })
-      .from(testSpecs)
-      .where(eq(testSpecs.id, parts.specId))
-      .get();
-    const pending = spec === undefined ? null : this.pendingOf(spec.pendingHealJson);
-    if (pending === null) return { ok: false, code: 'not_found', message: 'No pending heal' };
-    if (pending.resultId !== parts.resultId) {
-      return {
-        ok: false,
-        code: 'stale_heal',
-        message: 'A newer heal replaced this one; review it again',
-      };
-    }
-    return { specId: parts.specId };
-  }
-
-  /** Approves a heal: a new immutable revision (SPEC §9.2). */
-  approveHeal(healId: string): HealDecisionResult {
-    const found = this.healFor(healId);
-    if ('ok' in found) return found;
     try {
-      const revision = this.specs.approveHeal(found.specId);
-      return {
-        ok: true,
-        specId: found.specId,
-        revisionId: revision.id,
-        revision: revision.revision,
-      };
+      return decide(parts.specId, { resultId: parts.resultId });
     } catch (error) {
+      if (error instanceof HealNotPendingError) {
+        return { ok: false, code: 'not_found', message: 'No pending heal' };
+      }
       if (error instanceof StaleHealError) {
         return {
           ok: false,
           code: 'stale_heal',
-          message: 'The spec changed since this heal was made; it can only be rejected',
+          message:
+            error.reason === 'replaced'
+              ? 'A newer heal replaced this one; review it again'
+              : 'The spec changed since this heal was made; it can only be rejected',
         };
       }
       throw error;
     }
   }
 
+  /** Approves a heal: a new immutable revision (SPEC §9.2). */
+  approveHeal(healId: string): HealDecisionResult {
+    return this.decideHeal(healId, (specId, expected) => {
+      const revision = this.specs.approveHeal(specId, null, expected);
+      return { ok: true, specId, revisionId: revision.id, revision: revision.revision };
+    });
+  }
+
   /** Rejects a heal; the spec keeps its revision. */
   rejectHeal(healId: string): HealDecisionResult {
-    const found = this.healFor(healId);
-    if ('ok' in found) return found;
-    this.specs.rejectHeal(found.specId);
-    return { ok: true, specId: found.specId, revisionId: null, revision: null };
+    return this.decideHeal(healId, (specId, expected) => {
+      this.specs.rejectHeal(specId, expected);
+      return { ok: true, specId, revisionId: null, revision: null };
+    });
   }
 }

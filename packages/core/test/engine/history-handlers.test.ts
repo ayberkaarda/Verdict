@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   contract,
   dispatchRequest,
@@ -9,11 +9,28 @@ import {
   type JsonRpcResponse,
   type RunExport,
 } from '@verdict/shared';
+import type { FindingDraft } from '../../src/analysis/finding-schema.js';
+import type { ActionHistoryEntry, SpecResult } from '../../src/browser/index.js';
 import { findingMapper } from '../../src/db/mappers/index.js';
+import { OriginSet } from '../../src/network/origin-set.js';
+import {
+  FailureAnalysis,
+  type AnalysisCandidate,
+} from '../../src/orchestrator/failure-analysis.js';
+import { createRedactor } from '../../src/security/redactor.js';
+import {
+  APP_TS,
+  compileTs,
+  createWorkspace,
+  positionOf,
+} from '../analysis/stack-mapper/helpers.js';
+import { startServer } from '../network/servers.js';
+import { fakeResult } from '../orchestrator/fakes.js';
 import { findings } from '../../src/db/schema.js';
 import { createEngineHandlers, type EngineHandlers } from '../../src/engine/handlers.js';
 import { EVIDENCE_IMAGE_MAX_BYTES, EVIDENCE_TEXT_MAX_CHARS } from '../../src/engine/history.js';
 import { EvidenceWriter } from '../../src/browser/evidence.js';
+import { SpecStore } from '../../src/memory/index.js';
 import {
   DYNAMIC_SECRET,
   healedClick,
@@ -204,9 +221,13 @@ describe('engine.findings.list / engine.bundle.get', () => {
           line: 12,
           column: 5,
           source: 'server',
-          evidenceId: 'stderr#1',
+          evidenceId: seeded.evidence.stack,
         },
       ],
+    });
+    expect(finding?.critic).toMatchObject({
+      droppedObservations: 0,
+      confidence: { original: 0.8, adjustments: ['files: one dropped'] },
     });
     expect(bundle.evidence.map((e) => [e.kind, e.storage, e.name, e.available])).toEqual([
       ['screenshot', 'file', 'home-loads/screenshot.jpg', true],
@@ -229,6 +250,225 @@ describe('engine.findings.list / engine.bundle.get', () => {
     expect(bundle.findings).toEqual([expect.objectContaining({ source: 'runner', critic: null })]);
     expect(bundle.failingStep).toBeNull();
     await expect(call('engine.bundle.get', { resultId: 'nope' })).resolves.toBeNull();
+  });
+
+  it('reads the locations and critic report that failure analysis stores', async () => {
+    const workspace = await createWorkspace();
+    const files = new Map<string, string>();
+    const app = await startServer((req, res) => {
+      const body = files.get((req.url ?? '').split('?')[0] ?? '');
+      res.writeHead(body === undefined ? 404 : 200, { 'content-type': 'application/javascript' });
+      res.end(body ?? '');
+    });
+    try {
+      // A served bundle whose inline map points at a workspace source (browser mapping) ...
+      workspace.write('src/app.ts', APP_TS);
+      const compiled = compileTs(APP_TS);
+      const map = { ...compiled.map, sources: ['webpack://app/./src/app.ts'] };
+      files.set(
+        '/assets/app.js',
+        `${compiled.js}//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString('base64')}\n`,
+      );
+      const throwAt = positionOf(compiled.js, 'new Error');
+      // ... and a service that logs the stack of a 500 (server mapping).
+      workspace.write(
+        'server.ts',
+        [
+          "import express from 'express';",
+          'export function buildReport(): never {',
+          "  throw new Error('report generation failed');",
+          '}',
+          '',
+        ].join('\n'),
+      );
+      const at = Date.now();
+      const services = [
+        {
+          name: 'web',
+          origins: [app.origin],
+          lines: [
+            'GET /api/report failed',
+            'Error: report generation failed',
+            `    at buildReport (${join(workspace.root, 'server.ts')}:3:9)`,
+          ].map((line, index) => ({ line, at: at + 12 + index, stream: 'stderr' as const })),
+        },
+      ];
+
+      seeded.runStore.createRun({
+        id: 'run-analyzed',
+        projectId: seeded.projectId,
+        target: { kind: 'managed', projectPath: PROJECT_PATH },
+        mode: 'quick',
+        startedAt: 1_800_000_700_000,
+      });
+      const failedAt = (slug: string, extra: Partial<SpecResult>): AnalysisCandidate => {
+        const spec = makeSpec(slug);
+        const revision = seeded.runStore.recordSpec(seeded.projectId, spec, 'run-analyzed', at);
+        const history: ActionHistoryEntry[] = [
+          {
+            t: at,
+            phase: 'before',
+            stepIndex: 1,
+            action: 'fill',
+            target: 'Email',
+            ok: null,
+            durationMs: null,
+          },
+          {
+            t: at + 20,
+            phase: 'after',
+            stepIndex: 1,
+            action: 'fill',
+            target: 'Email',
+            ok: false,
+            durationMs: 20,
+          },
+        ];
+        const specResult: SpecResult = {
+          ...fakeResult(slug, 'failed', 'step failed'),
+          failedStepIndex: 1,
+          actionHistory: history,
+          ...extra,
+        };
+        const resultId = seeded.store.recordResult('run-analyzed', revision, {
+          status: 'failed',
+          durationMs: 20,
+          failedStepIndex: 1,
+          errorMessage: specResult.errorMessage,
+          actionHistory: history,
+        }).resultId;
+        const stored = specResult.pageErrors.map((error) => ({
+          kind: 'page_error' as const,
+          pathOrJson: JSON.stringify(error),
+        }));
+        const ids = seeded.runStore.insertEvidence('run-analyzed', 'result', resultId, stored);
+        return {
+          resultId,
+          spec,
+          result: {
+            ...specResult,
+            status: 'failed',
+            attempts: 1,
+            attemptResults: [specResult],
+            runnerFinding: null,
+          },
+          evidence: ids.map((id) => ({ id, kind: 'page_error' as const, path: '' })),
+          target: `${app.origin}/`,
+          urlPath: '/',
+        };
+      };
+      const browser = failedAt('widget-renders', {
+        errorMessage: 'Error: exploded 4',
+        pageErrors: [
+          {
+            t: at + 10,
+            message: 'exploded 4',
+            stack: `Error: exploded 4\n    at explode (${app.origin}/assets/app.js:${String(throwAt.line)}:${String(throwAt.column)})`,
+          },
+        ],
+      });
+      const server = failedAt('report-loads', {
+        errorMessage: `server error: GET ${app.origin}/api/report -> 500 on /report`,
+        httpErrors: [
+          {
+            t: at + 10,
+            url: `${app.origin}/api/report`,
+            method: 'GET',
+            status: 500,
+            resourceType: 'fetch',
+            fromOriginSet: true,
+            bodyPreview: 'Internal Server Error',
+          },
+        ],
+      });
+
+      const draft: FindingDraft = {
+        title: 'Report generation throws',
+        severity: 'high',
+        confidence: 0.8,
+        category: 'backend',
+        observations: [{ text: 'The response was a 500.', evidenceIds: ['net#1'] }],
+        hypothesis: 'The report builder throws on every request.',
+        affectedFiles: ['server.ts', 'missing.ts'],
+        recommendation: 'Return a report instead of throwing.',
+        patch: [
+          '--- a/server.ts',
+          '+++ b/server.ts',
+          '@@ -3,1 +3,1 @@',
+          "-  throw new Error('report generation failed');",
+          "+  throw new Error('report generation failed: no data');",
+          '',
+        ].join('\n'),
+        reproductionSteps: ['Open /report'],
+      };
+      const origins = new OriginSet([app.origin]);
+      const analysis = new FailureAnalysis({
+        runId: 'run-analyzed',
+        redactor: () => createRedactor({}),
+        log: () => undefined,
+        insertEvidence: (resultId, items) =>
+          seeded.runStore.insertEvidence('run-analyzed', 'result', resultId, items),
+        report: (finding) => {
+          seeded.runStore.insertFinding(finding);
+        },
+        analyze: (input) =>
+          Promise.resolve(
+            input.group.representative.resultId === server.resultId
+              ? { source: 'llm', draft, failure: null, calls: [], evidenceIds: [] }
+              : null,
+          ),
+        analysisAvailability: () => Promise.resolve('ready'),
+        services: () => services,
+        paths: workspace.policy,
+        origins,
+        loopbackOnly: true,
+        frameworks: [],
+      });
+      await analysis.run([browser, server], new AbortController().signal, 60_000);
+
+      interface Located {
+        locations: { status: string; items?: Record<string, unknown>[] };
+        findings: { critic: Record<string, unknown> | null }[];
+      }
+      const serverBundle = (await call('engine.bundle.get', {
+        resultId: server.resultId,
+      })) as Located;
+      const stackRow = seeded.db.sqlite
+        .prepare("select id from evidence where owner_id = ? and kind = 'stack'")
+        .get(server.resultId) as { id: string } | undefined;
+      expect(stackRow).toBeDefined();
+      expect(serverBundle.locations).toEqual({
+        status: 'mapped',
+        items: [
+          { file: 'server.ts', line: 3, column: 9, source: 'server', evidenceId: stackRow?.id },
+        ],
+      });
+      expect(serverBundle.findings).toHaveLength(1);
+      expect(serverBundle.findings[0]?.critic).toMatchObject({
+        files: [{ file: 'server.ts', status: 'applies', hunks: 1 }],
+        droppedFiles: 1,
+        confidence: { original: 0.8 },
+      });
+
+      const browserBundle = (await call('engine.bundle.get', {
+        resultId: browser.resultId,
+      })) as Located;
+      expect(browserBundle.locations).toEqual({
+        status: 'mapped',
+        items: [
+          expect.objectContaining({
+            file: 'src/app.ts',
+            line: positionOf(APP_TS, 'new Error').line,
+            source: 'browser',
+            evidenceId: browser.evidence[0]?.id,
+          }),
+        ],
+      });
+      expectClean(wire.join('\n'));
+    } finally {
+      await app.close();
+      workspace.cleanup();
+    }
   });
 
   it('does not show a rejected patch, only the reason', async () => {
@@ -311,6 +551,18 @@ describe('engine.evidence.read', () => {
   it.each(['../../etc/passwd', '..', 'a/b', 'a\\b', 'C:x', '%2e%2e', '.hidden', ''])(
     'refuses the evidence id %j at the protocol boundary',
     async (evidenceId) => {
+      // A readable inline row stored under exactly this id: only the id guard keeps it out.
+      seeded.db.sqlite
+        .prepare(
+          `insert into evidence (id, run_id, owner_kind, owner_id, kind, path_or_json)
+           values (?, ?, 'result', ?, 'console', ?)`,
+        )
+        .run(evidenceId, seeded.run2, seeded.results.home2, JSON.stringify({ lines: ['stored'] }));
+      expect(
+        seeded.db.sqlite
+          .prepare('select count(*) as n from evidence where run_id = ? and id = ?')
+          .get(seeded.run2, evidenceId),
+      ).toEqual({ n: 1 });
       await expect(
         call('engine.evidence.read', { runId: seeded.run2, evidenceId }),
       ).rejects.toThrow(/Invalid params/);
@@ -476,6 +728,54 @@ describe('engine.heals.*', () => {
       ok: true,
     });
   });
+
+  it.each(['approve', 'reject'] as const)(
+    'does not %s a heal that was replaced after it was looked up',
+    async (decision) => {
+      const healId = `${seeded.specs.login}:${seeded.results.login2}`;
+      // Another connection replaces the proposal on the same base revision between the lookup
+      // and the decision.
+      let newer = '';
+      const replace = (): void => {
+        seeded.runStore.createRun({
+          id: 'run-race',
+          projectId: seeded.projectId,
+          target: { kind: 'managed', projectPath: PROJECT_PATH },
+          mode: 'quick',
+          startedAt: 1_800_000_600_000,
+        });
+        newer = seeded.store.recordResult(
+          'run-race',
+          seeded.revisions.login1,
+          result('passed', {
+            healedSteps: [{ ...healedClick, newLocator: { by: 'testid', id: 'unreviewed' } }],
+          }),
+        ).resultId;
+      };
+      const method = decision === 'approve' ? 'approveHeal' : 'rejectHeal';
+      const original = Object.getOwnPropertyDescriptor(SpecStore.prototype, method)?.value as (
+        this: SpecStore,
+        ...args: unknown[]
+      ) => unknown;
+      const spy = vi.spyOn(SpecStore.prototype, method).mockImplementationOnce(function (
+        this: SpecStore,
+        ...args: unknown[]
+      ) {
+        replace();
+        return original.apply(this, args) as never;
+      });
+      try {
+        await expect(call(`engine.heals.${decision}`, { healId })).resolves.toMatchObject({
+          ok: false,
+          code: 'stale_heal',
+        });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(seeded.store.spec(seeded.specs.login).currentRevisionId).toBe(seeded.revisions.login1);
+      expect(seeded.store.pendingHeal(seeded.specs.login)?.resultId).toBe(newer);
+    },
+  );
 
   it('refuses malformed heal ids', async () => {
     await expect(call('engine.heals.approve', { healId: '../x:y' })).rejects.toThrow(

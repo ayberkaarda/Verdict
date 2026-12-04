@@ -264,26 +264,45 @@ export async function seedHistory(): Promise<Seeded> {
       '--- a/src/server/routes.ts\n+++ b/src/server/routes.ts\n@@ -12,1 +12,1 @@\n-  cart.items\n+  (cart ?? { items: [] }).items\n',
     patchStatus: 'applies',
     files: ['src/server/routes.ts', 'C:/Users/someone/elsewhere.ts'],
+    // The analysis document as failure analysis stores it: the critic report is its `critic`.
     critic: {
-      version: 1,
-      files: {
-        kept: ['src/server/routes.ts'],
-        dropped: [{ path: '/etc/passwd', reason: 'outside_workspace' }],
+      analysis: 'llm',
+      critic: {
+        version: 1,
+        files: {
+          kept: ['src/server/routes.ts'],
+          dropped: [{ path: '/etc/passwd', reason: 'outside_workspace' }],
+        },
+        observations: { kept: 1, dropped: [], removedIds: [] },
+        patch: {
+          status: 'applies',
+          files: [
+            {
+              oldPath: 'a/src/server/routes.ts',
+              newPath: 'b/src/server/routes.ts',
+              file: 'src/server/routes.ts',
+              status: 'applies',
+              hunks: 1,
+            },
+          ],
+        },
+        confidence: { original: 0.8, final: 0.7, adjustments: ['files: one dropped'] },
       },
-      observations: { kept: 1, dropped: [], removedIds: [] },
-      patch: {
-        status: 'applies',
-        files: [
-          {
-            oldPath: 'a/src/server/routes.ts',
-            newPath: 'b/src/server/routes.ts',
-            file: 'src/server/routes.ts',
-            status: 'applies',
-            hunks: 1,
-          },
-        ],
-      },
-      confidence: { original: 0.8, final: 0.7, adjustments: ['files: one dropped'] },
+      location: 'src/server/routes.ts:12:5',
+      locations: [
+        {
+          file: 'src/server/routes.ts',
+          line: 12,
+          column: 5,
+          source: 'server',
+          via: 'server-stack',
+          confidence: 0.9,
+          evidenceId: 'stack#1',
+        },
+      ],
+      serverErrors: [],
+      results: [home2],
+      evidenceMap: { 'console#1': consoleId, 'stack#1': stack },
     },
     groupKey: 'group-home',
     ruleId: null,
