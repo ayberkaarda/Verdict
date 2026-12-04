@@ -1,0 +1,1139 @@
+// RunOrchestrator (SPEC §3.1, §4.6, §4.7): drives one run through
+// IDLE → DISCOVERING → STARTING_APP → CRAWLING → RUNNING(smoke, overlapping the crawl) → REPORTING
+// → DONE, or ends it as CANCELLED / FAILED. It enforces the global deadline and the phase
+// sub-budgets, threads an AbortSignal through every stage, tears down only the processes it
+// started, and redacts every event before it is persisted or fanned out (SPEC §11.1).
+
+import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
+import { basename, join } from 'node:path';
+import {
+  RunEventSchema,
+  RunOptionsSchema,
+  isDiagnosticEvent,
+  type HealthScore,
+  type PartialReason,
+  type RunEvent,
+  type RunMetrics,
+  type RunMode,
+  type RunOptions,
+  type RunOptionsInput,
+  type RunOutcome,
+  type RunPhase,
+  type RunSummary,
+  type RunTarget,
+  type ServiceSummary,
+  type TestPriority,
+  type TestResultStatus,
+  type TestSpec,
+  type WorkspaceTrustStatus,
+} from '@verdict/shared';
+import { computeHealthScore, type ScorePage } from '../analysis/scorer.js';
+import { defaultWorkerCount } from '../browser/pool.js';
+import type { DatabaseService } from '../db/database.js';
+import { OriginSet } from '../network/origin-set.js';
+import { declineAll, type ConfirmationPort } from '../policy/confirmation.js';
+import { PathPolicy } from '../policy/path-policy.js';
+import type { LaunchPlan } from '../project/types.js';
+import { createRedactor, type Redactor } from '../security/redactor.js';
+import { toStatus, WorkspaceTrustStore } from '../trust/trust-store.js';
+import {
+  SMOKE_ACTION_TIMEOUT_MS,
+  SMOKE_TEST_TIMEOUT_MS,
+  pageErrorCount,
+  type BrowserPool,
+  type CrawledPage,
+  type SpecResult,
+} from './browser-stage.js';
+import {
+  BUDGETS,
+  CANCEL_BUDGET_MS,
+  CRAWL_MAX_DEPTH,
+  CRAWL_MAX_PAGES,
+  PHASE_BUDGETS,
+  type PhaseBudgets,
+} from './budgets.js';
+import {
+  AttachUrlError,
+  diagnoseService,
+  parseAttachUrl,
+  raceAbort,
+  readDotEnvSecrets,
+  redactDeep,
+  type AttachTarget,
+} from './run-helpers.js';
+import { RunStore, type EvidenceRecord, type PageRecord, type ResultRecord } from './run-store.js';
+import type { AppStage, ReachabilityResult, RunStages, StartedService } from './stages.js';
+
+export type RunRefusalCode = 'workspace_untrusted' | 'non_loopback_refused' | 'invalid_target';
+
+/** A run that is refused before it starts (nothing is persisted or launched). */
+export class RunRefusedError extends Error {
+  override readonly name = 'RunRefusedError';
+  readonly code: RunRefusalCode;
+
+  constructor(code: RunRefusalCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Interactive decisions a front end may offer. Missing prompts mean "refuse". */
+export interface RunPrompts {
+  /** Shown for an untrusted or changed folder; `true` records trust (SPEC §4.8). */
+  confirmTrust?(status: WorkspaceTrustStatus): Promise<boolean>;
+  /** Per-run confirmation of a non-loopback attach origin (SPEC §4.6). */
+  confirmNonLoopback?(origin: string): Promise<boolean>;
+  /** Reuse of an unidentified listener and highlighted scripts (SPEC §3.4, §4.4). */
+  readonly confirm?: ConfirmationPort;
+}
+
+export type RunEventListener = (event: RunEvent, seq: number, runId: string) => void;
+
+export interface RunOrchestratorOptions {
+  readonly db: DatabaseService;
+  /** Evidence goes to `<dataDir>/runs/<runId>/` (SPEC §6). */
+  readonly dataDir: string;
+  readonly stages: RunStages;
+  readonly trust?: WorkspaceTrustStore;
+  readonly prompts?: RunPrompts;
+  /** Browser contexts; default `max(1, min(cpus - 1, 4))`. */
+  readonly workers?: number;
+  /** Values masked in addition to the patterns and `.env` values (keys, test credentials). */
+  readonly extraSecrets?: readonly string[];
+  /** Overrides for tests and tuning. */
+  readonly totalMs?: number;
+  readonly phaseBudgets?: Partial<PhaseBudgets>;
+  readonly now?: () => number;
+}
+
+export interface RunHandle {
+  readonly runId: string;
+  /** Resolves with the final (possibly partial) report; never rejects. */
+  readonly done: Promise<RunSummary>;
+  cancel(): void;
+}
+
+class RunCancelled extends Error {
+  override readonly name = 'RunCancelled';
+}
+
+class RunDeadline extends Error {
+  override readonly name = 'RunDeadline';
+}
+
+interface Preflight {
+  readonly paths: PathPolicy | undefined;
+  readonly attach: AttachTarget | undefined;
+  readonly secrets: readonly string[];
+}
+
+export class RunOrchestrator {
+  private readonly options: RunOrchestratorOptions;
+  private readonly store: RunStore;
+  private readonly trust: WorkspaceTrustStore;
+  private readonly listeners = new Set<RunEventListener>();
+  private readonly active = new Map<string, RunExecution>();
+
+  constructor(options: RunOrchestratorOptions) {
+    this.options = options;
+    this.store = new RunStore(options.db);
+    this.trust = options.trust ?? new WorkspaceTrustStore(options.db, options.now);
+  }
+
+  /** Subscribes to the redacted events of every run. */
+  onEvent(listener: RunEventListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Checks trust and the target, creates the run and starts it in the background. Rejects with
+   * {@link RunRefusedError} when the run may not start. `prompts` override the orchestrator's
+   * prompts for this run.
+   */
+  async start(
+    input: RunOptionsInput,
+    listener?: RunEventListener,
+    prompts?: RunPrompts,
+  ): Promise<RunHandle> {
+    const options = RunOptionsSchema.parse(input);
+    const runPrompts: RunPrompts = { ...this.options.prompts, ...prompts };
+    const preflight = await this.preflight(options, runPrompts);
+    const now = this.options.now ?? Date.now;
+    const runId = randomUUID();
+    const startedAt = now();
+    const projectId = this.projectFor(options.target, preflight, startedAt);
+    this.store.createRun({
+      id: runId,
+      projectId,
+      target: options.target,
+      mode: options.mode,
+      startedAt,
+    });
+    const fanOut: RunEventListener = (event, seq, id) => {
+      listener?.(event, seq, id);
+      for (const subscriber of this.listeners) subscriber(event, seq, id);
+    };
+    const execution = new RunExecution({
+      runId,
+      projectId,
+      startedAt,
+      mode: options.mode,
+      target: options.target,
+      preflight,
+      prompts: runPrompts,
+      store: this.store,
+      orchestrator: this.options,
+      trust: this.trust,
+      emit: fanOut,
+      now,
+    });
+    this.active.set(runId, execution);
+    const done = execution.run().finally(() => this.active.delete(runId));
+    return {
+      runId,
+      done,
+      cancel: () => {
+        execution.cancel();
+      },
+    };
+  }
+
+  /** Cancels a running run; `false` when it is unknown or already finished. */
+  cancel(runId: string): boolean {
+    const execution = this.active.get(runId);
+    return execution?.cancel() ?? false;
+  }
+
+  /** Cancels every active run and waits until each has finished (engine shutdown). */
+  async cancelAll(): Promise<void> {
+    const runs = [...this.active.values()];
+    for (const run of runs) run.cancel();
+    await Promise.allSettled(runs.map((run) => run.finished));
+  }
+
+  private async preflight(options: RunOptions, prompts: RunPrompts): Promise<Preflight> {
+    const { target } = options;
+    const projectPath = target.projectPath;
+    let paths: PathPolicy | undefined;
+    if (projectPath !== undefined) {
+      try {
+        paths = await PathPolicy.create(projectPath);
+      } catch (error) {
+        throw new RunRefusedError(
+          'invalid_target',
+          `the project folder is not usable: ${message(error)}`,
+        );
+      }
+    }
+    const secrets = [
+      ...(this.options.extraSecrets ?? []),
+      ...(paths === undefined ? [] : await readDotEnvSecrets(paths)),
+    ];
+
+    let attach: AttachTarget | undefined;
+    if (target.kind === 'managed') {
+      if (paths === undefined)
+        throw new RunRefusedError('invalid_target', 'missing project folder');
+      const inspection = await this.trust.inspect(paths);
+      if (inspection.state !== 'trusted') {
+        if (options.trustWorkspace === true) {
+          await this.trust.grant(paths.root);
+        } else {
+          const redactor = createRedactor({ dynamicSecrets: secrets });
+          const status = toStatus(inspection, (text) => redactor.redact(text), null);
+          const approved = (await prompts.confirmTrust?.(status)) === true;
+          if (!approved) {
+            throw new RunRefusedError(
+              'workspace_untrusted',
+              inspection.state === 'changed'
+                ? `the scripts or lockfile of ${paths.root} changed since it was trusted; review and trust it again (--trust-workspace) or use attach mode`
+                : `${paths.root} is not a trusted workspace; managed launch runs its code. Trust it (--trust-workspace) or use attach mode`,
+            );
+          }
+          await this.trust.grant(paths.root, {
+            scriptsHash: inspection.snapshot.scriptsHash,
+            lockfileHash: inspection.snapshot.lockfileHash,
+          });
+        }
+      }
+    } else {
+      try {
+        attach = parseAttachUrl(target.url);
+      } catch (error) {
+        throw new RunRefusedError(
+          'invalid_target',
+          error instanceof AttachUrlError ? error.message : message(error),
+        );
+      }
+      if (!attach.loopback) {
+        if (options.allowNonLoopback !== true) {
+          throw new RunRefusedError(
+            'non_loopback_refused',
+            `${attach.origin} is not a loopback address; attaching to it needs the explicit non-loopback setting`,
+          );
+        }
+        const confirmed = (await prompts.confirmNonLoopback?.(attach.origin)) === true;
+        if (!confirmed) {
+          throw new RunRefusedError(
+            'non_loopback_refused',
+            `attaching to the non-loopback origin ${attach.origin} was not confirmed for this run`,
+          );
+        }
+      }
+    }
+    return { paths, attach, secrets };
+  }
+
+  /** The project a run belongs to. Attach runs without a folder are grouped by their origin. */
+  private projectFor(target: RunTarget, preflight: Preflight, now: number): string {
+    if (preflight.paths !== undefined) {
+      const root = preflight.paths.root;
+      return this.store.ensureProject(root, basename(root) || root, now).id;
+    }
+    const origin = preflight.attach?.origin ?? (target.kind === 'attach' ? target.url : 'unknown');
+    return this.store.ensureProject(`attach:${origin}`, origin, now).id;
+  }
+}
+
+interface ExecutionInit {
+  readonly runId: string;
+  readonly projectId: string;
+  readonly startedAt: number;
+  readonly mode: RunMode;
+  readonly target: RunTarget;
+  readonly preflight: Preflight;
+  readonly prompts: RunPrompts;
+  readonly store: RunStore;
+  readonly orchestrator: RunOrchestratorOptions;
+  readonly trust: WorkspaceTrustStore;
+  readonly emit: RunEventListener;
+  readonly now: () => number;
+}
+
+interface TrackedResult {
+  readonly priority: TestPriority;
+  readonly status: TestResultStatus;
+}
+
+interface QueuedSpec {
+  readonly spec: TestSpec;
+  settled: boolean;
+}
+
+/** One run: its state, signals and event stream. */
+class RunExecution {
+  readonly finished: Promise<void>;
+  private resolveFinished!: () => void;
+
+  private readonly init: ExecutionInit;
+  private readonly budgets: PhaseBudgets;
+  private readonly totalMs: number;
+  private readonly workers: number;
+  private readonly cancelController = new AbortController();
+  private readonly deadlineController = new AbortController();
+  private readonly work: AbortSignal;
+  private deadlineTimer: NodeJS.Timeout | undefined;
+  private cancelledAt: number | undefined;
+  /** Set once the final report is being written; a cancel then has nothing to stop. */
+  private reported = false;
+
+  private redactor: Redactor;
+  private secrets: string[];
+  private seq = 0;
+  private phase: RunPhase = 'idle';
+  private readonly phaseStarted = new Map<RunPhase, number>();
+  private readonly phaseMs: Partial<Record<RunPhase, number>> = {};
+  private firstDiagnosticMs: number | null = null;
+
+  private readonly origins = new OriginSet();
+  private app: AppStage | undefined;
+  private pool: BrowserPool | undefined;
+  private readonly services = new Map<string, ServiceSummary>();
+  private readonly pages: {
+    readonly id: string;
+    readonly page: PageRecord;
+    readonly errors: number;
+  }[] = [];
+  private readonly results: TrackedResult[] = [];
+  private readonly slugs = new Set<string>();
+  private readonly queue: QueuedSpec[] = [];
+  private readonly inFlight = new Set<QueuedSpec>();
+  private acceptedSpecs = 0;
+  private executedSpecs = 0;
+  private cacheHits = 0;
+  private cacheMisses = 0;
+  private runningEntered = false;
+  private partialReason: PartialReason | null = null;
+  private readonly diagnosis: string[] = [];
+  private score: HealthScore | null = null;
+  private launchPlan: LaunchPlan | null = null;
+
+  constructor(init: ExecutionInit) {
+    this.init = init;
+    this.finished = new Promise((resolve) => {
+      this.resolveFinished = resolve;
+    });
+    const options = init.orchestrator;
+    this.budgets = { ...PHASE_BUDGETS[init.mode], ...options.phaseBudgets };
+    this.totalMs = options.totalMs ?? BUDGETS[init.mode].totalMs;
+    this.workers = Math.max(1, options.workers ?? defaultWorkerCount(availableParallelism()));
+    this.work = AbortSignal.any([this.cancelController.signal, this.deadlineController.signal]);
+    this.secrets = [...init.preflight.secrets];
+    this.redactor = createRedactor({ dynamicSecrets: this.secrets });
+  }
+
+  /** Returns `false` when the run has already finished or was already cancelled. */
+  cancel(): boolean {
+    if (this.reported || this.cancelController.signal.aborted) return false;
+    this.cancelledAt = this.init.now();
+    this.cancelController.abort(new RunCancelled('cancelled'));
+    return true;
+  }
+
+  async run(): Promise<RunSummary> {
+    const workMs = Math.max(0, this.totalMs - this.budgets.reportMs);
+    this.deadlineTimer = setTimeout(() => {
+      this.deadlineController.abort(new RunDeadline('deadline'));
+    }, workMs);
+    let error: unknown;
+    try {
+      await this.pipeline();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      clearTimeout(this.deadlineTimer);
+    }
+    try {
+      return await this.finish(error);
+    } finally {
+      this.resolveFinished();
+    }
+  }
+
+  // ---------------------------------------------------------------- pipeline
+
+  private async pipeline(): Promise<void> {
+    const { preflight, target } = this.init;
+    const paths = preflight.paths;
+
+    if (paths !== undefined) {
+      await this.discover(paths);
+    } else {
+      this.skipPhase('discovering');
+    }
+    this.work.throwIfAborted();
+
+    let entryUrl: string | undefined;
+    if (target.kind === 'managed' && paths !== undefined) {
+      entryUrl = await this.startApp(paths);
+    } else {
+      this.skipPhase('starting_app');
+      entryUrl = await this.checkAttach();
+    }
+    this.init.store.setOrigins(this.init.runId, this.origins.list());
+    if (entryUrl === undefined) return;
+    this.work.throwIfAborted();
+    await this.crawlAndRun(entryUrl);
+  }
+
+  private async discover(paths: PathPolicy): Promise<void> {
+    this.enterPhase('discovering');
+    const signal = this.phaseSignal(this.budgets.discoverMs);
+    try {
+      const result = await raceAbort(
+        this.init.orchestrator.stages.discover({ paths, signal }),
+        signal,
+      );
+      this.addSecrets(result.dynamicSecrets);
+      this.launchPlan = result.launchPlan;
+      if (result.cacheHit) this.cacheHits += 1;
+      else this.cacheMisses += 1;
+      this.init.store.updateProject(this.init.projectId, {
+        lastRunAt: this.init.now(),
+        ...(result.launchPlan === null ? {} : { launchPlan: result.launchPlan }),
+      });
+      this.log(
+        'info',
+        `discovered ${String(result.routes.length)} route(s)${result.cacheHit ? ' (cached analysis)' : ''}`,
+      );
+    } catch (error) {
+      if (this.work.aborted) throw error;
+      this.log(
+        'warn',
+        signal.aborted
+          ? `discovery did not finish within ${seconds(this.budgets.discoverMs)}; continuing without it`
+          : `discovery failed: ${message(error)}`,
+      );
+    }
+    this.donePhase('discovering');
+  }
+
+  /** Starts the services; returns the crawl entry URL, or undefined after a startup diagnosis. */
+  private async startApp(paths: PathPolicy): Promise<string | undefined> {
+    this.enterPhase('starting_app');
+    const plan = this.launchPlan;
+    if (plan === null) {
+      this.diagnosis.push('no launch plan: no package.json with a dev or start script was found');
+      this.partialReason = 'startup';
+      this.donePhase('starting_app');
+      return undefined;
+    }
+    const signal = this.phaseSignal(this.budgets.startMs);
+    const app = this.init.orchestrator.stages.createApp({
+      plan,
+      paths,
+      trust: this.init.trust,
+      confirm: this.init.prompts.confirm ?? declineAll,
+      redactor: this.redactor,
+      onStatus: (update) => {
+        this.recordService(update.service, update.status, update.url, update.detail);
+        this.emit({
+          type: 'service_status',
+          service: update.service,
+          status: update.status,
+          ...(update.url === undefined ? {} : { url: update.url }),
+          ...(update.detail === undefined ? {} : { detail: update.detail }),
+        });
+      },
+      timeoutMs: Math.min(this.budgets.startMs, this.remainingMs()),
+    });
+    this.app = app;
+
+    let started: readonly StartedService[] = [];
+    try {
+      started = await raceAbort(app.launch(signal), signal);
+    } catch (error) {
+      if (this.work.aborted) throw error;
+      this.diagnosis.push(
+        signal.aborted
+          ? `startup did not finish within ${seconds(this.budgets.startMs)}`
+          : `startup failed: ${message(error)}`,
+      );
+    }
+    for (const service of started) {
+      const summary = this.services.get(service.name);
+      this.services.set(service.name, {
+        name: service.name,
+        status: service.status,
+        url: service.origin ?? summary?.url ?? null,
+        detail: service.error ?? summary?.detail ?? null,
+        stderrTail: service.stderrTail.map((line) => this.redactor.redact(line)),
+      });
+      if (service.status === 'failed') {
+        this.diagnosis.push(
+          this.redactor.redact(diagnoseService(service.name, service.error, service.stderrTail)),
+        );
+      }
+    }
+    const up = started.filter(
+      (service) => service.status !== 'failed' && service.origin !== undefined,
+    );
+    for (const service of up) if (service.origin !== undefined) this.origins.add(service.origin);
+    const entry =
+      up.find((service) => service.name === plan.entryService) ??
+      up.find((service) => service.servesHtml) ??
+      up[0];
+    this.donePhase('starting_app');
+    if (entry?.origin === undefined) {
+      this.partialReason = 'startup';
+      if (this.diagnosis.length === 0) this.diagnosis.push('no service became ready');
+      this.log('error', `the app did not start: ${this.diagnosis.join('; ')}`);
+      return undefined;
+    }
+    return new URL('/', entry.origin).href;
+  }
+
+  /** Attach mode: the app must answer before it is crawled. */
+  private async checkAttach(): Promise<string | undefined> {
+    const attach = this.init.preflight.attach;
+    if (attach === undefined) return undefined;
+    this.origins.add(attach.origin);
+    const signal = this.phaseSignal(this.budgets.startMs);
+    const reach = await raceAbort(
+      this.init.orchestrator.stages.checkReachable(
+        attach.url,
+        attach.origin,
+        attach.loopback,
+        signal,
+      ),
+      signal,
+    ).catch((error: unknown): ReachabilityResult => {
+      if (this.work.aborted) throw error;
+      return { ok: false, error: message(error) };
+    });
+    const detail = reach.ok
+      ? undefined
+      : (reach.error ?? `answered with HTTP ${String(reach.status ?? 0)}`);
+    const status = reach.ok ? 'reused' : 'failed';
+    this.recordService('app', status, attach.origin, detail);
+    this.emit({
+      type: 'service_status',
+      service: 'app',
+      status,
+      url: attach.origin,
+      ...(detail === undefined ? {} : { detail }),
+    });
+    if (!reach.ok) {
+      this.partialReason = 'startup';
+      this.diagnosis.push(
+        `the attached app at ${attach.origin} is not reachable: ${detail ?? 'unknown error'}`,
+      );
+      return undefined;
+    }
+    return attach.url;
+  }
+
+  private async crawlAndRun(entryUrl: string): Promise<void> {
+    const { browser } = this.init.orchestrator.stages;
+    const evidenceDir = join(this.init.orchestrator.dataDir, 'runs', this.init.runId);
+    await mkdir(evidenceDir, { recursive: true });
+    this.enterPhase('crawling');
+    const runSignal = this.phaseSignal(this.budgets.runMs);
+    const crawlSignal = AbortSignal.any([runSignal, AbortSignal.timeout(this.budgets.crawlMs)]);
+    const pool = await raceAbort(
+      Promise.resolve(
+        browser.createBrowserPool({ workers: this.workers, headless: true, signal: this.work }),
+      ),
+      this.work,
+    );
+    this.pool = pool;
+    const baseUrl = new URL(entryUrl).origin;
+    const maxTests = BUDGETS[this.init.mode].maxTests;
+    let capLogged = false;
+
+    let wake: (() => void) | undefined;
+    const notify = (): void => {
+      wake?.();
+    };
+    const pump = (): void => {
+      while (this.inFlight.size < this.workers && this.queue.length > 0 && !runSignal.aborted) {
+        const item = this.queue.shift();
+        if (item === undefined) break;
+        this.inFlight.add(item);
+        void this.executeSpec(pool, item, baseUrl, evidenceDir, runSignal).finally(() => {
+          this.inFlight.delete(item);
+          pump();
+          notify();
+        });
+      }
+    };
+
+    const seenUrls = new Set<string>();
+    const onPage = (page: CrawledPage): void => {
+      if (this.work.aborted || seenUrls.has(page.url)) return;
+      seenUrls.add(page.url);
+      this.recordPage(page);
+      let specs: TestSpec[];
+      try {
+        specs = browser.buildSmokeSpecs([page]);
+      } catch (error) {
+        this.log('warn', `no smoke spec for ${page.url}: ${message(error)}`);
+        return;
+      }
+      for (const spec of specs) {
+        if (this.slugs.has(spec.slug)) continue;
+        if (this.acceptedSpecs >= maxTests) {
+          if (!capLogged) {
+            capLogged = true;
+            this.log(
+              'info',
+              `test cap of ${String(maxTests)} reached; further pages are crawled but not tested`,
+            );
+          }
+          continue;
+        }
+        this.slugs.add(spec.slug);
+        this.acceptedSpecs += 1;
+        this.queue.push({ spec, settled: false });
+      }
+      pump();
+    };
+
+    try {
+      const result = await raceAbort(
+        browser.crawl(pool, {
+          startUrl: entryUrl,
+          originSet: this.origins,
+          maxDepth: CRAWL_MAX_DEPTH,
+          maxPages: CRAWL_MAX_PAGES,
+          evidenceDir,
+          redactor: this.redactor,
+          signal: crawlSignal,
+          onPage,
+        }),
+        crawlSignal,
+      );
+      for (const page of result.pages) onPage(page);
+    } catch (error) {
+      if (this.work.aborted) {
+        this.skipQueued('run stopped');
+        throw error;
+      }
+      this.log(
+        'warn',
+        crawlSignal.aborted
+          ? `crawl stopped at its budget after ${String(this.pages.length)} page(s)`
+          : `crawl failed: ${message(error)}`,
+      );
+    }
+    this.donePhase('crawling');
+
+    // Smoke specs keep running until the queue is empty or the run budget ends.
+    const stopped = new Promise<void>((resolve) => {
+      if (runSignal.aborted) resolve();
+      runSignal.addEventListener(
+        'abort',
+        () => {
+          resolve();
+        },
+        { once: true },
+      );
+    });
+    while (!runSignal.aborted && (this.queue.length > 0 || this.inFlight.size > 0)) {
+      await Promise.race([
+        stopped,
+        new Promise<void>((resolve) => {
+          wake = resolve;
+        }),
+      ]);
+      wake = undefined;
+    }
+    if (runSignal.aborted) {
+      this.skipQueued(this.work.aborted ? 'run stopped' : 'run budget exhausted');
+      if (!this.work.aborted) {
+        this.log('warn', `smoke tests stopped at the ${seconds(this.budgets.runMs)} run budget`);
+      }
+    }
+    if (this.runningEntered) this.donePhase('running');
+    this.work.throwIfAborted();
+  }
+
+  private async executeSpec(
+    pool: BrowserPool,
+    item: QueuedSpec,
+    baseUrl: string,
+    evidenceDir: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { spec } = item;
+    if (!this.runningEntered) {
+      this.runningEntered = true;
+      this.enterPhase('running');
+    }
+    const safeSpec = redactDeep(spec, this.redactor);
+    const revisionId = this.init.store.recordSpec(
+      this.init.projectId,
+      safeSpec,
+      this.init.runId,
+      this.init.now(),
+    );
+    this.emit({ type: 'test_started', testId: spec.slug, title: spec.title });
+    let result: SpecResult | undefined;
+    let failure: string | undefined;
+    try {
+      result = await raceAbort(
+        this.init.orchestrator.stages.browser.runSpec(pool, spec, {
+          baseUrl,
+          originSet: this.origins,
+          evidenceDir,
+          redactor: this.redactor,
+          signal,
+          actionTimeoutMs: SMOKE_ACTION_TIMEOUT_MS,
+          testTimeoutMs: SMOKE_TEST_TIMEOUT_MS,
+        }),
+        signal,
+      );
+    } catch (error) {
+      failure = signal.aborted ? 'stopped before it finished' : message(error);
+    }
+    if (item.settled) return;
+    item.settled = true;
+    if (result === undefined) {
+      this.recordResult(
+        spec,
+        revisionId,
+        emptyResult(signal.aborted ? 'skipped' : 'failed', failure ?? null),
+        [],
+      );
+      return;
+    }
+    this.recordResult(
+      spec,
+      revisionId,
+      {
+        status: result.status,
+        durationMs: result.durationMs,
+        failedStepIndex: result.failedStepIndex,
+        errorMessage: result.errorMessage,
+        actionHistory: result.actionHistory,
+      },
+      result.evidence.map(({ kind, path }) => ({ kind, pathOrJson: path })),
+    );
+  }
+
+  /** Queued and in-flight specs that will not finish are recorded as skipped (SPEC §3.5). */
+  private skipQueued(reason: string): void {
+    const pending = [...this.queue.splice(0), ...this.inFlight];
+    for (const item of pending) {
+      if (item.settled) continue;
+      item.settled = true;
+      const revisionId = this.init.store.recordSpec(
+        this.init.projectId,
+        redactDeep(item.spec, this.redactor),
+        this.init.runId,
+        this.init.now(),
+      );
+      this.recordResult(item.spec, revisionId, emptyResult('skipped', reason), []);
+    }
+  }
+
+  private recordResult(
+    spec: TestSpec,
+    revisionId: string,
+    raw: ResultRecord,
+    evidence: readonly EvidenceRecord[],
+  ): void {
+    const result = redactDeep(raw, this.redactor);
+    const resultId = this.init.store.insertResult(this.init.runId, revisionId, result);
+    if (evidence.length > 0) {
+      this.init.store.insertEvidence(
+        this.init.runId,
+        'result',
+        resultId,
+        redactDeep(evidence, this.redactor),
+      );
+    }
+    if (result.status !== 'skipped') this.executedSpecs += 1;
+    this.results.push({ priority: spec.priority, status: result.status });
+    this.emit({
+      type: 'test_finished',
+      testId: spec.slug,
+      result: {
+        slug: spec.slug,
+        status: result.status,
+        priority: spec.priority,
+        durationMs: result.durationMs,
+        failedStepIndex: result.failedStepIndex,
+        errorMessage: result.errorMessage,
+      },
+    });
+    this.score = this.computeScore();
+    this.emit({ type: 'score_updated', score: this.score });
+  }
+
+  private recordPage(raw: CrawledPage): void {
+    const crawled = redactDeep(raw, this.redactor);
+    const page: PageRecord = {
+      url: crawled.url,
+      documentStatus: crawled.status,
+      pageErrors: crawled.pageErrors.length,
+      consoleErrors: crawled.consoleErrors.filter((entry) => entry.source === 'page').length,
+      httpErrorResponses: crawled.httpErrors.length,
+      transportFailures: crawled.failedRequests.length,
+      axeStatus: crawled.axe.status,
+      axeViolations: crawled.axe.violations,
+      lcpMs: crawled.vitals.lcpMs,
+      cls: crawled.vitals.cls,
+      ttfbMs: crawled.vitals.ttfbMs,
+      screenshotPath: crawled.screenshotPath,
+    };
+    const id = this.init.store.insertPage(this.init.runId, page);
+    this.init.store.insertEvidence(this.init.runId, 'page', id, pageEvidence(crawled));
+    const errors = pageErrorCount(crawled);
+    this.pages.push({ id, page, errors });
+    this.emit({
+      type: 'page_discovered',
+      url: page.url,
+      status: page.documentStatus ?? 0,
+      errors,
+    });
+  }
+
+  private recordService(
+    name: string,
+    status: ServiceSummary['status'],
+    url: string | undefined,
+    detail: string | undefined,
+  ): void {
+    const previous = this.services.get(name);
+    this.services.set(name, {
+      name,
+      status,
+      url: url ?? previous?.url ?? null,
+      detail: detail === undefined ? (previous?.detail ?? null) : this.redactor.redact(detail),
+      stderrTail: previous?.stderrTail ?? [],
+    });
+  }
+
+  private computeScore(): HealthScore {
+    const pages: ScorePage[] = this.pages.map(({ id, page }) => ({
+      id,
+      pageError: page.pageErrors > 0,
+      axeStatus: page.axeStatus,
+      axeViolations: page.axeViolations,
+    }));
+    const score = computeHealthScore({ tests: this.results, pages });
+    return { ...score, notes: [...score.notes] };
+  }
+
+  // ---------------------------------------------------------------- finish
+
+  private async finish(error: unknown): Promise<RunSummary> {
+    const cancelled = this.cancelController.signal.aborted;
+    const deadline = !cancelled && this.deadlineController.signal.aborted;
+    const failed = !cancelled && !deadline && error !== undefined;
+    let outcome: RunOutcome = 'completed';
+    if (cancelled) outcome = 'cancelled';
+    else if (failed) outcome = 'failed';
+    if (deadline) this.partialReason = 'deadline';
+    if (cancelled) this.partialReason = 'cancelled';
+
+    const lastPhase = this.phase;
+    const errorText = failed ? this.redactor.redact(message(error)) : null;
+    if (failed) this.log('error', `run failed: ${errorText ?? ''}`);
+    if (deadline)
+      this.log('warn', 'the run deadline was reached; reporting what was gathered so far');
+    if (outcome === 'completed') this.enterPhase('reporting');
+
+    await this.teardown(cancelled);
+
+    // Anything the crawl recorded counts, even when the run ended early.
+    if (this.score === null && this.pages.length > 0) this.score = this.computeScore();
+    const finishedAt = this.init.now();
+    const partial = this.partialReason !== null || outcome !== 'completed';
+    const metrics = this.metrics(finishedAt);
+    if (outcome === 'completed') this.donePhase('reporting');
+    const terminal: RunPhase = outcome === 'completed' ? 'done' : outcome;
+    const summary: RunSummary = {
+      runId: this.init.runId,
+      status: outcome,
+      partial,
+      partialReason: this.partialReason,
+      mode: this.init.mode,
+      target: this.init.target,
+      origins: [...this.origins.list()],
+      lastPhase,
+      startedAt: this.init.startedAt,
+      finishedAt,
+      services: [...this.services.values()],
+      pages: this.pages.map(({ page, errors }) => ({
+        url: page.url,
+        status: page.documentStatus,
+        errors,
+      })),
+      tests: this.testCounts(),
+      score: this.score,
+      diagnosis: [...this.diagnosis],
+      error: errorText,
+      metrics: { ...metrics, totalMs: finishedAt - this.init.startedAt },
+    };
+    this.reported = true;
+    this.setPhase(terminal);
+    this.emit({ type: 'phase', phase: terminal, status: 'done', elapsedMs: this.elapsed() });
+    const event = this.emit({ type: 'run_finished', summary, partial });
+    const finalSummary = event.type === 'run_finished' ? event.summary : summary;
+    this.safely(() => {
+      this.init.store.finishRun(this.init.runId, {
+        status: outcome,
+        phase: terminal,
+        finishedAt,
+        partial,
+        score: finalSummary.score,
+        metrics: finalSummary.metrics,
+      });
+    });
+    return finalSummary;
+  }
+
+  /** Stops what this run started: the browser pool and owned processes, never attached apps. */
+  private async teardown(cancelled: boolean): Promise<void> {
+    const tasks: Promise<unknown>[] = [];
+    const pool = this.pool;
+    const app = this.app;
+    this.pool = undefined;
+    this.app = undefined;
+    if (pool !== undefined) tasks.push(pool.close().catch(() => undefined));
+    if (app !== undefined) {
+      const teardown = app.teardown().then(
+        (report) => {
+          for (const survivor of report.survivors) {
+            this.log(
+              'warn',
+              `process ${String(survivor.pid)} of ${survivor.service} survived teardown${survivor.commandLine === undefined ? '' : `: ${survivor.commandLine}`}`,
+            );
+          }
+          if (report.busyPorts.length > 0) {
+            this.log('warn', `port(s) ${report.busyPorts.join(', ')} still in use after teardown`);
+          }
+          if (report.unverifiable > 0) {
+            this.log(
+              'warn',
+              `${String(report.unverifiable)} process(es) could not be identified and may survive`,
+            );
+          }
+        },
+        (error: unknown) => {
+          this.log('warn', `teardown failed: ${message(error)}`);
+        },
+      );
+      tasks.push(teardown);
+    }
+    if (tasks.length === 0) return;
+    const all = Promise.allSettled(tasks);
+    if (!cancelled) {
+      await all;
+      return;
+    }
+    // Cancel must complete within 2 s; teardown keeps going in the background if it is slower.
+    const spent = this.init.now() - (this.cancelledAt ?? this.init.now());
+    const remaining = Math.max(0, CANCEL_BUDGET_MS - 150 - spent);
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = await Promise.race([
+      all.then(() => false),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => {
+          resolve(true);
+        }, remaining);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (timedOut) this.log('warn', 'teardown is still in progress after cancel');
+  }
+
+  private metrics(finishedAt: number): RunMetrics {
+    return {
+      totalMs: finishedAt - this.init.startedAt,
+      phaseMs: { ...this.phaseMs },
+      firstDiagnosticMs: this.firstDiagnosticMs,
+      llmCalls: {},
+      llmLatencyMs: 0,
+      tokensPerSec: null,
+      calibratedEstimate: null,
+      generatedSpecs: 0,
+      acceptedSpecs: this.acceptedSpecs,
+      executedSpecs: this.executedSpecs,
+      workers: this.workers,
+      cacheHits: this.cacheHits,
+      cacheMisses: this.cacheMisses,
+    };
+  }
+
+  private testCounts(): RunSummary['tests'] {
+    const counts = { total: 0, passed: 0, failed: 0, flaky: 0, skipped: 0, timeout: 0 };
+    for (const result of this.results) {
+      counts.total += 1;
+      counts[result.status] += 1;
+    }
+    return counts;
+  }
+
+  // ---------------------------------------------------------------- events and phases
+
+  /** Redacts, validates, persists and fans out one event. Returns the event as emitted. */
+  private emit(raw: RunEvent): RunEvent {
+    const event = RunEventSchema.parse(redactDeep(raw, this.redactor));
+    this.seq += 1;
+    const seq = this.seq;
+    const ts = this.init.now();
+    if (this.firstDiagnosticMs === null && isDiagnosticEvent(event)) {
+      this.firstDiagnosticMs = ts - this.init.startedAt;
+    }
+    this.safely(() => {
+      this.init.store.appendEvent(this.init.runId, ts, event.type, JSON.stringify(event));
+    });
+    try {
+      this.init.emit(event, seq, this.init.runId);
+    } catch {
+      // A failing subscriber never stops the run.
+    }
+    return event;
+  }
+
+  private log(level: 'info' | 'warn' | 'error', text: string): void {
+    this.emit({ type: 'log', level, message: text });
+  }
+
+  private enterPhase(phase: RunPhase): void {
+    this.phaseStarted.set(phase, this.init.now());
+    this.setPhase(phase);
+    this.emit({ type: 'phase', phase, status: 'started', elapsedMs: this.elapsed() });
+  }
+
+  private donePhase(phase: RunPhase): void {
+    const started = this.phaseStarted.get(phase);
+    if (started !== undefined) this.phaseMs[phase] = this.init.now() - started;
+    this.emit({ type: 'phase', phase, status: 'done', elapsedMs: this.elapsed() });
+  }
+
+  private skipPhase(phase: RunPhase): void {
+    this.emit({ type: 'phase', phase, status: 'skipped', elapsedMs: this.elapsed() });
+  }
+
+  private setPhase(phase: RunPhase): void {
+    this.phase = phase;
+    this.safely(() => {
+      this.init.store.setPhase(this.init.runId, phase);
+    });
+  }
+
+  /** The work signal plus the phase's own sub-budget; the global deadline is part of `work`. */
+  private phaseSignal(budgetMs: number): AbortSignal {
+    return AbortSignal.any([this.work, AbortSignal.timeout(Math.max(1, budgetMs))]);
+  }
+
+  private remainingMs(): number {
+    return Math.max(1, this.totalMs - this.budgets.reportMs - this.elapsed());
+  }
+
+  private elapsed(): number {
+    return Math.max(0, this.init.now() - this.init.startedAt);
+  }
+
+  private addSecrets(values: readonly string[]): void {
+    const fresh = values.filter((value) => !this.secrets.includes(value));
+    if (fresh.length === 0) return;
+    this.secrets.push(...fresh);
+    this.redactor = createRedactor({ dynamicSecrets: this.secrets });
+  }
+
+  /** Persistence failures (for example a database closed at shutdown) never break the run. */
+  private safely(write: () => void): void {
+    try {
+      write();
+    } catch {
+      // The event still reaches subscribers; the row is lost.
+    }
+  }
+}
+
+function emptyResult(status: ResultRecord['status'], errorMessage: string | null): ResultRecord {
+  return { status, durationMs: null, failedStepIndex: null, errorMessage, actionHistory: [] };
+}
+
+/** Evidence rows for a crawled page (already redacted): screenshot plus one JSON row per kind. */
+function pageEvidence(page: CrawledPage): EvidenceRecord[] {
+  const rows: EvidenceRecord[] = [];
+  if (page.screenshotPath !== null)
+    rows.push({ kind: 'screenshot', pathOrJson: page.screenshotPath });
+  if (page.pageErrors.length > 0)
+    rows.push({ kind: 'page_error', pathOrJson: JSON.stringify(page.pageErrors) });
+  if (page.consoleErrors.length > 0)
+    rows.push({ kind: 'console', pathOrJson: JSON.stringify(page.consoleErrors) });
+  if (page.httpErrors.length > 0)
+    rows.push({ kind: 'http_response', pathOrJson: JSON.stringify(page.httpErrors) });
+  if (page.failedRequests.length > 0) {
+    rows.push({ kind: 'transport_failure', pathOrJson: JSON.stringify(page.failedRequests) });
+  }
+  return rows;
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function seconds(ms: number): string {
+  return `${String(Math.round(ms / 1000))} s`;
+}
