@@ -32,7 +32,14 @@ function pnpm(args: readonly string[], cwd: string): void {
 export function prepareFixture(root: string, spec: FixtureSpec): boolean {
   const dir = join(root, 'fixtures', spec.name);
   if (spec.builtMarkers.every((marker) => existsSync(join(dir, marker)))) return false;
-  pnpm(['install', '--ignore-workspace', '--frozen-lockfile'], dir);
+  // A fixture with its own pnpm workspace must install through it; --ignore-workspace would skip its packages.
+  const ownWorkspace = existsSync(join(dir, 'pnpm-workspace.yaml'));
+  pnpm(
+    ownWorkspace
+      ? ['install', '--frozen-lockfile']
+      : ['install', '--ignore-workspace', '--frozen-lockfile'],
+    dir,
+  );
   pnpm(['build'], dir);
   return true;
 }
