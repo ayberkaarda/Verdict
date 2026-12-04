@@ -27,6 +27,11 @@ export interface CredentialSecretSink {
 /** Where AuthBootstrap gets credentials from (the store, or the CLI's environment). */
 export interface TestCredentialSource {
   load(): Promise<TestCredentials | null>;
+  /**
+   * `keyring` when the credentials survive the session; anything else (or absent) means
+   * session-only, and nothing derived from them is written to disk.
+   */
+  readonly persistence?: SecretPersistence;
 }
 
 const StoredSchema = z.object({
@@ -41,6 +46,10 @@ export class TestCredentialStore implements TestCredentialSource {
   constructor(secrets: SecretStore, sink?: CredentialSecretSink) {
     this.#secrets = secrets;
     this.#sink = sink;
+  }
+
+  get persistence(): SecretPersistence {
+    return this.#secrets.persistence;
   }
 
   async status(): Promise<TestCredentialsState> {
