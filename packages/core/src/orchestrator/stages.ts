@@ -144,20 +144,8 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
     createApp(input) {
       const ownTable = options.processTable === undefined;
       const table = (options.processTable ?? (() => createProcessTable(options.platform)))();
-      const clients = new Map<string, SafeHttpClient>();
-      const healthCheck: HealthCheck = async (url, signal) => {
-        const origin = normaliseOrigin(url);
-        let client = clients.get(origin);
-        if (client === undefined) {
-          client = new SafeHttpClient({
-            allowedOrigins: new OriginSet([origin]),
-            loopbackOnly: true,
-          });
-          clients.set(origin, client);
-        }
-        const response = await client.get(url, { signal });
-        return { status: response.status };
-      };
+      const health = createLoopbackHealthCheck();
+      const healthCheck = health.check;
       const commandPolicy = new CommandPolicy({
         paths: input.paths,
         trust: input.trust,
@@ -213,7 +201,7 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
           } finally {
             if (!closed) {
               closed = true;
-              await Promise.allSettled([...clients.values()].map((client) => client.close()));
+              await health.close();
               if (ownTable) await table.dispose().catch(() => undefined);
             }
           }
@@ -235,6 +223,42 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
       } finally {
         await client.close();
       }
+    },
+  };
+}
+
+export interface LoopbackHealthCheck {
+  readonly check: HealthCheck;
+  /** Closes the pooled clients. */
+  close(): Promise<void>;
+}
+
+/**
+ * Health checks for launched services, through SafeHttpClient restricted to loopback. The
+ * launcher probes the endpoint it owns by its literal address (`http://127.0.0.1:<port>` or
+ * `http://[::1]:<port>`) while the published origin stays `http://localhost:<port>`; each probed
+ * origin gets its own client that allows exactly that origin.
+ */
+export function createLoopbackHealthCheck(): LoopbackHealthCheck {
+  const clients = new Map<string, SafeHttpClient>();
+  return {
+    async check(url, signal) {
+      const origin = normaliseOrigin(url);
+      let client = clients.get(origin);
+      if (client === undefined) {
+        client = new SafeHttpClient({
+          allowedOrigins: new OriginSet([origin]),
+          loopbackOnly: true,
+        });
+        clients.set(origin, client);
+      }
+      const response = await client.get(url, { signal });
+      return { status: response.status };
+    },
+    async close() {
+      const open = [...clients.values()];
+      clients.clear();
+      await Promise.allSettled(open.map((client) => client.close()));
     },
   };
 }
