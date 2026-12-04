@@ -10,6 +10,7 @@ import {
   type BrowserPool,
   type CrawledPage,
   type RunSpecOptions,
+  EvidenceWriter,
 } from '../../src/browser/index.js';
 import { OriginSet } from '../../src/network/index.js';
 import { createRedactor } from '../../src/security/index.js';
@@ -20,9 +21,11 @@ const poolController = new AbortController();
 let seeded: SeededApp;
 let pool: BrowserPool;
 let evidenceDir: string;
+let evidence: EvidenceWriter;
 
 beforeAll(async () => {
   evidenceDir = await mkdtemp(join(tmpdir(), 'verdict-spec-'));
+  evidence = (await EvidenceWriter.open(evidenceDir)).scope('runs', 'test-run');
   seeded = await startSeededApp();
   pool = await createBrowserPool({ workers: 2, headless: true, signal: poolController.signal });
 }, 60_000);
@@ -38,7 +41,7 @@ function options(overrides: Partial<RunSpecOptions> = {}): RunSpecOptions {
   return {
     baseUrl: seeded.app.origin,
     originSet: new OriginSet([seeded.app.origin, seeded.deadOrigin]),
-    evidenceDir,
+    evidence,
     redactor,
     signal: new AbortController().signal,
     actionTimeoutMs: 5000,
@@ -48,7 +51,8 @@ function options(overrides: Partial<RunSpecOptions> = {}): RunSpecOptions {
 }
 
 function smoke(path: string): TestSpec {
-  const page = { index: 0, url: `${seeded.app.origin}${path}` } as CrawledPage;
+  const url = `${seeded.app.origin}${path}`;
+  const page = { index: 0, url, requestedUrl: url } as CrawledPage;
   const [spec] = buildSmokeSpecs([page]);
   if (!spec) throw new Error('no spec');
   return spec;
@@ -94,6 +98,15 @@ describe('runSpec', () => {
     expect(JSON.stringify(result)).not.toContain(SECRET);
   }, 30_000);
 
+  it('redacts an accessible name in the ARIA snapshot', async () => {
+    const result = await runSpec(pool, smoke('/aria-secret'), options());
+    expect(result.status).toBe('failed');
+    const aria = result.evidence.find((e) => e.kind === 'aria_snapshot');
+    const snapshot = await readFile(aria?.path ?? '', 'utf8');
+    expect(snapshot).toContain('button "Copy key [REDACTED:');
+    expect(snapshot).not.toContain(SECRET);
+  }, 30_000);
+
   it('reports a 500 as a server error with its body preview', async () => {
     const result = await runSpec(pool, smoke('/calls-500'), options());
     expect(result.status).toBe('failed');
@@ -116,6 +129,50 @@ describe('runSpec', () => {
     expect(message.startsWith('3 server errors: ')).toBe(true);
     expect(message).toContain(`500 ${origin}/api/fail (x2)`);
     expect(message).toContain(`503 ${origin}/api/also-fails`);
+  }, 30_000);
+
+  it('gives each observation step a full window of its own', async () => {
+    const result = await runSpec(pool, smoke('/late-500'), options());
+    expect(result.status).toBe('failed');
+    expect(result.failedStepIndex).toBe(3);
+    expect(result.errorMessage).toContain('1 server error: 500');
+  }, 30_000);
+
+  it('redacts a URL as a whole before it is capped', async () => {
+    const result = await runSpec(pool, smoke('/long-500'), options());
+    expect(result.status).toBe('failed');
+    const url = result.httpErrors[0]?.url ?? '';
+    expect(url.length).toBeLessThanOrEqual(2048);
+    // Truncating first would leave the secret's first 14 characters at the end of the URL.
+    expect(JSON.stringify(result)).not.toContain(SECRET.slice(0, 14));
+    for (const { path, kind } of result.evidence) {
+      if (kind !== 'screenshot')
+        expect(await readFile(path, 'utf8')).not.toContain(SECRET.slice(0, 14));
+    }
+  }, 30_000);
+
+  it('redacts a secret split across console messages and across page errors', async () => {
+    const result = await runSpec(
+      pool,
+      spec('split-output', [
+        { action: 'goto', path: '/split-output' },
+        { action: 'expect_no_console_errors', windowMs: 500 },
+      ]),
+      options(),
+    );
+    expect(result.status).toBe('failed');
+    expect(result.consoleErrors.map((record) => record.text)).toHaveLength(2);
+    expect(result.pageErrors).toHaveLength(2);
+    const fragments = [SECRET.slice(0, 15), SECRET.slice(15)];
+    const texts = [JSON.stringify(result)];
+    for (const { path, kind } of result.evidence) {
+      if (kind !== 'screenshot') texts.push(await readFile(path, 'utf8'));
+    }
+    for (const text of texts) {
+      for (const fragment of fragments) expect(text).not.toContain(fragment);
+    }
+    expect(result.consoleErrors[0]?.text).toMatch(/^part /);
+    expect(result.consoleErrors[1]?.text).toMatch(/ end$/);
   }, 30_000);
 
   it('evaluates expect_response and expect_no_console_errors', async () => {

@@ -8,7 +8,12 @@ export {
   type CrawlResult,
 } from './crawler.js';
 export { BlockedRedirectError, navigate } from './navigate.js';
-export { SCREENSHOT_MASK_COLOR, SCREENSHOT_MASK_SELECTOR } from './evidence.js';
+export {
+  EvidencePathError,
+  EvidenceWriter,
+  SCREENSHOT_MASK_COLOR,
+  SCREENSHOT_MASK_SELECTOR,
+} from './evidence.js';
 export {
   type ConsoleRecord,
   type HttpErrorRecord,

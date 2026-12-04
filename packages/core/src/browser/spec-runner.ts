@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import {
   matchUrlPattern,
   SmokeStepActions,
@@ -9,16 +8,12 @@ import {
   TestSpecSlugSchema,
 } from '@verdict/shared';
 import type { Page } from 'playwright';
-import {
-  urlForLog,
-  type BlockedRequest,
-  type NetworkPolicy,
-  type OriginSet,
-} from '../network/index.js';
+import type { BlockedRequest, NetworkPolicy, OriginSet } from '../network/index.js';
 import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
-import { captureScreenshot, writeRedactedJson, writeRedactedText } from './evidence.js';
+import { captureScreenshot, type EvidenceWriter } from './evidence.js';
 import { navigate } from './navigate.js';
+import { logUrl } from './redaction.js';
 import {
   observeContext,
   type ConsoleRecord,
@@ -37,8 +32,8 @@ export interface RunSpecOptions {
   /** Entry origin that `goto` paths are resolved against. */
   readonly baseUrl: string;
   readonly originSet: OriginSet;
-  /** Failure evidence goes to `<evidenceDir>/<slug>/`. */
-  readonly evidenceDir: string;
+  /** Failure evidence goes to `<evidence>/<slug>/`. */
+  readonly evidence: EvidenceWriter;
   readonly redactor: Redactor;
   readonly signal: AbortSignal;
   /** Per step (SPEC: 5 000 ms). */
@@ -177,19 +172,20 @@ function describeServerErrors(errors: readonly HttpErrorRecord[]): string {
 }
 
 /**
- * Evaluates `check` now and, for a non-zero window, again once the window has passed. The window
- * is counted from the page's last `load` (or from now when no page has loaded), so consecutive
- * observation steps share one window instead of adding theirs up.
+ * Evaluates `check` now and, for a non-zero window, again once the window has passed (SPEC §5.2).
+ * The window starts at the later of this assertion's start and the page's last `load`, so every
+ * observation step watches for its full window: an earlier assertion never uses up a later one's.
  */
 async function observe(
   ctx: StepContext,
   windowMs: number,
   check: () => string | null,
 ): Promise<void> {
+  const started = Date.now();
   const first = check();
   if (first !== null) throw new StepFailure(first);
   if (windowMs === 0) return;
-  const anchor = ctx.observations.loadedAt() ?? Date.now();
+  const anchor = Math.max(started, ctx.observations.loadedAt() ?? started);
   await sleep(anchor + windowMs - Date.now(), ctx.signal);
   const again = check();
   if (again !== null) throw new StepFailure(again);
@@ -219,7 +215,7 @@ async function executeStep(step: Step, ctx: StepContext): Promise<void> {
     }
     case 'expect_no_page_errors':
       await observe(ctx, step.windowMs, () => {
-        const errors = observations.pageErrors;
+        const errors = observations.pageErrors();
         return errors.length === 0
           ? null
           : summarise(errors.length, 'page error', errors[0]?.message);
@@ -349,9 +345,9 @@ export async function runSpec(
           failedStepIndex,
           errorMessage: failure,
           actionHistory: history,
-          finalUrl: redactor.redact(urlForLog(page.url())),
+          finalUrl: logUrl(page.url(), redactor),
           documentStatus: observations.documentStatus(),
-          pageErrors: [...observations.pageErrors],
+          pageErrors: observations.pageErrors(),
           consoleErrors: observations.consoleErrors(),
           httpErrors: [...observations.httpErrors],
           transportFailures: [...observations.transportFailures],
@@ -399,31 +395,37 @@ async function captureEvidence(
   opts: RunSpecOptions,
   failure: string,
 ): Promise<SpecEvidence[]> {
-  const { redactor } = opts;
+  const { redactor, evidence: writer } = opts;
   // The slug becomes a folder name: only the DSL's slug alphabet is accepted.
-  const dir = join(
-    opts.evidenceDir,
-    TestSpecSlugSchema.safeParse(slug).success ? slug : 'invalid-slug',
-  );
+  const dir = TestSpecSlugSchema.safeParse(slug).success ? slug : 'invalid-slug';
   const evidence: SpecEvidence[] = [];
   const timeoutMs = opts.actionTimeoutMs;
+  /** A file that cannot be written safely is left out; the other evidence still stands. */
+  const save = async (kind: EvidenceKind, write: () => Promise<string>): Promise<void> => {
+    try {
+      evidence.push({ kind, path: await write() });
+    } catch {
+      // Refused by the evidence writer (redirected path) or a write error.
+    }
+  };
 
-  const screenshot = await captureScreenshot(
-    page,
-    join(dir, 'screenshot.jpg'),
-    opts.originSet,
-    timeoutMs,
-  );
-  if (screenshot !== null) evidence.push({ kind: 'screenshot', path: screenshot });
+  const screenshot = await captureScreenshot(page, opts.originSet, timeoutMs);
+  if (screenshot !== null) {
+    await save('screenshot', () => writer.write([dir, 'screenshot.jpg'], screenshot));
+  }
 
   if (opts.originSet.has(page.url())) {
+    let snapshot: string | undefined;
     try {
-      const snapshot = await page.locator('body').ariaSnapshot({ timeout: timeoutMs });
-      const path = join(dir, 'aria.yaml');
-      await writeRedactedText(path, snapshot, redactor);
-      evidence.push({ kind: 'aria_snapshot', path });
+      snapshot = await page.locator('body').ariaSnapshot({ timeout: timeoutMs });
     } catch {
       // No snapshot (page closed or not rendered); the other evidence still stands.
+    }
+    if (snapshot !== undefined) {
+      const text = snapshot;
+      await save('aria_snapshot', () =>
+        writer.writeRedactedText([dir, 'aria.yaml'], text, redactor),
+      );
     }
   }
 
@@ -433,14 +435,15 @@ async function captureEvidence(
       'console',
       'console.json',
       {
-        url: redactor.redact(urlForLog(page.url())),
+        url: logUrl(page.url(), redactor),
         failure,
-        lines: observations.console.slice(-CONSOLE_TAIL),
+        lines: observations.console().slice(-CONSOLE_TAIL),
       },
     ],
   ];
-  if (observations.pageErrors.length > 0) {
-    files.push(['page_error', 'page-errors.json', observations.pageErrors]);
+  const pageErrors = observations.pageErrors();
+  if (pageErrors.length > 0) {
+    files.push(['page_error', 'page-errors.json', pageErrors]);
   }
   if (observations.httpErrors.length > 0) {
     files.push(['http_response', 'http-responses.json', observations.httpErrors]);
@@ -449,9 +452,7 @@ async function captureEvidence(
     files.push(['transport_failure', 'transport-failures.json', observations.transportFailures]);
   }
   for (const [kind, name, value] of files) {
-    const path = join(dir, name);
-    await writeRedactedJson(path, value, redactor);
-    evidence.push({ kind, path });
+    await save(kind, () => writer.writeRedactedJson([dir, name], value, redactor));
   }
   return evidence;
 }
