@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TestSpecSchema, type StepInput, type TestSpec } from '@verdict/shared';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createBrowserPool,
   EvidenceWriter,
@@ -24,6 +24,9 @@ import {
   USER_PASSWORD,
   WRONG_PASSWORD,
 } from './step-fixtures.js';
+
+// Launches Chromium; CI runners need more than the 5 s default.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 // The interaction steps of the SpecRunner (SPEC §5, §5.2) against local pages in headless
 // Chromium: every step type passing and failing, the locator kinds, timeouts, secret fill

@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TestSpecSchema, type StepInput, type TestSpec } from '@verdict/shared';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   crawl,
   createBrowserPool,
@@ -16,6 +16,9 @@ import {
 import { OriginSet } from '../../src/network/index.js';
 import { createRedactor } from '../../src/security/index.js';
 import { html, page, startServer, type Routes, type TestServer } from './servers.js';
+
+// Launches Chromium; CI runners need more than the 5 s default.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 // The network policy aborts a browser-followed navigation redirect at its first hop; the crawler
 // and the SpecRunner follow it themselves so every hop is checked (SPEC §4.4).
