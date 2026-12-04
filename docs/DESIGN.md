@@ -131,6 +131,37 @@ Put tokens in `@theme` so utilities come out of them; no `tailwind.config.js` is
 }
 ```
 
+## Motion
+
+### Tokens
+
+| Token | Value | Use |
+|---|---|---|
+| `--ease-out` | `cubic-bezier(0.23, 1, 0.32, 1)` | Enter/exit and press; default for UI |
+| `--ease-in-out` | `cubic-bezier(0.77, 0, 0.175, 1)` | On-screen movement and pulse |
+| `--ease-drawer` | `cubic-bezier(0.32, 0.72, 0, 1)` | Drawers and sheets (later) |
+| `--duration-press` | `120ms` | Button press scale |
+| `--duration-hover` | `150ms` | Hover colour (ease) |
+| `--duration-state` | `200ms` | Status colour changes (ease) |
+| `--duration-enter` / `--duration-exit` | `220ms` / `160ms` | Panels appearing and leaving |
+| `--duration-view-enter` / `--duration-view-exit` | `240ms` / `160ms` | View swaps |
+| `--motion-press-scale` | `0.97` | `:active` scale |
+| `--motion-enter-scale` | `0.98` | Panel start scale (never from 0) |
+| `--motion-rise` | `6px` | Entering travel |
+| `--motion-blur` | `2px` | Crossfade bridge |
+| `animate-pulse-soft` | `1.6s ease-in-out infinite`, opacity to `0.45` | Transient status dot |
+| `animate-spin` | `700ms linear` | Spinner |
+
+### Rules
+
+- Buttons press to `scale(0.97)` over `120ms` with ease-out. Hover changes colour only and is gated by `@media (hover: hover) and (pointer: fine)`. Show the busy spinner only after `150ms`; busy buttons keep full strength and use `cursor: progress`.
+- Use the `Presence` helper for enter and exit. Enter from opacity `0`, `translateY(6px)`, and `scale(0.98)` to the resting state over `220ms` ease-out. Exit back to that state over `160ms`, then unmount. Interrupted animations continue from their frozen current style.
+- Use `ViewTransition` for view swaps. The outgoing view leaves layout immediately, fades with `2px` blur over `160ms`, and the incoming view rises `6px` from blur over `240ms` ease-out. The first view is instant unless `animateInitial` is set.
+- The properties allowed to animate are `transform`, `opacity`, and `filter`. Colour transitions are also used for hover and status colour changes.
+- Reduced motion removes movement: press uses opacity `0.85`, spinner uses an opacity pulse, panels and views use opacity-only fades with the same timing, and the status pulse is off. Colour transitions stay.
+
+
+Tokens live in the `@theme` blocks in `apps/desktop/src/index.css`, mirrored by `apps/desktop/src/motion/tokens.ts`; `test/motion-tokens.test.ts` keeps them equal.
 ## Component inventory
 
 - AppShell: icon rail (logo, Dashboard, Current run, History, Settings; active = bg-3 + accent icon), top bar (project name + mono path, per-role provider status with dot, model in mono, Local/Cloud model badge).

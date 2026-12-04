@@ -15,6 +15,7 @@
     "test": "pnpm test:ts && pnpm test:rust",
     "test:ts": "vitest run",
     "test:rust": "cargo test --workspace",
+    "test:e2e": "tsc -b && pnpm --filter @verdict/desktop build:e2e && playwright test -c apps/desktop/test-e2e/playwright.config.ts",
     "build": "tsc -b && pnpm --filter @verdict/desktop build:renderer && cargo build --workspace",
     "format": "prettier --write . && cargo fmt --all",
     "format:check": "prettier --check . && cargo fmt --all --check",

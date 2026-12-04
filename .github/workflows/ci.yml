@@ -17,6 +17,7 @@ jobs:
   ci:
     name: CI (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -74,13 +75,128 @@ jobs:
       - name: Lint
         run: pnpm lint
 
-      - name: Run tests
-        if: runner.os == 'Linux'
-        run: xvfb-run -a pnpm test
+      - name: TypeScript tests
+        timeout-minutes: 10
+        run: pnpm test:ts --reporter=verbose
 
-      - name: Run tests
+      - name: Build Rust tests
+        timeout-minutes: 20
+        run: cargo test --workspace --no-run
+
+      # The runner masks secrets in every output line in time quadratic in the line length, so a
+      # single huge line wedges the job past every timeout: lines are cut at 4096 bytes before
+      # they reach it. The external timeout ends a hung test run on its own; it kills the whole
+      # tree (GNU timeout signals its process group; on Windows cargo's kill-on-close job takes
+      # the test processes down with it). With one test thread libtest prints each test's name
+      # when it starts, so the last name in the log is the test that hung.
+      - name: Rust tests
+        if: runner.os == 'Linux'
+        timeout-minutes: 12
+        run: |
+          timeout --kill-after=30s 600 \
+            xvfb-run -a cargo test --workspace -- --test-threads=1 --nocapture 2>&1 \
+            | cut -b -4096
+
+      - name: Rust tests
         if: runner.os == 'Windows'
-        run: pnpm test
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          timeout --kill-after=30s 600 \
+            cargo test --workspace -- --test-threads=1 --nocapture 2>&1 \
+            | cut -b -4096
 
       - name: Build
         run: pnpm build
+
+  e2e:
+    name: E2E (${{ matrix.os }})
+    needs: ci
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Install Tauri prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            xvfb
+          # The WebDriver package was renamed in newer Ubuntu releases.
+          sudo apt-get install -y webkitgtk-webdriver || sudo apt-get install -y webkit2gtk-driver
+          command -v WebKitWebDriver
+
+      - name: Install tauri-driver
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v tauri-driver >/dev/null 2>&1; then
+            cargo install tauri-driver --locked
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Run E2E tests
+        if: runner.os == 'Linux'
+        run: xvfb-run -a pnpm test:e2e
+
+      - name: Run E2E tests
+        if: runner.os == 'Windows'
+        run: pnpm test:e2e
+
+      # The app's own output, the start-failure report (WebView2 state on Windows) and
+      # Playwright's per-test results.
+      - name: Upload E2E logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-${{ matrix.os }}
+          path: |
+            .orchestra/logs/e2e-*.log
+            .orchestra/logs/e2e-*.txt
+            .orchestra/logs/e2e-results/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7

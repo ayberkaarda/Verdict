@@ -1,37 +1,412 @@
-use serde_json::{Value, json};
+//! Verdict desktop shell: the renderer's only door to the engine.
+//!
+//! The renderer can call exactly one command, `engine_call`, and listen to `engine://event` and
+//! `engine://status`. The shell checks the caller, the method allowlist and the request size,
+//! builds the JSON-RPC envelope, and supervises the engine sidecar.
 
-/// Placeholder reply until the engine proxy and the sidecar supervisor exist.
-fn placeholder_reply(method: &str) -> Value {
-    json!({ "placeholder": true, "method": method })
+pub mod allowlist;
+pub mod caller;
+pub mod engine_call;
+pub mod ndjson;
+pub mod process;
+pub mod redact;
+pub mod rpc;
+pub mod shell_local;
+pub mod supervisor;
+
+#[cfg(test)]
+mod test_support;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde_json::Value;
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
+use tokio::sync::oneshot;
+
+use crate::allowlist::Allowlist;
+use crate::caller::{AllowedOrigins, MAIN_LABEL};
+use crate::engine_call::{Caller, Dispatcher, EngineCallError, ErrorCode, FolderPicker};
+use crate::rpc::Notification;
+use crate::shell_local::PickFolderParams;
+use crate::supervisor::{
+    EngineStatus, SidecarPaths, Supervisor, SupervisorConfig, SupervisorEvents,
+};
+
+/// Engine notifications, forwarded unchanged as `{ method, params }`.
+pub const ENGINE_EVENT: &str = "engine://event";
+/// Sidecar lifecycle changes.
+pub const ENGINE_STATUS: &str = "engine://status";
+
+/// Extra Chromium arguments WebView2 reads from the environment. A debugging port in it would
+/// expose the privileged `main` renderer, so the shell never lets it through.
+pub const WEBVIEW2_ARGUMENTS_VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
+
+/// Environment variables that open a debugging channel into WebView2; removed at start-up.
+pub const WEBVIEW2_DEBUGGING_VARS: [&str; 2] =
+    [WEBVIEW2_ARGUMENTS_VAR, "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"];
+
+/// E2E build only: the WebView2 remote-debugging port.
+pub const E2E_CDP_PORT_VAR: &str = "VERDICT_E2E_CDP_PORT";
+/// E2E build only: overrides the app data directory handed to the engine.
+pub const E2E_DATA_DIR_VAR: &str = "VERDICT_E2E_DATA_DIR";
+/// E2E build only: the WebView2 profile directory (a fresh one per test run).
+pub const E2E_WEBVIEW_DATA_DIR_VAR: &str = "VERDICT_E2E_WEBVIEW_DATA_DIR";
+
+/// The browser arguments wry passes to WebView2 by default. A window that sets its own
+/// arguments replaces these, so it has to repeat them.
+const WRY_DEFAULT_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
+/// Removes every inherited WebView2 debugging switch.
+///
+/// The E2E build does not open its debugging port through the environment: WebView2 150 and
+/// later ignores `WEBVIEW2_*` environment overrides when the host runs elevated (as it does on
+/// hosted CI runners), so the port is passed to the window builder instead (see `setup`).
+///
+/// # Safety
+///
+/// Must be called at the start of `main`, before any other thread exists (it changes the
+/// process environment).
+pub unsafe fn sanitize_environment() {
+    for name in WEBVIEW2_DEBUGGING_VARS {
+        // SAFETY: the caller guarantees the process is still single-threaded.
+        unsafe { std::env::remove_var(name) };
+    }
 }
 
-/// The renderer's only command. It will forward allowlisted methods to the engine sidecar.
+/// The WebView2 browser arguments of the E2E build for a requested debugging port: wry's
+/// defaults plus the port, or `None` unless the request is a valid, non-zero port number.
+fn e2e_webview_arguments(port: Option<std::ffi::OsString>) -> Option<String> {
+    let port: u16 = port?.to_str()?.parse().ok()?;
+    (port != 0).then(|| format!("{WRY_DEFAULT_BROWSER_ARGS} --remote-debugging-port={port}"))
+}
+
+/// The answer to every permission request from the webview (camera, microphone, geolocation,
+/// notifications and anything else): denied (SPEC §4.3).
+#[must_use]
+pub fn permission_response(kind: &PermissionKind) -> PermissionResponse {
+    eprintln!("[verdict-shell] denied a webview permission request ({kind:?})");
+    PermissionResponse::Deny
+}
+
+type ShellDispatcher = Dispatcher<Arc<Supervisor>, DialogPicker>;
+
+/// The renderer's only command.
 #[tauri::command]
-fn engine_call(method: String, params: Value) -> Result<Value, String> {
-    let _ = params;
-    Ok(placeholder_reply(&method))
+async fn engine_call(
+    webview: tauri::Webview,
+    dispatcher: tauri::State<'_, ShellDispatcher>,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, EngineCallError> {
+    let url = webview.url().ok();
+    let window = webview.window();
+    let caller = Caller {
+        webview_label: webview.label(),
+        window_label: window.label(),
+        url: url.as_ref(),
+    };
+    dispatcher.dispatch(caller, &method, params).await
 }
 
-/// Builds and runs the desktop shell.
-///
-/// # Panics
-///
-/// Panics if the Tauri application fails to start.
+/// Sends supervisor events to the `main` webview only.
+struct TauriEvents(AppHandle);
+
+impl SupervisorEvents for TauriEvents {
+    fn status(&self, status: &EngineStatus) {
+        let _ = self.0.emit_to(MAIN_LABEL, ENGINE_STATUS, status);
+    }
+
+    fn notification(&self, notification: &Notification) {
+        let _ = self.0.emit_to(MAIN_LABEL, ENGINE_EVENT, notification);
+    }
+}
+
+/// `shell.pickFolder` through the dialog plugin, on the Rust side only.
+struct DialogPicker(AppHandle);
+
+impl FolderPicker for DialogPicker {
+    async fn pick_folder(
+        &self,
+        params: PickFolderParams,
+    ) -> Result<Option<String>, EngineCallError> {
+        let (sender, receiver) = oneshot::channel();
+        let mut dialog = self.0.dialog().file();
+        if let Some(title) = params.title {
+            dialog = dialog.set_title(title);
+        }
+        if let Some(window) = self.0.get_webview_window(MAIN_LABEL) {
+            dialog = dialog.set_parent(&window);
+        }
+        dialog.pick_folder(move |path| {
+            let _ = sender.send(path);
+        });
+        let shell_error = |message: &str| EngineCallError::new(ErrorCode::ShellError, message);
+        let Some(path) = receiver
+            .await
+            .map_err(|_| shell_error("the folder picker closed unexpectedly"))?
+        else {
+            return Ok(None);
+        };
+        let path = path
+            .into_path()
+            .map_err(|_| shell_error("the folder picker returned no local path"))?;
+        path.into_os_string()
+            .into_string()
+            .map(Some)
+            .map_err(|_| shell_error("the chosen path is not valid Unicode"))
+    }
+}
+
+fn allowed_origins(app: &AppHandle) -> AllowedOrigins {
+    match &app.config().build.dev_url {
+        Some(dev_url) if tauri::is_dev() => AllowedOrigins::dev_server(dev_url),
+        _ => AllowedOrigins::production(),
+    }
+}
+
+/// The app data directory handed to the engine, created if needed.
+fn data_dir(app: &AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let mut dir = app.path().app_data_dir()?;
+    if cfg!(feature = "e2e")
+        && let Some(e2e) = std::env::var_os(E2E_DATA_DIR_VAR)
+    {
+        dir = PathBuf::from(e2e);
+    }
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn sidecar_paths(app: &AppHandle) -> Result<SidecarPaths, Box<dyn std::error::Error>> {
+    let exe = std::env::current_exe()?;
+    let exe_dir = exe
+        .parent()
+        .ok_or("the app executable has no directory")?
+        .to_path_buf();
+    Ok(SidecarPaths {
+        exe_dir,
+        resource_dir: app.path().resource_dir()?,
+        data_dir: data_dir(app)?,
+    })
+}
+
+fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let origins = allowed_origins(&handle);
+
+    // A release build without its bundled Node and engine does not start.
+    let config = SupervisorConfig::for_build(&sidecar_paths(&handle)?)?;
+    let supervisor = Arc::new(Supervisor::start(
+        config,
+        Arc::new(TauriEvents(handle.clone())),
+    ));
+    app.manage(supervisor.clone());
+    app.manage(Dispatcher {
+        allowlist: Allowlist::generated(),
+        origins: origins.clone(),
+        forwarder: supervisor.clone(),
+        picker: DialogPicker(handle.clone()),
+    });
+
+    let window_config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == MAIN_LABEL)
+        .cloned()
+        .ok_or("the main window is not configured")?;
+    let mut builder = WebviewWindowBuilder::from_config(&handle, &window_config)?
+        // The E2E build never shows its window.
+        .visible(window_config.visible && !cfg!(feature = "e2e"));
+    if cfg!(feature = "e2e") {
+        // Passed to WebView2 directly: an elevated host ignores the environment overrides.
+        if let Some(arguments) = e2e_webview_arguments(std::env::var_os(E2E_CDP_PORT_VAR)) {
+            builder = builder.additional_browser_args(&arguments);
+        }
+        if let Some(profile) = std::env::var_os(E2E_WEBVIEW_DATA_DIR_VAR) {
+            builder = builder.data_directory(PathBuf::from(profile));
+        }
+    }
+    builder
+        // Installed at creation, before any content can ask.
+        .on_permission_request(|_, kind| permission_response(&kind))
+        .on_navigation(move |url| {
+            let allowed = origins.contains(url);
+            if !allowed {
+                eprintln!("[verdict-shell] blocked navigation to {url}");
+            }
+            allowed
+        })
+        .on_new_window(|url, _features| {
+            eprintln!("[verdict-shell] blocked a new window for {url}");
+            NewWindowResponse::Deny
+        })
+        .on_page_load(move |window, payload| {
+            // Status events sent before the renderer subscribed are replayed on load.
+            if payload.event() == PageLoadEvent::Finished
+                && let Some(status) = supervisor.status()
+            {
+                let _ = window.emit_to(MAIN_LABEL, ENGINE_STATUS, status);
+            }
+        })
+        .build()?;
+    Ok(())
+}
+
+/// Builds and runs the desktop shell. Exits with status 1 if start-up fails (for example when a
+/// release build is missing its bundled Node or engine).
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![engine_call])
-        .run(tauri::generate_context!())
-        .expect("failed to run the Verdict desktop shell");
+        .setup(setup)
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("[verdict-shell] the Verdict desktop shell failed to start: {error}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|app, event| {
+        if let RunEvent::Exit = event
+            && let Some(supervisor) = app.try_state::<Arc<Supervisor>>()
+        {
+            supervisor.shutdown();
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
+    use tauri::utils::acl::ExecutionContext;
+    use tauri::utils::acl::capability::Capability;
+    use tauri::utils::acl::manifest::Manifest;
+    use tauri::utils::acl::resolved::Resolved;
+    use tauri::utils::platform::Target;
+
     #[test]
-    fn engine_call_returns_a_placeholder() {
-        let reply = engine_call("ping".to_owned(), Value::Null).expect("placeholder reply");
-        assert_eq!(reply, json!({ "placeholder": true, "method": "ping" }));
+    fn every_permission_request_is_denied() {
+        for kind in [
+            PermissionKind::Camera,
+            PermissionKind::Microphone,
+            PermissionKind::Geolocation,
+            PermissionKind::Notifications,
+            PermissionKind::ClipboardRead,
+            PermissionKind::Other,
+        ] {
+            assert!(
+                matches!(permission_response(&kind), PermissionResponse::Deny),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_valid_e2e_port_becomes_a_debugging_argument() {
+        assert_eq!(
+            e2e_webview_arguments(Some("9333".into())),
+            Some(format!(
+                "{WRY_DEFAULT_BROWSER_ARGS} --remote-debugging-port=9333"
+            ))
+        );
+        for invalid in ["", "0", "70000", "9333 --foo", "--remote-debugging-port=1"] {
+            assert_eq!(
+                e2e_webview_arguments(Some(invalid.into())),
+                None,
+                "{invalid}"
+            );
+        }
+        assert_eq!(e2e_webview_arguments(None), None);
+    }
+
+    const ENV_HELPER: &str = "VERDICT_SANITIZE_ENV_HELPER";
+
+    /// Runs `sanitize_environment` in a fresh single-threaded process; see
+    /// `an_inherited_webview2_debugging_port_is_removed_at_start_up`.
+    #[test]
+    #[ignore = "helper process for the environment test"]
+    fn sanitize_environment_helper() {
+        if std::env::var_os(ENV_HELPER).is_none() {
+            return;
+        }
+        // SAFETY: the helper runs this one test on its own.
+        unsafe { sanitize_environment() };
+        for name in WEBVIEW2_DEBUGGING_VARS {
+            assert!(std::env::var_os(name).is_none(), "{name} survived");
+        }
+    }
+
+    #[test]
+    fn an_inherited_webview2_debugging_port_is_removed_at_start_up() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "tests::sanitize_environment_helper",
+                "--exact",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env(ENV_HELPER, "1")
+            .env(WEBVIEW2_ARGUMENTS_VAR, "--remote-debugging-port=9333")
+            .env("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "verdict-test")
+            // An E2E port request never turns into a WebView2 variable, in any build.
+            .env(E2E_CDP_PORT_VAR, "9334")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the helper found a debugging variable");
+    }
+
+    const ACL_MANIFESTS: &str = include_str!(concat!(env!("OUT_DIR"), "/acl-manifests.json"));
+    const CAPABILITIES: &str = include_str!(concat!(env!("OUT_DIR"), "/capabilities.json"));
+
+    #[test]
+    fn the_resolved_capability_set_is_exactly_the_one_in_the_spec() {
+        let acl: BTreeMap<String, Manifest> = serde_json::from_str(ACL_MANIFESTS).unwrap();
+        let capabilities: BTreeMap<String, Capability> =
+            serde_json::from_str(CAPABILITIES).unwrap();
+        assert_eq!(capabilities.keys().collect::<Vec<_>>(), ["main"]);
+        let main = &capabilities["main"];
+        assert!(main.local);
+        assert!(main.remote.is_none(), "no remote URLs");
+
+        let resolved = Resolved::resolve(&acl, capabilities, Target::current()).unwrap();
+        assert!(
+            resolved.has_app_acl,
+            "engine_call needs an explicit permission"
+        );
+        assert!(resolved.denied_commands.is_empty());
+        assert_eq!(
+            resolved
+                .allowed_commands
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "engine_call",
+                "plugin:event|listen",
+                "plugin:event|unlisten"
+            ]
+        );
+        for (command, grants) in &resolved.allowed_commands {
+            for grant in grants {
+                assert!(
+                    matches!(grant.context, ExecutionContext::Local),
+                    "{command} is granted to a remote origin"
+                );
+                let windows: Vec<String> = grant.windows.iter().map(ToString::to_string).collect();
+                assert_eq!(windows, ["main"], "{command}");
+                assert!(grant.webviews.is_empty(), "{command}");
+            }
+        }
     }
 }

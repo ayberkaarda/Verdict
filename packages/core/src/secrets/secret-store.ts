@@ -7,14 +7,42 @@
 export type SecretPersistence = 'keyring' | 'session';
 
 export interface SecretStore {
+  /** Current persistence; a keyring store drops to `session` when its backend goes away. */
   readonly persistence: SecretPersistence;
   /** Why secrets are session-only, when they are. */
   readonly sessionReason: string | null;
+  /**
+   * Resolves `null` only when the secret is known to be absent. Rejects with
+   * {@link SecretInaccessibleError} when the secret may exist but its store cannot be read.
+   */
   get(key: string): Promise<string | null>;
   set(key: string, secret: string): Promise<void>;
   /** Resolves `true` if a secret was removed. */
   delete(key: string): Promise<boolean>;
   has(key: string): Promise<boolean>;
+  /** Calls `listener` when {@link persistence} changes; returns an unsubscribe function. */
+  onPersistenceChange(listener: PersistenceListener): () => void;
+}
+
+export interface PersistenceChange {
+  readonly persistence: SecretPersistence;
+  readonly sessionReason: string | null;
+}
+
+export type PersistenceListener = (change: PersistenceChange) => void;
+
+/**
+ * The secret may exist, but the store that holds it cannot be reached (for example the Secret
+ * Service went away). Distinct from absence, which resolves `null` / `false`.
+ */
+export class SecretInaccessibleError extends Error {
+  override readonly name = 'SecretInaccessibleError';
+  readonly key: string;
+
+  constructor(key: string, reason: string, options?: ErrorOptions) {
+    super(`secret "${key}" is not accessible: ${reason}`, options);
+    this.key = key;
+  }
 }
 
 /** Default keyring service name; keys are stored as accounts under it. */
@@ -56,6 +84,11 @@ export class InMemorySecretStore implements SecretStore {
   has(key: string): Promise<boolean> {
     return withKey(key, () => Promise.resolve(this.secrets.has(key)));
   }
+
+  /** Session storage never changes persistence, so listeners are never called. */
+  onPersistenceChange(): () => void {
+    return () => undefined;
+  }
 }
 
 /** One keyring entry, as provided by `@napi-rs/keyring`'s `AsyncEntry`. */
@@ -68,32 +101,126 @@ export interface KeyringEntry {
 /** Creates the entry for `account` under `service` (injected so tests never touch the OS). */
 export type KeyringEntryFactory = (service: string, account: string) => KeyringEntry;
 
-/** A store over the OS keyring. Use {@link createSecretStore} to get the right one per platform. */
+/** Operation errors that say nothing about whether the backend is reachable. */
+const CALLER_ERROR = /ambiguous|too long|invalid|bad encoding|encoding/i;
+
+/** True when a keyring failure means the backend itself is unavailable or inaccessible. */
+export function isKeyringUnavailable(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return !CALLER_ERROR.test(message);
+}
+
+/**
+ * A store over the OS keyring. Use {@link createSecretStore} to get the right one per platform.
+ *
+ * When the keyring becomes unavailable during an operation (entry construction or a read/write
+ * fails for a reason other than the caller's input), the store switches to session storage for the
+ * rest of its lifetime: `persistence` becomes `session`, `sessionReason` explains why, and
+ * persistence listeners are notified. Secrets set afterwards live in memory; secrets that are
+ * neither in memory nor readable reject with {@link SecretInaccessibleError} rather than reading as
+ * absent.
+ */
 export class KeyringSecretStore implements SecretStore {
-  readonly persistence = 'keyring';
-  readonly sessionReason = null;
   private readonly service: string;
   private readonly entry: KeyringEntryFactory;
+  private readonly listeners = new Set<PersistenceListener>();
+  private session: InMemorySecretStore | null = null;
 
   constructor(entry: KeyringEntryFactory, service: string = SECRET_SERVICE_NAME) {
     this.entry = entry;
     this.service = service;
   }
 
+  get persistence(): SecretPersistence {
+    return this.session === null ? 'keyring' : 'session';
+  }
+
+  get sessionReason(): string | null {
+    return this.session?.sessionReason ?? null;
+  }
+
+  onPersistenceChange(listener: PersistenceListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
   get(key: string): Promise<string | null> {
-    return withKey(key, () => this.entry(this.service, key).getPassword());
+    return withKey(key, async () => {
+      if (this.session) return this.fromSession(key);
+      try {
+        return await this.entry(this.service, key).getPassword();
+      } catch (error) {
+        this.degrade(error);
+        throw new SecretInaccessibleError(key, this.reasonText(), { cause: error });
+      }
+    });
   }
 
   set(key: string, secret: string): Promise<void> {
-    return withKey(key, () => this.entry(this.service, key).setPassword(secret));
+    return withKey(key, async () => {
+      if (this.session) return this.session.set(key, secret);
+      try {
+        await this.entry(this.service, key).setPassword(secret);
+      } catch (error) {
+        await this.degrade(error).set(key, secret);
+      }
+    });
   }
 
   delete(key: string): Promise<boolean> {
-    return withKey(key, () => this.entry(this.service, key).deleteCredential());
+    return withKey(key, async () => {
+      if (this.session) {
+        if (await this.session.delete(key)) return true;
+        throw new SecretInaccessibleError(key, this.reasonText());
+      }
+      try {
+        return await this.entry(this.service, key).deleteCredential();
+      } catch (error) {
+        this.degrade(error);
+        throw new SecretInaccessibleError(key, this.reasonText(), { cause: error });
+      }
+    });
   }
 
   async has(key: string): Promise<boolean> {
     return (await this.get(key)) !== null;
+  }
+
+  /** After degrading, memory answers for keys set this session; other keys are unknown. */
+  private async fromSession(key: string): Promise<string | null> {
+    const session = this.session;
+    const value = session ? await session.get(key) : null;
+    if (value !== null) return value;
+    throw new SecretInaccessibleError(key, this.reasonText());
+  }
+
+  private reasonText(): string {
+    return this.sessionReason ?? 'the OS keyring is not available';
+  }
+
+  /** Rethrows caller errors; otherwise switches to session storage (once) and notifies. */
+  private degrade(error: unknown): InMemorySecretStore {
+    if (!isKeyringUnavailable(error)) throw error;
+    if (this.session) return this.session;
+    const detail = error instanceof Error ? error.message : String(error);
+    const session = new InMemorySecretStore(
+      `The OS keyring became unavailable (${detail}); secrets are kept for this session only.`,
+    );
+    this.session = session;
+    const change: PersistenceChange = {
+      persistence: 'session',
+      sessionReason: session.sessionReason,
+    };
+    for (const listener of this.listeners) {
+      try {
+        listener(change);
+      } catch {
+        // A failing listener must not hide the storage change from the others.
+      }
+    }
+    return session;
   }
 }
 

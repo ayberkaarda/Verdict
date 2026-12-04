@@ -4,10 +4,29 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
-import { ENGINE_VERSION } from '@verdict/core';
-import { checkDatabase, runEngine } from '@verdict/cli';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import {
+  createDatabase,
+  createEngineHandlers,
+  ENGINE_VERSION,
+  type DatabaseService,
+} from '@verdict/core';
+import {
+  checkDatabase,
+  databasePath,
+  listTables,
+  openDataDirDatabase,
+  runEngine,
+} from '@verdict/cli';
+
+let database: DatabaseService;
+beforeAll(() => {
+  database = createDatabase({ filePath: ':memory:' });
+});
+afterAll(() => {
+  database.close();
+});
 
 function harness() {
   const stdin = new PassThrough();
@@ -15,7 +34,8 @@ function harness() {
   const stderr = new PassThrough();
   const chunks: string[] = [];
   stdout.on('data', (c: Buffer) => chunks.push(c.toString('utf8')));
-  const done = runEngine({ stdin, stdout, stderr, engineVersion: ENGINE_VERSION });
+  const handlers = createEngineHandlers({ db: database, engineVersion: ENGINE_VERSION });
+  const done = runEngine({ stdin, stdout, stderr, handlers });
   const lines = () => chunks.join('').split('\n').filter(Boolean);
   return { stdin, done, lines, raw: () => chunks.join('') };
 }
@@ -30,7 +50,10 @@ describe('engine stdio server', () => {
     h.stdin.end();
     expect(await h.done).toBe(0);
     const [line] = h.lines();
-    const res = JSON.parse(line ?? '') as { id: number; result: { message: string; engineVersion: string; receivedAt: number } };
+    const res = JSON.parse(line ?? '') as {
+      id: number;
+      result: { message: string; engineVersion: string; receivedAt: number };
+    };
     expect(res.id).toBe(1);
     expect(res.result.message).toBe('hi');
     expect(res.result.engineVersion).toBe(ENGINE_VERSION);
@@ -42,7 +65,9 @@ describe('engine stdio server', () => {
     h.stdin.write(ping(1, 'a') + ping(2, 'b') + ping(3, 'c'));
     h.stdin.end();
     await h.done;
-    const results = h.lines().map((l) => JSON.parse(l) as { id: number; result: { message: string } });
+    const results = h
+      .lines()
+      .map((l) => JSON.parse(l) as { id: number; result: { message: string } });
     expect(results.map((r) => [r.id, r.result.message]).sort()).toEqual([
       [1, 'a'],
       [2, 'b'],
@@ -70,12 +95,35 @@ describe('engine stdio server', () => {
 
   it('responds to shutdown and then stops reading', async () => {
     const h = harness();
-    h.stdin.write(
-      '{"jsonrpc":"2.0","id":9,"method":"engine.shutdown","params":{}}\n' + ping(10),
-    );
+    h.stdin.write('{"jsonrpc":"2.0","id":9,"method":"engine.shutdown","params":{}}\n' + ping(10));
     expect(await h.done).toBe(0);
     expect(h.lines()).toHaveLength(1);
     expect(JSON.parse(h.lines()[0] ?? '')).toMatchObject({ id: 9, result: { ok: true } });
+  });
+
+  it('serves frames after a shutdown rejected for invalid params, in order', async () => {
+    const h = harness();
+    h.stdin.write(
+      '{"jsonrpc":"2.0","id":9,"method":"engine.shutdown","params":{"force":true}}\n' +
+        ping(10, 'a') +
+        ping(11, 'b'),
+    );
+    h.stdin.end();
+    expect(await h.done).toBe(0);
+    const frames = h.lines().map((l) => JSON.parse(l) as { id: number; error?: { code: number } });
+    expect(frames.map((r) => r.id)).toEqual([9, 10, 11]);
+    expect(frames[0]?.error?.code).toBe(-32602);
+    expect(frames.slice(1).every((r) => r.error === undefined)).toBe(true);
+  });
+
+  it('does not stop on a shutdown that is not a valid JSON-RPC request', async () => {
+    const h = harness();
+    h.stdin.write('{"id":9,"method":"engine.shutdown","params":{}}\n' + ping(10));
+    // The engine must still be running: a valid shutdown now ends it.
+    h.stdin.write('{"jsonrpc":"2.0","id":12,"method":"engine.shutdown","params":{}}\n' + ping(13));
+    expect(await h.done).toBe(0);
+    const frames = h.lines().map((l) => JSON.parse(l) as { id: number | null });
+    expect(frames.map((r) => r.id)).toEqual([null, 10, 12]);
   });
 
   it('writes only JSON frames to stdout', async () => {
@@ -88,18 +136,132 @@ describe('engine stdio server', () => {
   });
 });
 
+interface Spawned {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+async function runCli(args: string[], input: string, nodeArgs: string[] = []): Promise<Spawned> {
+  const child = spawn(process.execPath, [...nodeArgs, main, ...args], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (c: Buffer) => (stdout += c.toString()));
+  child.stderr.on('data', (c: Buffer) => (stderr += c.toString()));
+  child.stdin.end(input);
+  const [code] = (await once(child, 'exit')) as [number | null];
+  return { code, stdout, stderr };
+}
+
+const main = fileURLToPath(new URL('../dist/main.js', import.meta.url));
+const built = existsSync(main);
+const noisy = fileURLToPath(new URL('./fixtures/noisy-dependency.mjs', import.meta.url));
+const shutdown = '{"jsonrpc":"2.0","id":99,"method":"engine.shutdown","params":{}}\n';
+
 describe('built CLI process', () => {
-  const main = fileURLToPath(new URL('../dist/main.js', import.meta.url));
-  it.skipIf(!existsSync(main))('exits 0 on stdin EOF and prints only frames', async () => {
-    const child = spawn(process.execPath, [main, 'engine', '--stdio'], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    child.stdin.end(ping(1));
-    let out = '';
-    child.stdout.on('data', (c: Buffer) => (out += c.toString()));
-    const [code] = (await once(child, 'exit')) as [number | null];
-    expect(code).toBe(0);
-    expect(out.trim().split('\n')).toHaveLength(1);
+  let dir = '';
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.skipIf(!built)('exits 0 on stdin EOF and prints only frames', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
+    const result = await runCli(['engine', '--stdio', '--data-dir', dir], ping(1));
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim().split('\n')).toHaveLength(1);
+  });
+
+  it.skipIf(!built)('requires --data-dir', async () => {
+    const result = await runCli(['engine', '--stdio'], '');
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toMatch(/--data-dir/);
+    expect(result.stdout).toBe('');
+  });
+
+  it.skipIf(!built)('keeps dependency console output off the protocol stdout', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
+    const result = await runCli(
+      ['engine', '--stdio', '--data-dir', dir],
+      ping(1, 'a') + ping(2, 'b'),
+      ['--import', pathToFileURL(noisy).href],
+    );
+    expect(result.code).toBe(0);
+    // The deliberate diagnostics were emitted, and went to stderr.
+    expect(result.stderr).toContain('noisy dependency: log');
+    expect(result.stderr).toContain('noisy dependency: info');
+    expect(result.stderr).toContain('noisy dependency: debug');
+    const lines = result.stdout.split('\n').filter(Boolean);
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(JSON.parse(line)).toMatchObject({
+        jsonrpc: '2.0',
+        result: { engineVersion: ENGINE_VERSION },
+      });
+    }
+  });
+
+  it.skipIf(!built)('engine and db check share one migrated database file', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
+    // The engine creates and migrates the file...
+    const engine = await runCli(['engine', '--stdio', '--data-dir', dir], ping(1) + shutdown);
+    expect(engine.code).toBe(0);
+    const frames = engine.stdout
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { id: number });
+    expect(frames.map((f) => f.id)).toEqual([1, 99]);
+    // ...and `db check` reads the same schema without migrating again.
+    const check = await runCli(['db', 'check', '--data-dir', dir], '');
+    expect(check.code).toBe(0);
+    const report = JSON.parse(check.stdout) as { filePath: string; tables: string[] };
+    expect(report.filePath).toBe(databasePath(dir));
+    expect(report.tables).toEqual(
+      expect.arrayContaining(['projects', 'findings', '__drizzle_migrations']),
+    );
+    // The engine again, on the file `db check` last touched.
+    const again = await runCli(['engine', '--stdio', '--data-dir', dir], ping(2));
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.stdout)).toMatchObject({ id: 2, result: { message: 'hi' } });
+  });
+});
+
+describe('shared data directory (in process)', () => {
+  let dir = '';
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('db check migrates the file the engine then serves ping from', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'verdict-cli-'));
+    const checked = checkDatabase(dir);
+    const db = openDataDirDatabase(dir);
+    try {
+      expect(db.filePath).toBe(checked.filePath);
+      expect(listTables(db)).toEqual(checked.tables);
+      const applied = db.sqlite
+        .prepare('select count(*) as n from "__drizzle_migrations"')
+        .get() as {
+        n: number;
+      };
+      expect(applied.n).toBeGreaterThanOrEqual(2);
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      let out = '';
+      stdout.on('data', (c: Buffer) => (out += c.toString()));
+      const done = runEngine({
+        stdin,
+        stdout,
+        stderr: new PassThrough(),
+        handlers: createEngineHandlers({ db }),
+      });
+      stdin.end(ping(7, 'shared'));
+      expect(await done).toBe(0);
+      expect(JSON.parse(out)).toMatchObject({ id: 7, result: { message: 'shared' } });
+    } finally {
+      db.close();
+    }
   });
 });
 

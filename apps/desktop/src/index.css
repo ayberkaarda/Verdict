@@ -1,1 +1,254 @@
 @import 'tailwindcss';
+
+/* Fonts are bundled with the renderer (SIL OFL 1.1, licences next to the files); never loaded from a CDN. */
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url('./assets/fonts/InterVariable.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('./assets/fonts/JetBrainsMono-Regular.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('./assets/fonts/JetBrainsMono-Medium.woff2') format('woff2');
+}
+
+@theme {
+  --color-*: initial; /* drop the default palette: only tokens exist */
+  --color-bg-0: #0b0d10;
+  --color-bg-1: #101317;
+  --color-bg-2: #151920;
+  --color-bg-3: #1b2028;
+  --color-line: #212831;
+  --color-line-2: #2e3641;
+  --color-text: #e6e9ee;
+  --color-text-2: #a4adb8;
+  --color-text-3: #858e9a;
+  --color-accent: #5cc8f0;
+  --color-on-accent: #04131b;
+  --color-link: #8fd6f5;
+  --color-passed: #4ed08a;
+  --color-failed: #f26b5e;
+  --color-flaky: #efb54e;
+  --color-healed: #b69af6;
+  --color-skipped: #858e9a;
+  --color-warn: #efb54e;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --font-sans: Inter, 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace;
+
+  --text-display: 36px;
+  --text-display--line-height: 40px;
+  --text-title: 22px;
+  --text-title--line-height: 28px;
+  --text-heading: 16px;
+  --text-heading--line-height: 22px;
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+  --text-small: 12px;
+  --text-small--line-height: 16px;
+  --text-label: 11px;
+  --text-label--line-height: 14px;
+  --text-mono: 12px;
+  --text-mono--line-height: 18px;
+
+  --spacing: 4px;
+
+  --radius-chip: 4px;
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-panel: 10px;
+  --radius-dialog: 14px;
+
+  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.55);
+
+  /* Motion: easing curves (`ease-out`, `ease-in-out`, `ease-drawer` utilities). */
+  --ease-*: initial;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --default-transition-duration: 150ms;
+  --default-transition-timing-function: ease;
+
+  --animate-pulse-soft: pulse-soft 1.6s var(--ease-in-out) infinite;
+  --animate-spin: spin 700ms linear infinite;
+
+  @keyframes pulse-soft {
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+}
+
+/* Motion: durations and distances. Mirrored in src/motion/tokens.ts (a test keeps them equal). */
+@theme static {
+  --duration-press: 120ms;
+  --duration-hover: 150ms;
+  --duration-state: 200ms;
+  --duration-enter: 220ms;
+  --duration-exit: 160ms;
+  --duration-view-enter: 240ms;
+  --duration-view-exit: 160ms;
+  --motion-press-scale: 0.97;
+  --motion-enter-scale: 0.98;
+  --motion-rise: 6px;
+  --motion-blur: 2px;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-bg-0 font-sans text-body text-text antialiased;
+  }
+  .font-mono,
+  code,
+  kbd,
+  pre {
+    font-variant-ligatures: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Buttons: instant press feedback (scale), colour-only hover gated to fine pointers. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 34px;
+    padding-inline: 14px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    font-size: var(--text-body);
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    transition:
+      transform var(--duration-press) var(--ease-out),
+      background-color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(var(--motion-press-scale));
+  }
+  .btn:disabled {
+    cursor: default;
+    opacity: 0.55;
+  }
+  /* Busy is not "unavailable": keep full strength, the spinner carries the state. */
+  .btn[aria-busy='true'] {
+    cursor: progress;
+    opacity: 1;
+  }
+  .btn-sm {
+    height: 30px;
+    padding-inline: 10px;
+    font-size: var(--text-small);
+  }
+  .btn-primary {
+    background-color: var(--color-accent);
+    color: var(--color-on-accent);
+  }
+  .btn-secondary {
+    background-color: transparent;
+    border-color: var(--color-line-2);
+    color: var(--color-text);
+  }
+  .btn-ghost {
+    background-color: transparent;
+    color: var(--color-text-2);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .btn-primary:hover:not(:disabled) {
+      background-color: color-mix(in srgb, var(--color-accent) 86%, white);
+    }
+    .btn-secondary:hover:not(:disabled) {
+      background-color: var(--color-bg-3);
+    }
+    .btn-ghost:hover:not(:disabled) {
+      background-color: var(--color-bg-3);
+      color: var(--color-text);
+    }
+  }
+
+  /* Busy indicator: appears only if the wait outlasts 150 ms, so fast replies never flash it. */
+  .spinner {
+    animation:
+      spin 700ms linear infinite,
+      spinner-reveal var(--duration-hover) var(--ease-out) 150ms backwards;
+  }
+
+  .status-dot {
+    transition: background-color var(--duration-state) ease;
+  }
+
+  /* Disclosure chevron: points right when closed, down when open. */
+  .disclosure-chevron {
+    transition: transform var(--duration-state) var(--ease-out);
+  }
+  .disclosure-chevron[data-open='true'] {
+    transform: rotate(90deg);
+  }
+}
+
+@keyframes spinner-reveal {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Reduced motion: no movement. Press and busy feedback fall back to opacity; colour changes stay. */
+@media (prefers-reduced-motion: reduce) {
+  .btn {
+    transition:
+      opacity var(--duration-press) ease,
+      background-color var(--duration-hover) ease,
+      border-color var(--duration-hover) ease,
+      color var(--duration-hover) ease;
+  }
+  .btn:active:not(:disabled) {
+    transform: none;
+    opacity: 0.85;
+  }
+  .spinner {
+    animation:
+      pulse-soft 1.6s ease-in-out infinite,
+      spinner-reveal var(--duration-hover) ease 150ms backwards;
+  }
+  .animate-pulse-soft {
+    animation: none;
+  }
+  .disclosure-chevron {
+    transition: none;
+  }
+}

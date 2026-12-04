@@ -1,7 +1,8 @@
 /**
  * Explicit conversion between a domain object and its table row (SPEC §6).
- * `fromRow` validates the result against the shared domain schema, so a row that was written
- * outside the mappers (or by an older version) fails loudly instead of leaking a bad shape.
+ * Both directions validate against the shared domain schema: `toRow` refuses a value that its own
+ * `fromRow` could not read back, and `fromRow` makes a row written outside the mappers (or by an
+ * older version) fail loudly instead of leaking a bad shape.
  */
 export interface RowMapper<Domain, Row> {
   toRow(value: Domain): Row;
@@ -16,13 +17,14 @@ export interface DomainSchema<Domain> {
 export function defineMapper<Domain, Row>(
   schema: DomainSchema<Domain>,
   convert: {
+    /** Receives the value after `schema.parse` has accepted it. */
     toRow(value: Domain): Row;
     /** Every domain field must be produced; values are checked by `schema.parse`. */
     fromRow(row: Row): { [K in keyof Domain]-?: unknown };
   },
 ): RowMapper<Domain, Row> {
   return Object.freeze({
-    toRow: (value: Domain): Row => convert.toRow(value),
+    toRow: (value: Domain): Row => convert.toRow(schema.parse(value)),
     fromRow: (row: Row): Domain => schema.parse(convert.fromRow(row)),
   });
 }

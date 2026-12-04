@@ -13,11 +13,41 @@ path = "src/lib.rs"
 name = "verdict-desktop"
 path = "src/main.rs"
 
+[features]
+# The end-to-end test build: bundled frontend (production origin and CSP), a hidden window,
+# WebView2 remote debugging on the port named by `VERDICT_E2E_CDP_PORT`, and data directory
+# overrides. Never enabled for a release.
+e2e = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "=2.8.0", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "=2.13.0", features = [] }
 tauri-plugin-dialog = "=2.9.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
+regex = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["sync", "rt", "macros", "time"] }
+
+# Tests only: finding the test process's parent (it must survive every containment kill).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp"] }

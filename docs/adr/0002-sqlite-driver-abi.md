@@ -1,6 +1,6 @@
 # ADR-0002: SQLite driver
 
-- Status: Accepted (pending Phase 0 CI verification)
+- Status: Accepted
 - Date: 2026-12-04
 
 ## Context
@@ -38,6 +38,29 @@ Use **`better-sqlite3`** with **`drizzle-orm/better-sqlite3`** and drizzle-kit m
 - 10 000 batched `run_events` inserts in WAL mode complete, plus a paginated read; the times are recorded here.
 
 The pinned versions (Node, `better-sqlite3`, `drizzle-orm`, `drizzle-kit`) are recorded here at the same time. If the verification fails, this ADR returns to "Proposed" and the alternatives below are measured.
+
+## Measurements
+
+Windows (local; three runs). Ubuntu installs and runs the same migrations and tests in CI on every pull request.
+
+Pinned versions:
+
+- Node 22.23.2 (win32-x64)
+- `better-sqlite3` 13.2.0 (bundled SQLite 3.54.1)
+- `drizzle-orm` 0.45.4
+- `drizzle-kit` 0.31.11
+
+Pragmas read back after open: `journal_mode = wal`, `foreign_keys = 1`, `busy_timeout = 5000`, `synchronous = NORMAL`.
+
+Timings (ms, three runs):
+
+| Step | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Open + migrate (15 tables) | 13.18 | 12.93 | 13.90 |
+| 10,000 batched inserts (20 transactions × 500) | 104.74 | 104.99 | 115.68 |
+| Paginated read (50 × 200) | 15.43 | 15.73 | 17.10 |
+
+Throughput: approximately 95,000 inserts/s.
 
 ## Alternatives (not chosen)
 
