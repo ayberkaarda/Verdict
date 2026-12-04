@@ -17,6 +17,8 @@ export default tseslint.config(
       '**/coverage/**',
       'target/**',
       'apps/desktop/src-tauri/**',
+      // Standalone demo apps with their own tooling.
+      'fixtures/**',
     ],
   },
   eslint.configs.recommended,
