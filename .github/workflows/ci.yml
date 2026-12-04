@@ -112,6 +112,10 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Evaluation (smoke)
+        timeout-minutes: 15
+        run: pnpm eval:smoke
+
   e2e:
     name: E2E (${{ matrix.os }})
     needs: ci
