@@ -204,13 +204,13 @@ describe('ProviderGate consent', () => {
     });
     expect(transport.calls).toEqual([]);
 
-    // A local model on the same endpoint needs nothing.
+    // A local model on the same endpoint needs nothing but one local listing to classify it.
     await drain(provider.streamStructured(request('qwen2.5-coder:7b')));
-    expect(transport.calls).toHaveLength(1);
+    expect(transport.calls.map((call) => call.method)).toEqual(['GET', 'POST']);
 
     consents.grant(OLLAMA_CLOUD_ORIGIN);
     await drain(provider.streamStructured(request('gpt-oss:120b-cloud')));
-    expect(transport.calls).toHaveLength(2);
+    expect(transport.calls).toHaveLength(3);
   });
 
   it('treats models the server reports as remote as cloud after listing', async () => {
