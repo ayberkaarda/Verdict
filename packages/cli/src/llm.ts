@@ -1,8 +1,10 @@
 // LLM options of `verdict run` (SPEC §3.5, §4.8, §11.1): `--planner <profile[:model]>` and
 // `--analyzer <profile[:model]>` override the roles stored by the desktop app, and
 // `--allow-cloud-provider <origin>` (repeatable) grants a cloud origin for this process only; in a
-// TTY a missing consent is asked. API keys come from the keyring entries the desktop app wrote or
-// from the environment variable the profile names, each bound to its origin; never from argv.
+// TTY a missing consent is asked. Only those grants count: a consent the desktop app stored never
+// lets a headless run send project data or read a key. API keys come from the keyring entries the
+// desktop app wrote or from the environment variable the profile names, each bound to its origin;
+// never from argv.
 import {
   cloudConsentText,
   createSecretStore,
@@ -18,6 +20,7 @@ import {
   type RoleSelection,
   type SecretStore,
 } from '@verdict/core';
+import { TEST_PASSWORD_VARIABLE, TEST_USERNAME_VARIABLE } from './auth.js';
 
 export interface LlmFlags {
   /** `--planner <profile[:model]>` */
@@ -40,7 +43,7 @@ export interface LlmIo {
   readonly stderr: NodeJS.WritableStream;
 }
 
-/** A process-wide consent set: `--allow-cloud-provider` origins plus TTY answers. */
+/** This invocation's consents: `--allow-cloud-provider` origins plus TTY answers. */
 class FlagConsents implements CloudConsentCheck {
   private readonly origins = new Set<string>();
 
@@ -70,6 +73,94 @@ export function parseRoleFlag(value: string): {
 }
 
 const yes = (answer: string): boolean => /^\s*y(?:es)?\s*$/i.test(answer);
+
+/**
+ * Why an `--allow-cloud-provider` value is refused, or null. The reasons are fixed texts: a value
+ * with embedded credentials or a key-bearing query must never be echoed back.
+ */
+function consentRefusal(value: string): string | null {
+  const text = value.trim();
+  if (!URL.canParse(text)) return 'not an absolute origin (give scheme://host[:port])';
+  const url = new URL(text);
+  if (url.username !== '' || url.password !== '') return 'an origin must not contain credentials';
+  if (url.protocol !== 'https:') return 'cloud providers must use https';
+  if ((url.pathname !== '/' && url.pathname !== '') || url.search !== '' || url.hash !== '') {
+    return 'give the origin only (scheme://host[:port]), without a path, query or fragment';
+  }
+  try {
+    parseConsentOrigin(text);
+    return null;
+  } catch {
+    return 'not a valid origin';
+  }
+}
+
+/** A rejected value as it may be shown: scheme and host only, everything else elided. */
+function redactedOrigin(value: string): string {
+  const text = value.trim();
+  if (!URL.canParse(text)) return '(the given value)';
+  const url = new URL(text);
+  const credentials = url.username !== '' || url.password !== '' ? '***@' : '';
+  const rest =
+    (url.pathname !== '/' && url.pathname !== '' ? '/…' : '') +
+    (url.search === '' ? '' : '?…') +
+    (url.hash === '' ? '' : '#…');
+  return `${url.protocol}//${credentials}${url.host}${rest}`;
+}
+
+/** Variables that commonly hold a model provider's API key. */
+const COMMON_KEY_VARIABLES = [
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'GROQ_API_KEY',
+  'OPENROUTER_API_KEY',
+  'MISTRAL_API_KEY',
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'TOGETHER_API_KEY',
+  'FIREWORKS_API_KEY',
+  'XAI_API_KEY',
+  'PERPLEXITY_API_KEY',
+  'COHERE_API_KEY',
+  'AZURE_OPENAI_API_KEY',
+  'OLLAMA_API_KEY',
+];
+
+/**
+ * The environment a managed launch inherits: `env` without any provider key variable (those the
+ * profiles name, `keyVariables`, and the common ones) and without the test credentials, compared
+ * case-insensitively. The values of dropped variables are never read.
+ */
+export function childEnvironment(
+  env: Readonly<Record<string, string | undefined>>,
+  keyVariables: readonly string[] = [],
+): Record<string, string> {
+  const drop = new Set(
+    [...COMMON_KEY_VARIABLES, ...keyVariables, TEST_USERNAME_VARIABLE, TEST_PASSWORD_VARIABLE].map(
+      (name) => name.toUpperCase(),
+    ),
+  );
+  const out: Record<string, string> = {};
+  for (const name of Object.keys(env)) {
+    if (drop.has(name.toUpperCase())) continue;
+    const value = env[name];
+    if (value !== undefined) out[name] = value;
+  }
+  return out;
+}
+
+/**
+ * Every environment variable a provider key may come from: the variable each profile names
+ * (built-in and custom), plus the common ones.
+ */
+export function providerKeyVariables(db: DatabaseService): string[] {
+  const profiles = new ProviderProfileStore(new DbSettingsStore(db), new InMemorySecretStore());
+  const named = profiles
+    .list()
+    .flatMap((profile) => (profile.apiKeyEnv === null ? [] : [profile.apiKeyEnv.name]));
+  return [...new Set([...COMMON_KEY_VARIABLES, ...named])];
+}
 
 async function openSecrets(io: LlmIo): Promise<SecretStore> {
   try {
@@ -120,18 +211,16 @@ export async function buildLlmStage(
 
   const consents = new FlagConsents();
   for (const origin of flags.allowCloudProvider ?? []) {
-    try {
-      consents.add(origin);
-    } catch (error) {
-      return {
-        error: `--allow-cloud-provider ${origin}: ${error instanceof Error ? error.message : String(error)}`,
-      };
+    const refusal = consentRefusal(origin);
+    if (refusal !== null) {
+      return { error: `--allow-cloud-provider ${redactedOrigin(origin)}: ${refusal}` };
     }
+    consents.add(origin);
   }
   const stage = createStoredLlmStage({
     db,
     secrets: () => openSecrets(io),
-    extraConsents: consents,
+    consents,
     env: io.env,
     roles: overrides,
     consentHint: (origin) => `run again with --allow-cloud-provider ${origin}`,

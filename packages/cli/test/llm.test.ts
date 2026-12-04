@@ -5,10 +5,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DbSettingsStore, InMemorySecretStore, ProviderProfileStore } from '@verdict/core';
+import {
+  CloudConsentStore,
+  DbSettingsStore,
+  InMemorySecretStore,
+  LlmCallBudget,
+  ProviderProfileStore,
+  type DefaultStagesOptions,
+} from '@verdict/core';
 import { RunEventSchema, type RunEvent, type RunSummary, type TestSpec } from '@verdict/shared';
 import {
+  buildAuthStage,
   buildLlmStage,
+  childEnvironment,
   openDataDirDatabase,
   parseRoleFlag,
   runCommand,
@@ -141,12 +150,14 @@ function stages(): RunStages {
 }
 
 /** A loopback Ollama stand-in answering calibration, plan and generate calls in NDJSON. */
-async function ollamaMock(): Promise<{
+async function ollamaMock(generated?: readonly unknown[]): Promise<{
   origin: string;
   bodies: string[];
+  authorizations: (string | undefined)[];
   close: () => Promise<void>;
 }> {
   const bodies: string[] = [];
+  const authorizations: (string | undefined)[] = [];
   const frame = (content: string, done = false): string =>
     `${JSON.stringify({
       model: MODEL,
@@ -165,6 +176,7 @@ async function ollamaMock(): Promise<{
         return;
       }
       bodies.push(body);
+      authorizations.push(req.headers.authorization);
       const parsed = JSON.parse(body) as { messages: { role: string; content: string }[] };
       const system = parsed.messages[0]?.content ?? '';
       let text: string;
@@ -183,6 +195,8 @@ async function ollamaMock(): Promise<{
             },
           ],
         });
+      } else if (generated !== undefined) {
+        text = JSON.stringify({ specs: generated });
       } else {
         text = JSON.stringify({
           specs: [
@@ -209,6 +223,7 @@ async function ollamaMock(): Promise<{
   return {
     origin: `http://127.0.0.1:${String(port)}`,
     bodies,
+    authorizations,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => {
@@ -256,13 +271,14 @@ function options(overrides: Partial<RunCommandOptions>): RunCommandOptions {
 }
 
 /** Adds a custom Ollama-adapter profile at `baseUrl` to the data dir's settings. */
-function addProfile(baseUrl: string, planner?: string): string {
+function addProfile(baseUrl: string, planner?: string, keyEnv?: string): string {
   const db = openDataDirDatabase(dataDir);
   try {
     const profiles = new ProviderProfileStore(new DbSettingsStore(db), new InMemorySecretStore());
     const profile = profiles.addCustom({ label: 'Mock Ollama', adapter: 'ollama', baseUrl });
     if (planner !== undefined)
       profiles.setRole('planner', { profileId: profile.id, model: planner });
+    if (keyEnv !== undefined) profiles.setEnvBinding(profile.id, keyEnv);
     return profile.id;
   } finally {
     db.close();
@@ -280,7 +296,7 @@ async function cli(
     stderr: err.stream,
     env: {},
     secrets: () => Promise.resolve(new InMemorySecretStore()),
-    engine: { stages: stages() },
+    ...(io.createStages === undefined ? { engine: { stages: stages() } } : {}),
     ...io,
   });
   const events = out
@@ -411,6 +427,227 @@ describe('verdict run: LLM options', () => {
       });
     } finally {
       db.close();
+    }
+  });
+});
+
+describe('verdict run: consents, keys and credentials stay with this invocation', () => {
+  it('ignores a consent the desktop app stored: no key is read and nothing is sent', async () => {
+    const db = openDataDirDatabase(dataDir);
+    try {
+      new CloudConsentStore(new DbSettingsStore(db)).grant('https://api.anthropic.com');
+      let keyringOpened = false;
+      const reads: string[] = [];
+      const env = new Proxy<Record<string, string | undefined>>(
+        { ANTHROPIC_API_KEY: ENV_KEY },
+        {
+          get(target, property, receiver) {
+            if (typeof property === 'string') reads.push(property);
+            return Reflect.get(target, property, receiver) as string | undefined;
+          },
+        },
+      );
+      const built = await buildLlmStage(
+        db,
+        { planner: 'anthropic:claude-haiku-4-5' },
+        {
+          env,
+          secrets: () => {
+            keyringOpened = true;
+            return Promise.resolve(new InMemorySecretStore());
+          },
+          stderr: capture().stream,
+        },
+      );
+      if (!('stage' in built) || built.stage === undefined) throw new Error('no stage');
+      expect(built.stage.missingConsents()).toEqual(['https://api.anthropic.com:443']);
+      const session = await built.stage.open({
+        budget: new LlmCallBudget(6),
+        onSecret: () => undefined,
+      });
+      expect(session.status).toBe('unavailable');
+      if (session.status === 'unavailable') {
+        expect(session.message).toContain('consent is required for https://api.anthropic.com:443');
+      }
+      expect(keyringOpened).toBe(false);
+      expect(reads).not.toContain('ANTHROPIC_API_KEY');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('never echoes a rejected --allow-cloud-provider value', async () => {
+    const values = [
+      'https://user:SECRETPW1@api.example.com',
+      'https://api.example.com/?key=SECRETQ2',
+      'https://api.example.com/#SECRETF3',
+      'http://api.example.com/v1/SECRETP4',
+      'not a url SECRETN5',
+    ];
+    const db = openDataDirDatabase(dataDir);
+    try {
+      for (const value of values) {
+        const built = await buildLlmStage(
+          db,
+          { planner: 'openai:gpt-5', allowCloudProvider: [value] },
+          { env: {}, stderr: capture().stream },
+        );
+        expect(built).toHaveProperty('error');
+        const text = 'error' in built ? built.error : '';
+        expect(text).toContain('--allow-cloud-provider');
+        expect(text).not.toMatch(/SECRET/);
+      }
+    } finally {
+      db.close();
+    }
+    const err = capture();
+    const code = await runCommand(
+      options({ allowCloudProvider: [values[1] ?? ''], planner: 'openai:gpt-5' }),
+      {
+        stdout: capture().stream,
+        stderr: err.stream,
+        env: {},
+        engine: { stages: stages() },
+      },
+    );
+    expect(code).toBe(2);
+    expect(err.text()).toContain('--allow-cloud-provider');
+    expect(err.text()).not.toMatch(/SECRET/);
+  });
+
+  it('keeps provider keys and test credentials out of the managed app environment', async () => {
+    const mock = await ollamaMock();
+    const KEY = 'mock-provider-key-0b9c8d7e6f5a';
+    try {
+      const id = addProfile(mock.origin, undefined, 'MOCK_LLM_KEY');
+      let launchEnv: DefaultStagesOptions['env'];
+      const { summary } = await cli(
+        { planner: `${id}:${MODEL}` },
+        {
+          env: {
+            MOCK_LLM_KEY: KEY,
+            OPENAI_API_KEY: 'sk-openai-not-for-the-app-1234567890',
+            anthropic_api_key: 'sk-ant-not-for-the-app-1234567890',
+            VERDICT_TEST_PASSWORD: 'Run-Password-4c1e9a',
+            KEEP_ME: 'yes',
+          },
+          createStages: (stageOptions) => {
+            launchEnv = stageOptions.env;
+            return stages();
+          },
+        },
+      );
+      expect(summary.llm?.status).toBe('ready');
+      // The provider got its key; the launched app gets none of the key variables.
+      expect(mock.authorizations).toContain(`Bearer ${KEY}`);
+      expect(launchEnv?.['KEEP_ME']).toBe('yes');
+      for (const name of [
+        'MOCK_LLM_KEY',
+        'OPENAI_API_KEY',
+        'anthropic_api_key',
+        'ANTHROPIC_API_KEY',
+        'VERDICT_TEST_PASSWORD',
+      ]) {
+        expect(launchEnv).not.toHaveProperty(name);
+      }
+      expect(JSON.stringify(launchEnv)).not.toContain(KEY);
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it('strips every configured and common key variable, whatever its case', () => {
+    const env = childEnvironment(
+      {
+        PATH: '/bin',
+        Groq_Api_Key: 'g',
+        GEMINI_API_KEY: 'x',
+        CUSTOM_GATEWAY_TOKEN: 't',
+        VERDICT_TEST_USERNAME: 'u',
+      },
+      ['CUSTOM_GATEWAY_TOKEN'],
+    );
+    expect(env).toEqual({ PATH: '/bin' });
+  });
+
+  it('reads test credentials from the environment and the login page from --login-spec', async () => {
+    const file = join(root, 'login.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        path: '/login',
+        username: { by: 'label', text: 'Email' },
+        password: { by: 'label', text: 'Password' },
+        successUrl: '/home',
+      }),
+    );
+    const env = { VERDICT_TEST_USERNAME: 'qa@example.test', VERDICT_TEST_PASSWORD: 'pw-123456' };
+    const built = await buildAuthStage({ loginSpec: file }, env);
+    if (!('stage' in built) || built.stage === undefined) throw new Error('no auth stage');
+    expect(built.stage.loginSpec).toMatchObject({ path: '/login', successUrl: '/home' });
+    await expect(built.stage.credentials.load()).resolves.toEqual({
+      username: 'qa@example.test',
+      password: 'pw-123456',
+    });
+    expect(built.stage.credentials.persistence).toBe('session');
+    // Credentials without --login-spec: the generator's login spec is used.
+    const generatedOnly = await buildAuthStage({}, env);
+    expect('stage' in generatedOnly && generatedOnly.stage?.loginSpec).toBeFalsy();
+    expect('stage' in generatedOnly && generatedOnly.stage !== undefined).toBe(true);
+    // No credentials: no login at all.
+    expect(await buildAuthStage({}, {})).toEqual({ stage: undefined });
+    // A broken file is refused without its content.
+    writeFileSync(file, '{"path": "https://evil.example/login", "password": "hunter2-SECRET"}');
+    const broken = await buildAuthStage({ loginSpec: file }, env);
+    expect(broken).toHaveProperty('error');
+    expect('error' in broken ? broken.error : '').not.toContain('SECRET');
+    expect(await buildAuthStage({ loginSpec: file }, {})).toHaveProperty('error');
+  });
+
+  it('skips a generated spec that needs a login when the login fails, without leaking the credentials', async () => {
+    const mock = await ollamaMock([
+      {
+        slug: 'account-settings',
+        title: 'Account settings show the profile',
+        category: 'navigation',
+        priority: 'p1',
+        requiresAuth: true,
+        steps: [
+          { action: 'goto', path: '/about' },
+          { action: 'expect_visible', target: { by: 'role', role: 'heading' } },
+        ],
+      },
+    ]);
+    const file = join(root, 'login.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        path: '/login',
+        username: { by: 'label', text: 'Email' },
+        password: { by: 'label', text: 'Password' },
+      }),
+    );
+    try {
+      const id = addProfile(mock.origin);
+      const { summary, events, stderr } = await cli(
+        { planner: `${id}:${MODEL}`, loginSpec: file },
+        {
+          env: { VERDICT_TEST_USERNAME: 'qa@example.test', VERDICT_TEST_PASSWORD: 'pw-SECRET-77' },
+        },
+      );
+      const finished = events.find(
+        (event) => event.type === 'test_finished' && event.testId === 'account-settings',
+      );
+      expect(finished?.type === 'test_finished' && finished.result).toMatchObject({
+        status: 'skipped',
+        errorMessage: expect.stringContaining('login failed') as unknown,
+      });
+      expect(summary.status).toBe('completed');
+      const output = JSON.stringify(events) + stderr + mock.bodies.join('');
+      expect(output).not.toContain('pw-SECRET-77');
+      expect(output).not.toContain('qa@example.test');
+    } finally {
+      await mock.close();
     }
   });
 });

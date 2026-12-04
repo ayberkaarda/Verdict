@@ -6,6 +6,7 @@ import {
   createDefaultStages,
   createEngineHandlers,
   realpathNative,
+  type DefaultStagesOptions,
   type EngineHandlerOptions,
   type SecretStore,
 } from '@verdict/core';
@@ -17,7 +18,8 @@ import {
   type WorkspaceTrustStatus,
 } from '@verdict/shared';
 import { openDataDirDatabase } from './db-check.js';
-import { buildLlmStage, type LlmFlags } from './llm.js';
+import { buildAuthStage } from './auth.js';
+import { buildLlmStage, childEnvironment, providerKeyVariables, type LlmFlags } from './llm.js';
 
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
 export type RunStages = NonNullable<EngineRunOptions['stages']>;
@@ -49,6 +51,11 @@ export interface RunCommandOptions {
   readonly allowCloudProvider?: readonly string[] | undefined;
   /** `--no-llm`: smoke tests only. */
   readonly noLlm?: boolean | undefined;
+  /**
+   * `--login-spec <path>`: the login page for specs that require authentication; the
+   * credentials come from VERDICT_TEST_USERNAME and VERDICT_TEST_PASSWORD.
+   */
+  readonly loginSpec?: string | undefined;
 }
 
 export interface RunCommandIo {
@@ -60,8 +67,13 @@ export interface RunCommandIo {
   readonly ask?: ((question: string) => Promise<string>) | undefined;
   /** Aborting (Ctrl+C) cancels the run. */
   readonly signal?: AbortSignal | undefined;
-  /** Where provider API keys may come from besides the keyring (the profile's variable). */
+  /**
+   * The process environment (default `process.env`): provider API keys besides the keyring and
+   * the test credentials are read from it, and managed launches inherit it without them.
+   */
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Builds the stages over this run's database and launch environment (tests). */
+  readonly createStages?: ((options: DefaultStagesOptions) => RunStages) | undefined;
   /** Opens the OS keyring for provider keys; default `createSecretStore()`. */
   readonly secrets?: (() => Promise<SecretStore>) | undefined;
   /** Overrides for tests and tuning (stages, budgets, workers). */
@@ -221,18 +233,25 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
       allowCloudProvider: options.allowCloudProvider,
       noLlm: options.noLlm,
     };
+    const env = io.env ?? process.env;
     const llm = await buildLlmStage(db, flags, {
-      env: io.env ?? process.env,
+      env,
       secrets: io.secrets,
       ask: io.ask,
       stderr,
     });
     if ('error' in llm) return fail(llm.error);
-    const baseStages = io.engine?.stages ?? createDefaultStages({ db });
-    const stages =
-      llm.stage === undefined || baseStages.llm !== undefined
-        ? baseStages
-        : { ...baseStages, llm: llm.stage };
+    const auth = await buildAuthStage({ loginSpec: options.loginSpec }, env);
+    if ('error' in auth) return fail(auth.error);
+    // The project's own processes get neither provider keys nor test credentials.
+    const launchEnv = childEnvironment(env, providerKeyVariables(db));
+    const baseStages =
+      io.engine?.stages ?? (io.createStages ?? createDefaultStages)({ db, env: launchEnv });
+    const stages = {
+      ...baseStages,
+      ...(llm.stage === undefined || baseStages.llm !== undefined ? {} : { llm: llm.stage }),
+      ...(auth.stage === undefined || baseStages.auth !== undefined ? {} : { auth: auth.stage }),
+    };
     const handlers = createEngineHandlers({
       db,
       runs: {
