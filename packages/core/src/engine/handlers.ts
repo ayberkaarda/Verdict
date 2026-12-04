@@ -11,6 +11,7 @@ import {
   RunRefusedError,
   type RunEventListener,
 } from '../orchestrator/run-orchestrator.js';
+import { createStoredLlmStage } from '../orchestrator/llm-stage.js';
 import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
@@ -28,11 +29,24 @@ export type EngineHandlers = Omit<Required<MethodHandlers>, 'engine.shutdown'>;
 /** `settings` key of the explicit setting that permits non-loopback attach URLs (SPEC §4.6). */
 export const ALLOW_NON_LOOPBACK_SETTING = 'attach.allowNonLoopback';
 
+/**
+ * The choice a front end offers when the LLM provider of a run cannot be used (SPEC §3.5):
+ * continue without a model (`true`), or stop the run (anything else).
+ */
+export interface LlmFallbackRequest {
+  readonly runId: string;
+  /** Why the provider cannot be used; redacted with the run's and the prompts' secrets. */
+  readonly message: string;
+}
+
 /** Configuration of the run and workspace-trust methods. */
 export interface EngineRunOptions {
   /** Evidence goes to `<dataDir>/runs/<runId>/`. */
   readonly dataDir: string;
-  /** Defaults to the real stages over this database (headless Chromium for the browser). */
+  /**
+   * Defaults to the real stages over this database (headless Chromium for the browser) with the
+   * LLM stage over the stored roles, consents and keys ({@link createEngineRunStages}).
+   */
   readonly stages?: RunStages;
   /**
    * Reuse of unidentified listeners and highlighted scripts; default: decline. A highlighted
@@ -40,6 +54,11 @@ export interface EngineRunOptions {
    * for (root and package `.env*` files, plus `extraSecrets`).
    */
   readonly confirm?: ConfirmationPort;
+  /**
+   * Asked once per run whose model provider cannot be used. Without it the run continues
+   * LLM-free and reports why (`summary.llm`, a skipped `planning` phase event).
+   */
+  readonly confirmLlmFallback?: (request: LlmFallbackRequest) => Promise<boolean>;
   /** The explicit non-loopback attach setting; default: the `attach.allowNonLoopback` setting. */
   readonly allowNonLoopback?: boolean;
   /** Receives every redacted run event (front ends forward them as `engine.event`). */
@@ -96,9 +115,7 @@ export interface EngineHandlerOptions {
   readonly providers?: EngineProviderOptions;
 }
 
-function secretsSource(
-  secrets: EngineProviderOptions['secrets'],
-): () => Promise<SecretStore> {
+function secretsSource(secrets: EngineProviderOptions['secrets']): () => Promise<SecretStore> {
   if (typeof secrets === 'function') {
     let store: Promise<SecretStore> | undefined;
     return () => (store ??= secrets());
@@ -106,6 +123,26 @@ function secretsSource(
   if (secrets !== undefined) return () => Promise.resolve(secrets);
   let store: Promise<SecretStore> | undefined;
   return () => (store ??= createSecretStore());
+}
+
+export interface EngineRunStagesOptions {
+  readonly db: DatabaseService;
+  /** The engine's keyring; opened on the first key lookup of a configured role only. */
+  readonly secrets: () => Promise<SecretStore>;
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * The stages of a desktop run: the real ones over this database, with planning and generation by
+ * the roles, consents and keys stored through `engine.providers.*` (SPEC §3.5, §4.8).
+ */
+export function createEngineRunStages(options: EngineRunStagesOptions): RunStages {
+  const { db, secrets, env } = options;
+  return createDefaultStages({
+    db,
+    ...(env === undefined ? {} : { env }),
+    llm: createStoredLlmStage({ db, secrets }),
+  });
 }
 
 function unavailable(): Promise<never> {
@@ -126,10 +163,18 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
   // started for. Over-redacting a prompt is harmless; the raw script still runs unchanged.
   const promptSecrets = new Set<string>(runs?.extraSecrets ?? []);
   const promptRedactor = () => createRedactor({ dynamicSecrets: [...promptSecrets] });
-  const orchestrator =
-    runs === undefined ? undefined : createOrchestrator(db, trust, runs, promptRedactor);
   const providerOptions = options.providers ?? {};
   const secrets = secretsSource(providerOptions.secrets);
+  const orchestrator =
+    runs === undefined
+      ? undefined
+      : createOrchestrator(db, trust, runs, promptRedactor, () =>
+          createEngineRunStages({
+            db,
+            secrets,
+            ...(runs.env === undefined ? {} : { env: runs.env }),
+          }),
+        );
   const providers = new ProviderService({
     settings: new DbSettingsStore(db),
     secrets,
@@ -195,6 +240,12 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
           // An unusable folder is refused by the orchestrator below.
         }
       }
+      // The fallback question names its run; the id exists once the run was accepted.
+      let accepted: (runId: string) => void = () => undefined;
+      const runId = new Promise<string>((resolve) => {
+        accepted = resolve;
+      });
+      const askFallback = runs?.confirmLlmFallback;
       try {
         const handle = await orchestrator.start(
           { target, mode, allowNonLoopback: allowNonLoopback() },
@@ -203,8 +254,19 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
           {
             confirmTrust: () => Promise.resolve(false),
             confirmNonLoopback: () => Promise.resolve(confirmNonLoopback === true),
+            ...(askFallback === undefined
+              ? {}
+              : {
+                  // The run redacted the message with its secrets; mask the prompts' ones too.
+                  confirmLlmFallback: async (message: string) =>
+                    askFallback({
+                      runId: await runId,
+                      message: promptRedactor().redact(message),
+                    }),
+                }),
           },
         );
+        accepted(handle.runId);
         const { onRunDone } = runs ?? {};
         if (onRunDone !== undefined) {
           void handle.done.then((summary) => {
@@ -290,14 +352,13 @@ function createOrchestrator(
   trust: WorkspaceTrustStore,
   runs: EngineRunOptions,
   promptRedactor: () => Redactor,
+  defaultStages: () => RunStages,
 ): RunOrchestrator {
   const orchestrator = new RunOrchestrator({
     db,
     dataDir: runs.dataDir,
     trust,
-    stages:
-      runs.stages ??
-      createDefaultStages({ db, ...(runs.env === undefined ? {} : { env: runs.env }) }),
+    stages: runs.stages ?? defaultStages(),
     ...(runs.confirm === undefined
       ? {}
       : { prompts: { confirm: redactingConfirm(runs.confirm, promptRedactor) } }),
