@@ -22,6 +22,17 @@ export interface WorkspaceSnapshot {
   readonly lockfileHash: string | null;
 }
 
+/** A lockfile is present but cannot be read as a regular file inside the workspace. */
+export class LockfileUnverifiableError extends Error {
+  override readonly name = 'LockfileUnverifiableError';
+  readonly code = 'lockfile_unverifiable';
+
+  constructor(lockfile: string, cause: unknown) {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    super(`the lockfile ${lockfile} cannot be verified inside the workspace: ${reason}`, { cause });
+  }
+}
+
 function sha256(data: string | Uint8Array): string {
   return createHash('sha256').update(data).digest('hex');
 }
@@ -53,10 +64,21 @@ export async function readWorkspaceSnapshot(paths: PathPolicy): Promise<Workspac
     }
   }
 
+  // Lockfiles are looked up by name among every root entry, links included: `listDir` leaves links
+  // out, and a linked lockfile must not look absent. `readBytes` follows the link only to a regular
+  // file inside the workspace; a present lockfile that cannot be read that way refuses the snapshot.
+  const rootEntries = new Map((await paths.readDir(root)).map((entry) => [entry.name, entry.kind]));
   const lockParts: string[] = [];
   for (const name of [...lockfiles.keys()].sort(compare)) {
-    if (!workspace.rootEntries.includes(name)) continue;
-    const bytes = await paths.readBytes(join(root, name), { maxBytes: MAX_LOCKFILE_BYTES });
+    const kind = rootEntries.get(name);
+    if (kind === undefined) continue;
+    let bytes: Buffer;
+    try {
+      if (kind !== 'file' && kind !== 'symlink') throw new Error('it is not a regular file');
+      bytes = await paths.readBytes(join(root, name), { maxBytes: MAX_LOCKFILE_BYTES });
+    } catch (error) {
+      throw new LockfileUnverifiableError(name, error);
+    }
     lockParts.push(`${name}:${sha256(bytes)}`);
   }
 
