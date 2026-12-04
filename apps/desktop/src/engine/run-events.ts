@@ -7,6 +7,8 @@
  * change to this file only. The enums already come from the shared domain model.
  */
 import type {
+  EndpointLocality,
+  LlmRole,
   LogLevel,
   PhaseEventStatus,
   RunMode,
@@ -18,6 +20,8 @@ import type {
 } from '@verdict/shared';
 
 export type {
+  EndpointLocality,
+  LlmRole,
   LogLevel,
   PhaseEventStatus,
   RunMode,
@@ -65,6 +69,34 @@ export interface HealthScore {
 
 export type RunOutcome = 'completed' | 'cancelled' | 'failed';
 
+/** The profile and model one LLM role uses in a run. */
+export interface LlmRoleUsage {
+  role: LlmRole;
+  profileId: string;
+  profileLabel: string;
+  model: string;
+  locality: EndpointLocality;
+  /** The model runs off this machine: the role shows the Cloud model badge. */
+  cloud: boolean;
+}
+
+/**
+ * The LLM side of a run (SPEC §3.5): `disabled` (no planner model), `ready`, or `unavailable`
+ * (the provider could not be used; the run continues without it and `message` says why).
+ */
+export interface RunLlmInfo {
+  status: 'disabled' | 'ready' | 'unavailable';
+  roles: LlmRoleUsage[];
+  /** True while any role uses a cloud model. */
+  cloudModel: boolean;
+  /** Redacted reason when the run continues without the LLM. */
+  message: string | null;
+  /** Model calls so far, by purpose (calibration and retries included). */
+  calls?: Record<string, number> | undefined;
+  /** Analysis slots left after planning and generation. */
+  analysisSlots?: number | undefined;
+}
+
 /** Why a run is partial. */
 export type PartialReason =
   'deadline' | 'startup' | 'cancelled' | 'crawl_failed' | 'crawl_budget' | 'run_budget';
@@ -96,11 +128,20 @@ export interface RunSummary {
   /** Deterministic diagnoses, for example why the app did not start. */
   diagnosis: string[];
   error: string | null;
+  /** Absent from runs without an LLM stage. */
+  llm?: RunLlmInfo | undefined;
 }
 
 /** The typed event bus of a run (SPEC §3.6). `llm_token` does not occur without a model. */
 export type RunEvent =
-  | { type: 'phase'; phase: RunPhase; status: PhaseEventStatus; elapsedMs: number }
+  | {
+      type: 'phase';
+      phase: RunPhase;
+      status: PhaseEventStatus;
+      elapsedMs: number;
+      /** On `planning` events: the run's LLM roles, the cloud badge, and why it is skipped. */
+      llm?: RunLlmInfo | undefined;
+    }
   | { type: 'log'; level: LogLevel; message: string }
   | {
       type: 'service_status';

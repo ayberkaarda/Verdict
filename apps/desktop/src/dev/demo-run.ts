@@ -8,6 +8,7 @@ import type {
   FindingSummary,
   HealthScore,
   RunEvent,
+  RunLlmInfo,
   RunSummary,
   RunTarget,
   TestPriority,
@@ -166,6 +167,33 @@ function summary(
 }
 
 /** The recorded run as timed events, sorted by time. */
+/** The demo's model roles: a local planner and a cloud analyzer (the Cloud model badge). */
+const DEMO_LLM: RunLlmInfo = {
+  status: 'ready',
+  roles: [
+    {
+      role: 'planner',
+      profileId: 'ollama',
+      profileLabel: 'Ollama (local)',
+      model: 'qwen2.5-coder:7b',
+      locality: 'local',
+      cloud: false,
+    },
+    {
+      role: 'analyzer',
+      profileId: 'anthropic',
+      profileLabel: 'Anthropic',
+      model: 'claude-sonnet-4-5',
+      locality: 'cloud',
+      cloud: true,
+    },
+  ],
+  cloudModel: true,
+  message: null,
+  calls: { calibrate: 1 },
+  analysisSlots: 3,
+};
+
 export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   const fixed = new Set(variant.fixed ?? []);
   const startedAt = variant.startedAt ?? 0;
@@ -324,7 +352,13 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       level: 'info',
       message: `plan requested after ${String(PLAN_AFTER_PAGES)} pages`,
     });
-    at(planAt, { type: 'phase', phase: 'planning', status: 'started', elapsedMs: planAt });
+    at(planAt, {
+      type: 'phase',
+      phase: 'planning',
+      status: 'started',
+      elapsedMs: planAt,
+      llm: DEMO_LLM,
+    });
     at(planDone, {
       type: 'log',
       level: 'info',
