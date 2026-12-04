@@ -20,3 +20,12 @@ export {
   type ProviderServiceOptions,
   type ProviderTransportFactory,
 } from './providers.js';
+export { EvidenceFiles, type EvidenceFile } from './evidence-files.js';
+export {
+  EVIDENCE_IMAGE_MAX_BYTES,
+  EVIDENCE_TEXT_MAX_CHARS,
+  EVIDENCE_TEXT_READ_BYTES,
+  RunHistory,
+  type RunHistoryOptions,
+  type RunListQuery,
+} from './history.js';
