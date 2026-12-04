@@ -10,7 +10,10 @@ export {
 export { FILL_REDACTION_MARKER } from './fill-secrets.js';
 export {
   ElementFingerprintSchema,
+  identifierKey,
+  isExactIdentifier,
   parseFingerprint,
+  sameIdentifier,
   type ElementFingerprint,
   type StepFingerprint,
 } from './fingerprint.js';
@@ -44,11 +47,13 @@ export {
   runSpecWithRetry,
   type RetriedSpecResult,
   type RetriedSpecStatus,
+  type RetryHooks,
   type RunnerFindingDraft,
 } from './retry.js';
 export {
   HEAL_SIMILARITY,
   healedSpec,
+  MAX_HEAL_CANDIDATES,
   type HealCandidate,
   type HealRecord,
   type LocatorUpdateNote,

@@ -334,6 +334,26 @@ describe('regression memory in runs', () => {
     );
   });
 
+  it('names the kept specs of the project in the generate prompt', async () => {
+    routeOllama(server, {});
+    await run({ llm: plannerOnly() });
+    const kept = new SpecStore(db).keptIdentities(new SpecStore(db).spec(specId(HOME)).projectId);
+    expect(kept.map((identity) => identity.slug)).toContain('about-team');
+
+    server.requests.length = 0;
+    routeOllama(server, {});
+    await run({ llm: plannerOnly() });
+    const generate = server.requests.filter((request) =>
+      request.body.includes('Generate functional browser tests'),
+    );
+    expect(generate.length).toBeGreaterThan(0);
+    const body = generate[0]?.body ?? '';
+    for (const identity of kept) {
+      expect(body).toContain(identity.slug);
+      expect(body).toContain(identity.title);
+    }
+  });
+
   it('shows a seeded fix and a seeded regression in the History diff of two runs', async () => {
     const broken = new Set([ABOUT]);
     const specResult = (slug: string): SpecResult =>
@@ -351,5 +371,60 @@ describe('regression memory in runs', () => {
     expect(diff.fixed.map((entry) => entry.slug)).toEqual([ABOUT]);
     expect(diff.newFailures.map((entry) => entry.slug)).toEqual([CONTACT]);
     expect(diff.stillFailing).toEqual([]);
+  });
+
+  it('keeps attempt 1 failure when the run stops during the retry', async () => {
+    const shot = 'runs/x/about/attempt-1.jpg';
+    const browser = fakeBrowser({ pages: site });
+    const control: { cancel?: () => void } = {};
+    const stage: BrowserStage = {
+      ...browser.stage,
+      async runSpecWithRetry(pool, spec, runOptions, hooks) {
+        const plain = await browser.stage.runSpec(pool, spec, runOptions);
+        if (spec.slug !== ABOUT) {
+          return { ...plain, attempts: 1, attemptResults: [plain], runnerFinding: null };
+        }
+        const first: SpecResult = {
+          ...fakeResult(spec.slug, 'failed', 'heading missing'),
+          evidence: [{ kind: 'screenshot', path: shot }],
+        };
+        hooks?.onFirstAttempt?.(first);
+        // Attempt 2 never finishes: the run is stopped while it is running.
+        control.cancel?.();
+        return new Promise<RetriedSpecResult>(() => undefined);
+      },
+    };
+    const orchestrator = new RunOrchestrator({
+      db,
+      dataDir: data.dir,
+      stages: fakeStages(stage).stages,
+      workers: 1,
+    });
+    const events: RunEvent[] = [];
+    const handle = await orchestrator.start(
+      { target: { kind: 'managed', projectPath: project.root } },
+      (event) => events.push(event),
+    );
+    control.cancel = () => {
+      handle.cancel();
+    };
+    await handle.done;
+
+    expect(finished(events, ABOUT)).toMatchObject({
+      status: 'failed',
+      errorMessage: 'heading missing',
+    });
+    const row = db.db
+      .select()
+      .from(testResults)
+      .where(and(eq(testResults.runId, handle.runId), eq(testResults.status, 'failed')))
+      .get();
+    expect(row).toMatchObject({ errorMessage: 'heading missing' });
+    const stored = db.db
+      .select()
+      .from(evidence)
+      .where(eq(evidence.ownerId, row?.id ?? ''))
+      .all();
+    expect(stored.map((item) => item.pathOrJson)).toEqual([shot]);
   });
 });

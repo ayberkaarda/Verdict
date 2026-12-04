@@ -15,6 +15,7 @@ import {
   type CrawlOptions,
   type CrawlResult,
   type RetriedSpecResult,
+  type RetryHooks,
   type RunnerFindingDraft,
   type RunSpecOptions,
   type SpecResult,
@@ -29,6 +30,7 @@ export type {
   CrawlOptions,
   CrawlResult,
   RetriedSpecResult,
+  RetryHooks,
   RunnerFindingDraft,
   RunSpecOptions,
   SpecResult,
@@ -50,12 +52,14 @@ export interface BrowserStage {
   runSpec(pool: BrowserPool, spec: TestSpec, options: StageRunSpecOptions): Promise<SpecResult>;
   /**
    * `runSpec` with the flaky retry (SPEC §9.1): a failure is retried once in a fresh context.
-   * Stages without it run every spec once.
+   * Stages without it run every spec once. `hooks.onFirstAttempt` receives attempt 1 as soon as
+   * it completes, before any retry starts.
    */
   runSpecWithRetry?(
     pool: BrowserPool,
     spec: TestSpec,
     options: StageRunSpecOptions,
+    hooks?: RetryHooks,
   ): Promise<RetriedSpecResult>;
 }
 
@@ -85,14 +89,21 @@ export function pageErrorCount(page: CrawledPage): number {
   );
 }
 
-/** Runs `spec` through the stage's retry when it has one, otherwise once. */
+/**
+ * Runs `spec` through the stage's retry when it has one, otherwise once. `hooks.onFirstAttempt`
+ * receives attempt 1 as soon as it completes either way.
+ */
 export async function runWithRetry(
   stage: BrowserStage,
   pool: BrowserPool,
   spec: TestSpec,
   options: StageRunSpecOptions,
+  hooks: RetryHooks = {},
 ): Promise<RetriedSpecResult> {
-  if (stage.runSpecWithRetry !== undefined) return stage.runSpecWithRetry(pool, spec, options);
+  if (stage.runSpecWithRetry !== undefined) {
+    return stage.runSpecWithRetry(pool, spec, options, hooks);
+  }
   const result = await stage.runSpec(pool, spec, options);
+  hooks.onFirstAttempt?.(result);
   return { ...result, attempts: 1, attemptResults: [result], runnerFinding: null };
 }

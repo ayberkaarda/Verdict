@@ -77,6 +77,7 @@ import {
   type RetriedSpecResult,
   type RunnerFindingDraft,
   type SharedStorageState,
+  type SpecResult,
 } from './browser-stage.js';
 import {
   BUDGETS,
@@ -431,6 +432,11 @@ interface QueuedSpec {
   readonly kept?: { readonly revisionId: string };
   /** The login's state, for a spec that requires authentication. */
   storageState?: SharedStorageState;
+  /**
+   * Attempt 1's failure, kept as soon as that attempt completes (SPEC §9.1): a retry the run
+   * interrupts records it instead of a skipped result.
+   */
+  firstFailure?: { readonly result: RetriedSpecResult; readonly baseUrl: string };
 }
 
 /** The one login of a run: not tried yet, in progress, done, or not possible (with why). */
@@ -1341,17 +1347,28 @@ class RunExecution {
     let failure: string | undefined;
     try {
       result = await raceAbort(
-        runWithRetry(this.init.orchestrator.stages.browser, onContext(pool, start), spec, {
-          baseUrl,
-          originSet: this.origins,
-          evidence,
-          redactor: this.redactor,
-          signal,
-          actionTimeoutMs: SMOKE_ACTION_TIMEOUT_MS,
-          testTimeoutMs: SMOKE_TEST_TIMEOUT_MS,
-          ...(item.storageState === undefined ? {} : { storageState: item.storageState }),
-          ...(healFingerprints.length === 0 ? {} : { healFingerprints }),
-        }),
+        runWithRetry(
+          this.init.orchestrator.stages.browser,
+          onContext(pool, start),
+          spec,
+          {
+            baseUrl,
+            originSet: this.origins,
+            evidence,
+            redactor: this.redactor,
+            signal,
+            actionTimeoutMs: SMOKE_ACTION_TIMEOUT_MS,
+            testTimeoutMs: SMOKE_TEST_TIMEOUT_MS,
+            ...(item.storageState === undefined ? {} : { storageState: item.storageState }),
+            ...(healFingerprints.length === 0 ? {} : { healFingerprints }),
+          },
+          {
+            onFirstAttempt: (first) => {
+              const kept = interruptedRetry(first);
+              if (kept !== null) item.firstFailure = { result: kept, baseUrl };
+            },
+          },
+        ),
         signal,
       );
     } catch (error) {
@@ -1361,6 +1378,11 @@ class RunExecution {
     start();
     item.settled = true;
     if (result === undefined) {
+      // A retry the run stopped (or that threw) never replaces attempt 1's failure.
+      if (item.firstFailure !== undefined) {
+        this.recordRun(item, revisionId, item.firstFailure.result, item.firstFailure.baseUrl);
+        return;
+      }
       this.recordResult(
         item,
         revisionId,
@@ -1369,6 +1391,16 @@ class RunExecution {
       );
       return;
     }
+    this.recordRun(item, revisionId, result, baseUrl);
+  }
+
+  /** Records a spec's (possibly retried) run with its evidence. */
+  private recordRun(
+    item: QueuedSpec,
+    revisionId: string,
+    result: RetriedSpecResult,
+    baseUrl: string,
+  ): void {
     this.recordResult(
       item,
       revisionId,
@@ -1514,10 +1546,18 @@ class RunExecution {
     return skipped;
   }
 
-  /** Records one spec that does not run as skipped; `false` when it already has a result. */
+  /**
+   * Records one spec that does not run (or finish) as skipped; `false` when it already has a
+   * result. A spec stopped during its retry keeps attempt 1's failure instead (SPEC §9.1).
+   */
   private skipItem(item: QueuedSpec, reason: string): boolean {
     if (item.settled) return false;
     item.settled = true;
+    const first = item.firstFailure;
+    if (first !== undefined) {
+      this.recordRun(item, this.revisionFor(item), first.result, first.baseUrl);
+      return false;
+    }
     this.recordResult(item, this.revisionFor(item), emptyResult('skipped', reason), []);
     return true;
   }
@@ -2375,6 +2415,22 @@ function runnerFinding(
         evidenceIds: ids.length > 0 ? ids : [`result:${resultId}`],
       };
     }),
+  };
+}
+
+/**
+ * Attempt 1 as the result of a retry that will not finish: only a failure the retry could
+ * replace is kept (a pass, a skip or a cancelled attempt has nothing to keep).
+ */
+function interruptedRetry(first: SpecResult): RetriedSpecResult | null {
+  if (first.status !== 'failed' && first.status !== 'timeout') return null;
+  if (first.cancelled || first.skipReason !== undefined) return null;
+  return {
+    ...first,
+    attempts: 1,
+    attemptResults: [first],
+    runnerFinding: null,
+    retryInterrupted: 'cancelled',
   };
 }
 
