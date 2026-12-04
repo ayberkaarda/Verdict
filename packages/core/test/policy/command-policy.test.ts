@@ -163,6 +163,7 @@ describe('Windows .cmd command-line serialisation', () => {
     }
   });
 
+  // Spawns child processes; CI runners need more than the 5 s default.
   it.runIf(isWindows)('runs through cmd.exe exactly as serialised', async () => {
     const dir = path.join(base, 'bin with spaces');
     const shim = await writeManager(dir, 'npm', 'opaque');
@@ -173,7 +174,7 @@ describe('Windows .cmd command-line serialisation', () => {
       encoding: 'utf8',
     });
     expect(result.stdout.trim()).toBe('ARGS:run build:prod');
-  });
+  }, 30_000);
 });
 
 describe('package-manager resolution', () => {

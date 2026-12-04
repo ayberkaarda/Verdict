@@ -148,6 +148,7 @@ describe('crawl', () => {
     expect(JSON.stringify(result)).not.toContain(SECRET);
   });
 
+  // Launches Chromium; CI runners need more than the 5 s default.
   it('masks the password field in the screenshot', async () => {
     const shot = byPath('/login').screenshotPath;
     expect(shot).not.toBeNull();
@@ -176,7 +177,7 @@ describe('crawl', () => {
     } finally {
       await context.close();
     }
-  });
+  }, 60_000);
 
   it('stops at maxPages', async () => {
     const limited = await crawl(pool, {

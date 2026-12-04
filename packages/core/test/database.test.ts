@@ -181,6 +181,7 @@ describe('migrations across processes', () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
+  // Spawns child processes; CI runners need more than the 5 s default.
   it('waits for a competing migrator instead of re-applying its migrations', async () => {
     dir = mkdtempSync(join(tmpdir(), 'verdict-db-lock-'));
     const filePath = join(dir, 'verdict.db');
