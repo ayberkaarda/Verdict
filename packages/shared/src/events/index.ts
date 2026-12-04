@@ -107,8 +107,19 @@ export const PageAxeCountsSchema = z.object({
 });
 export type PageAxeCounts = z.infer<typeof PageAxeCountsSchema>;
 
-/** Why a completed run is partial: global deadline or a startup that consumed its sub-budget. */
-export const PartialReasonValues = ['deadline', 'startup', 'cancelled'] as const;
+/**
+ * Why a run is partial: the global deadline, a startup that failed or consumed its sub-budget, a
+ * cancel, a crawl that failed or stopped at its sub-budget, or smoke tests skipped at the run
+ * budget.
+ */
+export const PartialReasonValues = [
+  'deadline',
+  'startup',
+  'cancelled',
+  'crawl_failed',
+  'crawl_budget',
+  'run_budget',
+] as const;
 export const PartialReasonSchema = z.enum(PartialReasonValues);
 export type PartialReason = z.infer<typeof PartialReasonSchema>;
 
