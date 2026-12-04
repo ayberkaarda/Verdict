@@ -20,7 +20,6 @@ import {
   type RoleSelection,
   type SecretStore,
 } from '@verdict/core';
-import { TEST_PASSWORD_VARIABLE, TEST_USERNAME_VARIABLE } from './auth.js';
 
 export interface LlmFlags {
   /** `--planner <profile[:model]>` */
@@ -108,58 +107,26 @@ function redactedOrigin(value: string): string {
   return `${url.protocol}//${credentials}${url.host}${rest}`;
 }
 
-/** Variables that commonly hold a model provider's API key. */
-const COMMON_KEY_VARIABLES = [
-  'OPENAI_API_KEY',
-  'ANTHROPIC_API_KEY',
-  'GROQ_API_KEY',
-  'OPENROUTER_API_KEY',
-  'MISTRAL_API_KEY',
-  'GEMINI_API_KEY',
-  'GOOGLE_API_KEY',
-  'DEEPSEEK_API_KEY',
-  'TOGETHER_API_KEY',
-  'FIREWORKS_API_KEY',
-  'XAI_API_KEY',
-  'PERPLEXITY_API_KEY',
-  'COHERE_API_KEY',
-  'AZURE_OPENAI_API_KEY',
-  'OLLAMA_API_KEY',
-];
+/** Variables Verdict reads or injects itself (test credentials and any later ones). */
+const VERDICT_VARIABLE_PREFIX = 'VERDICT_';
 
 /**
- * The environment a managed launch inherits: `env` without any provider key variable (those the
- * profiles name, `keyVariables`, and the common ones) and without the test credentials, compared
- * case-insensitively. The values of dropped variables are never read.
+ * The environment a managed launch inherits: `env` without Verdict's own `VERDICT_*` variables
+ * (the test credentials it reads, anything it injects), compared case-insensitively. Everything
+ * else is kept: the launched app is the user's own trusted project and sees the user's variables,
+ * provider keys included, exactly as it would when run by hand (SPEC §4.5, §11.1). Keys Verdict
+ * loads from the keyring are never put into any environment.
  */
 export function childEnvironment(
   env: Readonly<Record<string, string | undefined>>,
-  keyVariables: readonly string[] = [],
 ): Record<string, string> {
-  const drop = new Set(
-    [...COMMON_KEY_VARIABLES, ...keyVariables, TEST_USERNAME_VARIABLE, TEST_PASSWORD_VARIABLE].map(
-      (name) => name.toUpperCase(),
-    ),
-  );
   const out: Record<string, string> = {};
   for (const name of Object.keys(env)) {
-    if (drop.has(name.toUpperCase())) continue;
+    if (name.toUpperCase().startsWith(VERDICT_VARIABLE_PREFIX)) continue;
     const value = env[name];
     if (value !== undefined) out[name] = value;
   }
   return out;
-}
-
-/**
- * Every environment variable a provider key may come from: the variable each profile names
- * (built-in and custom), plus the common ones.
- */
-export function providerKeyVariables(db: DatabaseService): string[] {
-  const profiles = new ProviderProfileStore(new DbSettingsStore(db), new InMemorySecretStore());
-  const named = profiles
-    .list()
-    .flatMap((profile) => (profile.apiKeyEnv === null ? [] : [profile.apiKeyEnv.name]));
-  return [...new Set([...COMMON_KEY_VARIABLES, ...named])];
 }
 
 async function openSecrets(io: LlmIo): Promise<SecretStore> {

@@ -14,11 +14,12 @@ import {
 } from '@verdict/core';
 import {
   checkDatabase,
-  continueWithoutModel,
   databasePath,
   listTables,
   openDataDirDatabase,
   runEngine,
+  STDIO_LLM_FALLBACK,
+  warnNoFallbackAnswer,
 } from '@verdict/cli';
 
 let database: DatabaseService;
@@ -297,17 +298,50 @@ describe('db check', () => {
 });
 
 describe('engine stdio host: an unusable model provider', () => {
-  it('continues the run without a model and says so on stderr', async () => {
+  it('waits for the desktop answer and warns on stderr when none came before the deadline', () => {
     const stderr = new PassThrough();
     let text = '';
     stderr.on('data', (chunk: Buffer) => (text += chunk.toString('utf8')));
-    const answer = await continueWithoutModel(stderr)({
+    expect(STDIO_LLM_FALLBACK).toBe('answer');
+    warnNoFallbackAnswer(stderr)({
       runId: 'run-1',
       message: 'the planner provider Ollama (http://127.0.0.1:11434) cannot be used: refused',
+      remainingMs: 1_000,
     });
-    expect(answer).toBe(true);
     expect(text).toContain('run run-1');
     expect(text).toContain('cannot be used');
+    expect(text).toContain('no answer before the run deadline');
     expect(text).toContain('continuing without a model');
+  });
+
+  it('serves the fallback answer method over stdio', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const chunks: string[] = [];
+    stdout.on('data', (c: Buffer) => chunks.push(c.toString('utf8')));
+    const dir = mkdtempSync(join(tmpdir(), 'verdict-answer-'));
+    try {
+      const handlers = createEngineHandlers({
+        db: database,
+        runs: { dataDir: dir, confirmLlmFallback: STDIO_LLM_FALLBACK },
+      });
+      const done = runEngine({ stdin, stdout, stderr: new PassThrough(), handlers });
+      stdin.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'engine.run.llmFallback.answer',
+          params: { runId: 'no-such-run', proceed: true },
+        }) + '\n',
+      );
+      await done;
+      expect(JSON.parse(chunks.join('').trim())).toEqual({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { accepted: false },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

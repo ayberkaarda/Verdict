@@ -515,7 +515,7 @@ describe('verdict run: consents, keys and credentials stay with this invocation'
     expect(err.text()).not.toMatch(/SECRET/);
   });
 
-  it('keeps provider keys and test credentials out of the managed app environment', async () => {
+  it('keeps Verdict variables out of the managed app environment and the user ones as they are', async () => {
     const mock = await ollamaMock();
     const KEY = 'mock-provider-key-0b9c8d7e6f5a';
     try {
@@ -538,36 +538,39 @@ describe('verdict run: consents, keys and credentials stay with this invocation'
         },
       );
       expect(summary.llm?.status).toBe('ready');
-      // The provider got its key; the launched app gets none of the key variables.
+      // The provider got its key. The launched app is the user's own project: it sees the
+      // user's variables as it would when run by hand, but none that Verdict reads or injects.
       expect(mock.authorizations).toContain(`Bearer ${KEY}`);
       expect(launchEnv?.['KEEP_ME']).toBe('yes');
-      for (const name of [
-        'MOCK_LLM_KEY',
-        'OPENAI_API_KEY',
-        'anthropic_api_key',
-        'ANTHROPIC_API_KEY',
-        'VERDICT_TEST_PASSWORD',
-      ]) {
-        expect(launchEnv).not.toHaveProperty(name);
-      }
-      expect(JSON.stringify(launchEnv)).not.toContain(KEY);
+      expect(launchEnv?.['MOCK_LLM_KEY']).toBe(KEY);
+      expect(launchEnv?.['OPENAI_API_KEY']).toBe('sk-openai-not-for-the-app-1234567890');
+      expect(launchEnv?.['anthropic_api_key']).toBe('sk-ant-not-for-the-app-1234567890');
+      expect(launchEnv).not.toHaveProperty('VERDICT_TEST_PASSWORD');
+      expect(JSON.stringify(launchEnv)).not.toContain('Run-Password-4c1e9a');
     } finally {
       await mock.close();
     }
   });
 
-  it('strips every configured and common key variable, whatever its case', () => {
-    const env = childEnvironment(
-      {
-        PATH: '/bin',
-        Groq_Api_Key: 'g',
-        GEMINI_API_KEY: 'x',
-        CUSTOM_GATEWAY_TOKEN: 't',
-        VERDICT_TEST_USERNAME: 'u',
-      },
-      ['CUSTOM_GATEWAY_TOKEN'],
-    );
-    expect(env).toEqual({ PATH: '/bin' });
+  it('strips only VERDICT_* variables, whatever their case', () => {
+    const env = childEnvironment({
+      PATH: '/bin',
+      Groq_Api_Key: 'g',
+      GEMINI_API_KEY: 'x',
+      CUSTOM_GATEWAY_TOKEN: 't',
+      VERDICT_TEST_USERNAME: 'u',
+      verdict_test_password: 'p',
+      Verdict_Anything: 'v',
+      MY_VERDICT_FLAG: 'kept',
+      EMPTY: undefined,
+    });
+    expect(env).toEqual({
+      PATH: '/bin',
+      Groq_Api_Key: 'g',
+      GEMINI_API_KEY: 'x',
+      CUSTOM_GATEWAY_TOKEN: 't',
+      MY_VERDICT_FLAG: 'kept',
+    });
   });
 
   it('reads test credentials from the environment and the login page from --login-spec', async () => {

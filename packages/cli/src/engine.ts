@@ -1,5 +1,5 @@
 import type { Readable, Writable } from 'node:stream';
-import type { EngineHandlerOptions } from '@verdict/core';
+import type { LlmFallbackRequest } from '@verdict/core';
 import {
   FRAME_OVERSIZE,
   FrameDecoder,
@@ -23,18 +23,22 @@ export interface EngineIo {
   readonly signal?: AbortSignal;
 }
 
-type LlmFallbackHook = NonNullable<NonNullable<EngineHandlerOptions['runs']>['confirmLlmFallback']>;
+/**
+ * How the stdio host decides a run whose model provider cannot be used: the desktop shows the
+ * question and answers with `engine.run.llmFallback.answer`; the run waits at most until its
+ * deadline.
+ */
+export const STDIO_LLM_FALLBACK = 'answer';
 
 /**
- * The stdio host's answer when a run's model provider cannot be used: continue without a model
- * (Phase 1 smoke tests), with a warning on stderr. The message arrives redacted.
+ * The stdio host's warning when no answer came before the run's deadline and the run continues
+ * without a model (Phase 1 smoke tests). The message arrives redacted.
  */
-export function continueWithoutModel(stderr: Writable): LlmFallbackHook {
+export function warnNoFallbackAnswer(stderr: Writable): (request: LlmFallbackRequest) => void {
   return (request) => {
     stderr.write(
-      `engine: warning: run ${request.runId}: ${request.message}; continuing without a model (smoke tests only)\n`,
+      `engine: warning: run ${request.runId}: ${request.message}; no answer before the run deadline, continuing without a model (smoke tests only)\n`,
     );
-    return Promise.resolve(true);
   };
 }
 

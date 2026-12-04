@@ -19,7 +19,7 @@ import {
 } from '@verdict/shared';
 import { openDataDirDatabase } from './db-check.js';
 import { buildAuthStage } from './auth.js';
-import { buildLlmStage, childEnvironment, providerKeyVariables, type LlmFlags } from './llm.js';
+import { buildLlmStage, childEnvironment, type LlmFlags } from './llm.js';
 
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
 export type RunStages = NonNullable<EngineRunOptions['stages']>;
@@ -243,8 +243,8 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     if ('error' in llm) return fail(llm.error);
     const auth = await buildAuthStage({ loginSpec: options.loginSpec }, env);
     if ('error' in auth) return fail(auth.error);
-    // The project's own processes get neither provider keys nor test credentials.
-    const launchEnv = childEnvironment(env, providerKeyVariables(db));
+    // The project's own processes get the user's environment without Verdict's own variables.
+    const launchEnv = childEnvironment(env);
     const baseStages =
       io.engine?.stages ?? (io.createStages ?? createDefaultStages)({ db, env: launchEnv });
     const stages = {

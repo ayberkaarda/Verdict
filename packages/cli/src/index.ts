@@ -4,10 +4,10 @@ import { createEngineHandlers, ENGINE_VERSION } from '@verdict/core';
 import { ENGINE_EVENT_METHOD, encodeFrame, type RunEvent } from '@verdict/shared';
 import { redirectConsoleToStderr } from './console-guard.js';
 import { checkDatabase, openDataDirDatabase } from './db-check.js';
-import { continueWithoutModel, runEngine } from './engine.js';
+import { runEngine, STDIO_LLM_FALLBACK, warnNoFallbackAnswer } from './engine.js';
 import { defaultDataDir, runCommand } from './run.js';
 
-export { continueWithoutModel, runEngine, type EngineIo } from './engine.js';
+export { runEngine, STDIO_LLM_FALLBACK, warnNoFallbackAnswer, type EngineIo } from './engine.js';
 export { redirectConsoleToStderr } from './console-guard.js';
 export {
   checkDatabase,
@@ -28,7 +28,6 @@ export {
   buildLlmStage,
   childEnvironment,
   parseRoleFlag,
-  providerKeyVariables,
   type LlmFlags,
   type LlmIo,
 } from './llm.js';
@@ -116,9 +115,11 @@ export function createProgram(): Command {
             runs: {
               dataDir: options.dataDir,
               signal: runsStop.signal,
-              // Nobody can be asked over stdio yet: a run whose model provider cannot be used
-              // continues without a model, with a warning on stderr.
-              confirmLlmFallback: continueWithoutModel(process.stderr),
+              // A run whose model provider cannot be used waits for the desktop's answer
+              // (continue without a model, or stop); none before its deadline continues it,
+              // with a warning on stderr.
+              confirmLlmFallback: STDIO_LLM_FALLBACK,
+              onLlmFallbackTimeout: warnNoFallbackAnswer(process.stderr),
               onEvent: (event, seq, runId) => {
                 runs.onEvent(event, runId);
                 // Run events are JSON-RPC notifications; each frame is one write, so frames
