@@ -12,6 +12,11 @@ export interface ScriptedAnswer {
   readonly fail?: ProviderErrorCode;
   /** Awaited before the chunk with this index is emitted. */
   readonly pauseBefore?: { readonly index: number; readonly wait: Promise<void> };
+  /**
+   * Extra debited HTTP attempts inside this one call before the answer (an adapter that retries
+   * internally, for example a structured-output fallback). Each one is debited like a real send.
+   */
+  readonly extraAttempts?: number;
 }
 
 export interface SentRequest {
@@ -30,6 +35,8 @@ export class ScriptedProvider implements AIProvider {
   readonly origin = 'http://127.0.0.1:9';
   readonly sent: SentRequest[] = [];
   readonly attempts: number[] = [];
+  /** Every debited HTTP attempt, internal ones included. */
+  httpAttempts = 0;
   private readonly budget: LlmCallBudget;
   private readonly answers: ScriptedAnswer[];
 
@@ -45,10 +52,15 @@ export class ScriptedProvider implements AIProvider {
   streamStructured<T>(request: StructuredRequest<T>): StructuredStream {
     return createStructuredStream(async (emit) => {
       this.attempts.push(this.attempts.length + 1);
+      const answer: ScriptedAnswer = this.answers.shift() ?? { chunks: [], fail: 'http_status' };
+      for (let extra = 0; extra < (answer.extraAttempts ?? 0); extra += 1) {
+        this.budget.debit(request.purpose);
+        this.httpAttempts += 1;
+      }
       this.budget.debit(request.purpose);
+      this.httpAttempts += 1;
       const entry: SentRequest = { request, aborted: false };
       this.sent.push(entry);
-      const answer = this.answers.shift() ?? { chunks: [], fail: 'http_status' };
       for (const [index, chunk] of answer.chunks.entries()) {
         if (answer.pauseBefore?.index === index) await answer.pauseBefore.wait;
         await tick();

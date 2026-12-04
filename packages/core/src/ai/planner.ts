@@ -231,10 +231,37 @@ export async function streamCall<T>(
     ctx.onCallEnd?.(id);
   }
   const endedAt = monotonic();
-  // A request the gate refused or could not debit never left the process: no `ai_runs` row.
-  const sent = ctx.budget.used > usedBefore;
-  if (!sent || failure?.kind === 'budget' || failure?.kind === 'refused') {
+  // Every debit is one HTTP attempt that left the process; an adapter may send more than one per
+  // call (a structured-output fallback, a retry). A request the gate refused or could not debit
+  // never left: no `ai_runs` row.
+  const attempts = ctx.budget
+    .debits()
+    .slice(usedBefore)
+    .filter((debit) => debit.purpose === null || debit.purpose === call.purpose).length;
+  if (attempts === 0 || failure?.kind === 'budget' || failure?.kind === 'refused') {
     return { record: null, text, failure };
+  }
+  // The earlier attempts of this call get their own rows, each linked to the one before it; the
+  // last attempt carries the call's outcome.
+  let retryOf = call.retryOf;
+  for (let attempt = 1; attempt < attempts; attempt += 1) {
+    const earlier: LlmCallRecord = {
+      id: (ctx.newId ?? randomUUID)(),
+      purpose: call.purpose,
+      profileId: ctx.target.profileId,
+      providerOrigin: ctx.target.provider.origin,
+      model: ctx.target.model,
+      promptHash: call.promptHash,
+      inputTokens: null,
+      outputTokens: null,
+      usageReported: false,
+      latencyMs: 0,
+      tokensPerSec: null,
+      parseOk: false,
+      retryOf,
+    };
+    ctx.onRecord?.(earlier);
+    retryOf = earlier.id;
   }
   const throughput =
     text === ''
@@ -261,7 +288,7 @@ export async function streamCall<T>(
     latencyMs: Math.max(0, Math.round(endedAt - startedAt)),
     tokensPerSec: throughput?.tokensPerSec ?? null,
     parseOk: call.parseOk(text, failure),
-    retryOf: call.retryOf,
+    retryOf,
   };
   ctx.onRecord?.(record);
   return { record, text, failure };
@@ -304,6 +331,40 @@ export function projectContent(
   redactor: Redactor,
   maxInputTokens: number = DEFAULT_MAX_INPUT_TOKENS,
 ): string {
+  return inventoryWithin(context, redactor, Math.max(64, maxInputTokens));
+}
+
+/** What a prompt says when no inventory line fits its budget. */
+const INVENTORY_OMITTED = 'Inventory omitted (context budget)';
+
+/** The estimated tokens of a whole rendered prompt. */
+export function promptTokens(messages: readonly ChatMessage[]): number {
+  return estimateTokens(messages.map((message) => message.content).join('\n'));
+}
+
+/**
+ * Renders a prompt whose inventory gets what is left of `maxInputTokens` after everything else in
+ * the final rendered messages (templates, plan, titles), so the whole payload fits the budget
+ * (SPEC §3.5). `render` receives the inventory text.
+ */
+export function fitInventory(
+  context: PlanningContext,
+  redactor: Redactor,
+  maxInputTokens: number,
+  render: (inventory: string) => ChatMessage[],
+): ChatMessage[] {
+  const fixed = promptTokens(render(INVENTORY_OMITTED));
+  let budget = maxInputTokens - fixed;
+  for (let round = 0; round < 8 && budget > 0; round += 1) {
+    const messages = render(inventoryWithin(context, redactor, budget));
+    const over = promptTokens(messages) - maxInputTokens;
+    if (over <= 0) return messages;
+    budget -= over + 8;
+  }
+  return render(INVENTORY_OMITTED);
+}
+
+function inventoryWithin(context: PlanningContext, redactor: Redactor, budget: number): string {
   const head = [`Project: ${context.projectName ?? 'unknown'}`];
   const routes = [...new Set(context.routes)];
   const pages = context.pages.map(
@@ -320,7 +381,6 @@ export function projectContent(
   const redact = (text: string): string => redactor.redact(text);
   const out: string[] = head.map(redact);
   let tokens = estimateTokens(out.join('\n'));
-  const budget = Math.max(64, maxInputTokens);
   for (const section of sections) {
     const title = redact(section.title);
     out.push(title);
@@ -400,18 +460,23 @@ export class Planner {
   }
 
   /** The redacted messages of a plan call. */
-  messages(context: PlanningContext, redactor: Redactor, maxInputTokens?: number): ChatMessage[] {
-    return [
+  messages(
+    context: PlanningContext,
+    redactor: Redactor,
+    maxInputTokens: number = DEFAULT_MAX_INPUT_TOKENS,
+  ): ChatMessage[] {
+    // The budget covers the whole rendered prompt, templates included (SPEC §3.5).
+    return fitInventory(context, redactor, maxInputTokens, (inventory) => [
       { role: 'system', content: this.registry.render('planner.system', {}) },
       {
         role: 'user',
         content: this.registry.render('planner.user', {
           mode: context.mode,
           maxTests: context.maxTests,
-          projectContent: projectContent(context, redactor, maxInputTokens),
+          projectContent: inventory,
         }),
       },
-    ];
+    ]);
   }
 
   /**

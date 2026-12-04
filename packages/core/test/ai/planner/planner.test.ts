@@ -155,6 +155,38 @@ describe('Planner', () => {
   });
 });
 
+describe('Planner: accounting and context budget', () => {
+  it('records one ai_runs row per debited attempt, linked as retries', async () => {
+    // The adapter retried inside one call (for example a structured-output fallback): two debits.
+    const { budget, provider, records, options } = setup(6, [{ chunks: [PLAN], extraAttempts: 1 }]);
+    const outcome = await new Planner().plan(options);
+    expect(outcome.ok).toBe(true);
+    expect(provider.httpAttempts).toBe(2);
+    expect(budget.used).toBe(2);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({ purpose: 'plan', parseOk: false, retryOf: null });
+    expect(records[1]).toMatchObject({ purpose: 'plan', parseOk: true });
+    expect(records[1]?.retryOf).toBe(records[0]?.id);
+    expect(new Set(records.map((record) => record.id)).size).toBe(2);
+  });
+
+  it('keeps the whole rendered plan prompt within the input budget', () => {
+    const routes = Array.from(
+      { length: 3_000 },
+      (_, i) => `/section-${String(i)}/${'long-segment-'.repeat(8)}`,
+    );
+    const pages = routes.slice(0, 500).map((path) => ({
+      url: `http://localhost:3000${path}`,
+      title: 'A fairly long page title that takes up room in the inventory',
+      status: 200,
+    }));
+    const messages = new Planner().messages({ ...context, routes, pages }, redactor(), 1_500);
+    const total = estimateTokens(messages.map((message) => message.content).join('\n'));
+    expect(total).toBeLessThanOrEqual(1_500);
+    expect(messages[1]?.content).toContain('more omitted (context budget)');
+  });
+});
+
 describe('projectContent', () => {
   it('redacts as a whole and then fits the context budget', () => {
     const routes = Array.from({ length: 400 }, (_, i) => `/section-${String(i)}/item`);

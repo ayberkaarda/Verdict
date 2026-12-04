@@ -12,8 +12,10 @@ import { SpecRejectionReason, type SpecValidator } from '../testing/spec-validat
 import { AVG_SPEC_TOKENS } from './calibrator.js';
 import type { GenerationOverlap } from './capabilities.js';
 import {
-  projectContent,
+  DEFAULT_MAX_INPUT_TOKENS,
+  fitInventory,
   promptPairHash,
+  promptTokens,
   streamCall,
   type CallOutcome,
   type LlmCallContext,
@@ -41,8 +43,13 @@ export interface GenerateOptions extends LlmCallContext {
   /** Remembers accepted specs across the retry, so duplicates are dropped. */
   readonly validator: SpecValidator;
   readonly overlap: GenerationOverlap;
-  /** Called for each accepted spec as soon as it validates (at stream end when non-overlapped). */
-  readonly onSpec: (spec: GeneratedSpec) => void;
+  /**
+   * Called for each accepted spec as soon as it validates, so it is registered at once. `deferred`
+   * (non-overlapped mode): it may only run after {@link onRelease}.
+   */
+  readonly onSpec: (spec: GeneratedSpec, deferred: boolean) => void;
+  /** Non-overlapped mode: the stream ended; the deferred specs may run now. */
+  readonly onRelease?: () => void;
   /** Aborted by the global deadline or cancel: nothing more is handed out. */
   readonly fatal: AbortSignal;
   /** Allow the one debited retry after a recoverable failure. Default true. */
@@ -95,27 +102,53 @@ export class SpecGenerator {
     return promptPairHash(this.registry, 'generator.system', 'generator.user');
   }
 
-  /** The redacted messages of a generate call. */
+  /**
+   * The redacted messages of a generate call. The input budget covers the whole rendered prompt
+   * (SPEC §3.5): the inventory is cut first, then the accepted titles, and only then the plan.
+   */
   messages(
     options: Pick<GenerateOptions, 'context' | 'plan' | 'maxInputTokens'>,
     redactor: Redactor,
     existing: readonly { readonly slug: string; readonly title: string }[],
   ): ChatMessage[] {
-    return [
+    const maxInputTokens = options.maxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
+    const { context } = options;
+    const entries = existing.map(({ slug, title }) => ({ slug, title }));
+    const render = (
+      tests: readonly TestPlan['tests'][number][],
+      titles: readonly { readonly slug: string; readonly title: string }[],
+      inventory: string,
+    ): ChatMessage[] => [
       { role: 'system', content: this.registry.render('generator.system', {}) },
       {
         role: 'user',
         content: this.registry.render('generator.user', {
-          mode: options.context.mode,
-          maxTests: options.context.maxTests,
-          projectContent: projectContent(options.context, redactor, options.maxInputTokens),
-          plan: redactor.redact(JSON.stringify(options.plan)),
-          existingSpecs: redactor.redact(
-            JSON.stringify(existing.map(({ slug, title }) => ({ slug, title }))),
-          ),
+          mode: context.mode,
+          maxTests: context.maxTests,
+          projectContent: inventory,
+          plan: redactor.redact(JSON.stringify({ tests })),
+          existingSpecs: redactor.redact(JSON.stringify(titles)),
         }),
       },
     ];
+    const withInventory = (
+      tests: readonly TestPlan['tests'][number][],
+      titles: readonly { readonly slug: string; readonly title: string }[],
+    ): ChatMessage[] =>
+      fitInventory(context, redactor, maxInputTokens, (inventory) =>
+        render(tests, titles, inventory),
+      );
+    const fits = (messages: readonly ChatMessage[]): boolean =>
+      promptTokens(messages) <= maxInputTokens;
+
+    let messages = withInventory(options.plan.tests, entries);
+    if (fits(messages)) return messages;
+    // Even without inventory it is too large: keep as many accepted titles as fit, then plan items.
+    const titles = longestFitting(entries, (kept) => fits(withInventory(options.plan.tests, kept)));
+    messages = withInventory(options.plan.tests, titles);
+    if (fits(messages)) return messages;
+    const tests = longestFitting(options.plan.tests, (kept) => fits(withInventory(kept, [])));
+    return withInventory(tests, []);
   }
 
   async generate(options: GenerateOptions): Promise<GenerateResult> {
@@ -133,11 +166,11 @@ export class SpecGenerator {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (options.budget.remaining < 1 || options.signal.aborted) break;
       const stop = new AbortController();
-      const held: GeneratedSpec[] = [];
       const parser = new StreamingJsonParser({ key: 'specs' });
+      const deferred = options.overlap !== 'overlapped';
       const hand = (spec: GeneratedSpec): void => {
         if (options.fatal.aborted) return;
-        options.onSpec(spec);
+        options.onSpec(spec, deferred);
       };
       const onChunk = (text: string): void => {
         for (const value of parser.push(text)) {
@@ -152,8 +185,8 @@ export class SpecGenerator {
             continue;
           }
           accepted.push(result.spec);
-          if (options.overlap === 'overlapped') hand(result.spec);
-          else held.push(result.spec);
+          // Registered at once in either mode; non-overlapped execution waits for the release.
+          hand(result.spec);
           // Enough specs: stop paying for tokens nobody will run.
           if (accepted.length >= maxTests) stop.abort();
         }
@@ -173,9 +206,9 @@ export class SpecGenerator {
       });
       if (outcome.record !== null) calls.push(outcome.record);
       const documentOk = parser.end();
-      // Non-overlapped: the batch is validated as it arrives and queued once the stream ended.
+      // Non-overlapped: the batch was registered as it validated and runs once the stream ended.
       // Specs validated before a recoverable failure are kept in either mode.
-      for (const spec of held) hand(spec);
+      if (deferred && !options.fatal.aborted) options.onRelease?.();
 
       const stopped = stop.signal.aborted;
       failure =
@@ -190,4 +223,16 @@ export class SpecGenerator {
     }
     return { generated, accepted: accepted.length, rejected, calls, failure };
   }
+}
+
+/** The longest prefix of `items` that `fits` accepts (fewer items always fit better). */
+function longestFitting<T>(items: readonly T[], fits: (kept: readonly T[]) => boolean): T[] {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (fits(items.slice(0, middle))) low = middle;
+    else high = middle - 1;
+  }
+  return items.slice(0, low);
 }

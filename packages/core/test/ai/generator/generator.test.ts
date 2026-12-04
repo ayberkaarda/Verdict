@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { LlmCallBudget } from '../../../src/ai/budget.js';
+import { estimateTokens } from '../../../src/ai/calibrator.js';
 import { SpecGenerator, type GeneratedSpec } from '../../../src/ai/generator.js';
 import type { LlmCallRecord, PlanningContext, TestPlan } from '../../../src/ai/planner.js';
 import { SpecValidator } from '../../../src/testing/spec-validator.js';
@@ -98,13 +99,111 @@ describe('SpecGenerator', () => {
     expect(records[0]).toMatchObject({ purpose: 'generate', parseOk: true, retryOf: null });
   });
 
-  it('queues the batch only at the end in non-overlapped mode', async () => {
+  it('registers each spec as it validates but releases the batch only at the end in non-overlapped mode', async () => {
     const { order, options } = setup(6, [{ chunks: frames(A, B) }]);
-    await new SpecGenerator().generate({ ...options, overlap: 'non-overlapped' });
-    const firstSpec = order.findIndex((entry) => entry.startsWith('spec:'));
+    const deferred: boolean[] = [];
+    await new SpecGenerator().generate({
+      ...options,
+      overlap: 'non-overlapped',
+      onSpec: (generated, held) => {
+        order.push(`spec:${generated.slug}`);
+        deferred.push(held);
+      },
+      onRelease: () => order.push('release'),
+    });
     const lastText = order.map((entry) => entry.startsWith('text:')).lastIndexOf(true);
-    expect(firstSpec).toBeGreaterThan(lastText);
+    // Each acceptance is registered at once; execution waits for the release at stream end.
+    expect(order.indexOf('spec:home-heading')).toBeLessThan(lastText);
+    expect(order.indexOf('release')).toBeGreaterThan(lastText);
     expect(order.filter((entry) => entry.startsWith('spec:'))).toHaveLength(2);
+    expect(deferred).toEqual([true, true]);
+  });
+
+  it('keeps non-overlapped acceptances registered when the run stops mid-stream', async () => {
+    let release: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Opening, A, B arrive; the tail is held until the run is stopped.
+    const { specs, fatal, options } = setup(6, [
+      { chunks: frames(A, B, C), pauseBefore: { index: 3, wait: paused } },
+    ]);
+    let released = false;
+    const running = new SpecGenerator().generate({
+      ...options,
+      signal: fatal.signal,
+      overlap: 'non-overlapped',
+      onSpec: (generated) => {
+        specs.push(generated);
+        if (specs.length === 2) {
+          fatal.abort();
+          release();
+        }
+      },
+      onRelease: () => {
+        released = true;
+      },
+    });
+    await running;
+    expect(specs.map((s) => s.slug)).toEqual(['home-heading', 'about-team']);
+    expect(released).toBe(false);
+  });
+
+  it('records one row per debited attempt of a generate call', async () => {
+    const { budget, provider, records, options } = setup(6, [
+      { chunks: frames(A), extraAttempts: 2 },
+    ]);
+    await new SpecGenerator().generate(options);
+    expect(provider.httpAttempts).toBe(3);
+    expect(budget.used).toBe(3);
+    expect(records).toHaveLength(3);
+    expect(records.map((record) => record.parseOk)).toEqual([false, false, true]);
+    expect(records[1]?.retryOf).toBe(records[0]?.id);
+    expect(records[2]?.retryOf).toBe(records[1]?.id);
+  });
+
+  it('keeps the whole rendered generate prompt within the input budget for a large plan', () => {
+    const tests = Array.from({ length: 200 }, (_, i) => ({
+      title: `Planned test number ${String(i)} with a long descriptive title for the generator`,
+      category: 'navigation' as const,
+      priority: 'p1' as const,
+      entryPath: `/section-${String(i)}/a/rather/long/entry/path/that/keeps/going`,
+      goal: 'The page renders its main content, its navigation works, and no errors appear '.repeat(
+        3,
+      ),
+      requiresAuth: false,
+    }));
+    const routes = Array.from({ length: 2_000 }, (_, i) => `/inventory-${String(i)}/item`);
+    const existing = Array.from({ length: 60 }, (_, i) => ({
+      slug: `existing-spec-${String(i)}`,
+      title: `Existing spec ${String(i)} covering some behaviour`,
+    }));
+    const messages = new SpecGenerator().messages(
+      { context: { ...context, routes }, plan: { tests }, maxInputTokens: 6_000 },
+      redactor(),
+      existing,
+    );
+    const total = estimateTokens(messages.map((message) => message.content).join('\n'));
+    expect(total).toBeLessThanOrEqual(6_000);
+  });
+
+  it('truncates the inventory before the accepted titles', () => {
+    const routes = Array.from({ length: 3_000 }, (_, i) => `/inventory-${String(i)}/item`);
+    const existing = Array.from({ length: 40 }, (_, i) => ({
+      slug: `existing-spec-${String(i)}`,
+      title: `Existing spec ${String(i)}`,
+    }));
+    const messages = new SpecGenerator().messages(
+      { context: { ...context, routes }, plan, maxInputTokens: 6_000 },
+      redactor(),
+      existing,
+    );
+    const user = messages[1]?.content ?? '';
+    expect(
+      estimateTokens(messages.map((message) => message.content).join('\n')),
+    ).toBeLessThanOrEqual(6_000);
+    expect(user).toContain('more omitted (context budget)');
+    for (const entry of existing) expect(user).toContain(entry.slug);
   });
 
   it('keeps validated specs after a mid-stream failure and drops duplicates after the debited retry', async () => {
