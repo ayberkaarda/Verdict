@@ -152,7 +152,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            webkit2gtk-driver \
             build-essential \
             curl \
             wget \
@@ -162,6 +161,9 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             xvfb
+          # The WebDriver package was renamed in newer Ubuntu releases.
+          sudo apt-get install -y webkitgtk-webdriver || sudo apt-get install -y webkit2gtk-driver
+          command -v WebKitWebDriver
 
       - name: Install tauri-driver
         if: runner.os == 'Linux'
