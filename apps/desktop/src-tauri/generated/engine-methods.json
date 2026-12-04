@@ -1,6 +1,70 @@
 [
   {
+    "name": "engine.auth.credentials.clear",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.auth.credentials.get",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.auth.credentials.set",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.ping",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.calibration.get",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.consent.grant",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.consent.revoke",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.consent.status",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.list",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.models",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.recalibrate",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.removeKey",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.roles.get",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.roles.set",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.save",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.setKey",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.providers.test",
     "exposure": "renderer"
   },
   {
