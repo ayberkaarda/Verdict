@@ -1,6 +1,7 @@
 import { basename, join } from 'node:path';
 import { isReadme, htmlFrameworks, type PackageSnapshot, type ProjectSnapshot } from './snapshot.js';
 import type { LaunchPlan, LaunchService, ProjectAnalysis, RouteEntry } from './types.js';
+import { launchScript } from './workspace-detector.js';
 
 const launchPlans = new WeakMap<ProjectAnalysis, LaunchPlan>();
 const scriptName = /^[A-Za-z0-9_:][\w:.-]{0,99}$/;
@@ -69,9 +70,8 @@ function makeService(
   directory: string,
   snapshot: ProjectSnapshot,
   routes: RouteEntry[],
+  script = launchScript(pkg) ?? (directory === '' ? readmeScript(pkg) : undefined),
 ): LaunchService | undefined {
-  const script = pkg.scripts.has('dev') ? 'dev' : pkg.scripts.has('start') ? 'start' :
-    directory === '' ? readmeScript(pkg) : undefined;
   if (script === undefined) return undefined;
   const command = pkg.scripts.get(script);
   if (command === undefined) return undefined;
@@ -93,10 +93,13 @@ function makeService(
 export function recordLaunchPlan(analysis: ProjectAnalysis, snapshot: ProjectSnapshot): void {
   const root = snapshot.packages.get('');
   const rootService = root && makeService(root, '', snapshot, analysis.routes);
+  const launchScripts = snapshot.workspace.launchScripts;
   const children: LaunchService[] = [];
   for (const [directory, pkg] of snapshot.packages) {
-    if (directory === '' || pkg.frameworkDependencies.size === 0) continue;
-    const service = makeService(pkg, directory, snapshot, analysis.routes);
+    if (directory === '') continue;
+    const script = launchScripts?.get(directory);
+    if (launchScripts ? script === undefined : pkg.frameworkDependencies.size === 0) continue;
+    const service = makeService(pkg, directory, snapshot, analysis.routes, script);
     if (service) children.push(service);
   }
 
@@ -113,7 +116,7 @@ export function recordLaunchPlan(analysis: ProjectAnalysis, snapshot: ProjectSna
   }
 
   const services = [...children];
-  if (rootService && (services.length === 0 || root.frameworkDependencies.size > 0)) services.unshift(rootService);
+  if (!launchScripts && rootService && (services.length === 0 || root.frameworkDependencies.size > 0)) services.unshift(rootService);
   const names = new Set<string>();
   for (const service of services) {
     const base = service.name;

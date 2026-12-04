@@ -87,7 +87,7 @@ describe('detectWorkspace', () => {
     await expect(detectWorkspace(root, files)).resolves.toEqual({ kind: 'multi', packageManager: 'npm', workspaces: ['apps/web'] });
   });
 
-  it.each(['concurrently "npm run api" "npm run web"', 'npm-run-all --parallel dev:*', 'turbo run dev'])('uses the orchestration script %s', async (dev) => {
+  it.each(['concurrently "npm run api" "npm run web"', 'npm-run-all --parallel dev:*', 'turbo run dev build'])('uses the orchestration script %s', async (dev) => {
     const files = virtualFiles({
       'package.json': manifest({ name: 'root', scripts: { dev }, workspaces: ['apps/*'] }),
       'apps/web/package.json': manifest({ name: 'web', scripts: { dev: 'vite --port 3910' }, devDependencies: { vite: '*' } }),
@@ -170,6 +170,69 @@ describe('analyzeProject', () => {
         { name: 'api', cwd: join(root, 'apps/api'), command: { pm: 'npm', verb: 'start' }, expectedPort: 4100, healthPath: '/health', servesHtml: false },
         { name: 'web', cwd: join(root, 'apps/web'), command: { pm: 'npm', verb: 'run', script: 'dev' }, expectedPort: 5178, healthPath: '/', servesHtml: true },
       ],
+    });
+  });
+
+  it.each([
+    { dev: 'concurrently -k -n api,web "pnpm --dir api dev" "pnpm --dir web dev"' },
+    { dev: 'npm-run-all --parallel dev:*', 'dev:api': 'pnpm --dir api dev', 'dev:web': 'pnpm --dir web dev' },
+    { dev: 'turbo run dev' },
+  ])('plans separate workspace services for $dev', async (scripts) => {
+    const files = virtualFiles({
+      'package.json': manifest({ name: 'root', scripts, devDependencies: { vite: '*' } }),
+      'pnpm-workspace.yaml': 'packages:\n  - web\n  - api\n',
+      'web/package.json': manifest({ name: 'fixture-web', scripts: { dev: 'vite' }, devDependencies: { vite: '*' } }),
+      'api/package.json': manifest({ name: 'fixture-api', scripts: { dev: 'node server.js' }, dependencies: { express: '*' } }),
+      'api/server.js': [
+        "import express from 'express';",
+        'const app = express();',
+        "app.get('/health', (_req, res) => res.send('ok'));",
+        'app.listen(4100);',
+      ].join('\n'),
+    });
+    await expect(detectWorkspace(root, files)).resolves.toMatchObject({ kind: 'multi' });
+    expect(planLaunch(await analyzeProject(root, files))).toEqual({
+      kind: 'multi', entryService: 'fixture-web', services: [
+        { name: 'fixture-api', cwd: join(root, 'api'), command: { pm: 'pnpm', verb: 'run', script: 'dev' }, expectedPort: 4100, healthPath: '/health', servesHtml: false },
+        { name: 'fixture-web', cwd: join(root, 'web'), command: { pm: 'pnpm', verb: 'run', script: 'dev' }, expectedPort: 5173, healthPath: '/', servesHtml: true },
+      ],
+    });
+  });
+
+  it('uses the scripts named by root start and skips workspaces outside the fan-out', async () => {
+    const files = virtualFiles({
+      'package.json': manifest({ scripts: { start: 'concurrently "npm start -w api" "npm -w web run dev"' }, workspaces: ['api', 'web', 'lib'] }),
+      'api/package.json': manifest({ scripts: { dev: 'node watch.js', start: 'node server.js' } }),
+      'web/package.json': manifest({ scripts: { dev: 'vite' }, devDependencies: { vite: '*' } }),
+      'lib/package.json': '{}',
+    });
+    expect(planLaunch(await analyzeProject(root, files))).toMatchObject({
+      kind: 'multi', entryService: 'web', services: [
+        { name: 'api', command: { pm: 'npm', verb: 'start' } },
+        { name: 'web', command: { pm: 'npm', verb: 'run', script: 'dev' } },
+      ],
+    });
+  });
+
+  it.each([
+    { dev: 'concurrently "pnpm --dir api dev" "pnpm --dir web dev"', apiScripts: {} },
+    { dev: 'pnpm run setup && concurrently "pnpm --dir api dev" "pnpm --dir web dev"', apiScripts: { dev: 'node server.js' } },
+    { dev: 'concurrently "pnpm --dir api dev" "pnpm --dir web dev" "pnpm run setup"', apiScripts: { dev: 'node server.js' } },
+    { dev: 'turbo run dev', apiScripts: { dev: 'node server.js' }, turbo: '{"tasks":{"dev":{"dependsOn":["build"]}}}' },
+  ])('keeps root orchestration for $dev when it cannot launch every target directly', async ({ dev, apiScripts, turbo }) => {
+    const files = virtualFiles({
+      'package.json': manifest({ name: 'root', scripts: { dev, setup: 'node setup.js' } }),
+      'pnpm-workspace.yaml': 'packages:\n  - web\n  - api\n',
+      'api/package.json': manifest({ scripts: apiScripts, dependencies: { express: '*' } }),
+      'web/package.json': manifest({ scripts: { dev: 'vite' }, devDependencies: { vite: '*' } }),
+      ...(turbo !== undefined ? { 'turbo.json': turbo } : {}),
+    });
+    await expect(detectWorkspace(root, files)).resolves.toMatchObject({ kind: 'root-script' });
+    expect(planLaunch(await analyzeProject(root, files))).toEqual({
+      kind: 'root-script', entryService: 'root', services: [{
+        name: 'root', cwd: root, command: { pm: 'pnpm', verb: 'run', script: 'dev' },
+        expectedPort: 5173, healthPath: '/', servesHtml: true,
+      }],
     });
   });
 

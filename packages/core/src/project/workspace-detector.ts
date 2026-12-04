@@ -34,6 +34,13 @@ export interface WorkspaceSnapshot extends WorkspaceLayout {
   rootEntries: string[];
   files: Map<string, string>;
   packages: Map<string, PackageManifest>;
+  launchScripts: ReadonlyMap<string, LaunchScript> | undefined;
+}
+
+type LaunchScript = 'dev' | 'start';
+
+export function launchScript(pkg: PackageManifest): LaunchScript | undefined {
+  return pkg.scripts.has('dev') ? 'dev' : pkg.scripts.has('start') ? 'start' : undefined;
 }
 
 function manifest(value: Record<string, unknown> | undefined): PackageManifest {
@@ -102,6 +109,146 @@ export function orchestratesDev(command: string | undefined): boolean {
     command !== undefined &&
     /(?:^|[\s/\\"'])(?:concurrently|npm-run-all|run-p|run-s|turbo)(?=[\s"']|$)/.test(command)
   );
+}
+
+// Only split commands whose arguments can be read without shell expansion or operators.
+function commandWords(command: string): string[] {
+  const input = command.trim();
+  if (/[\r\n]/.test(input)) return [];
+  const matches = [...input.matchAll(/(?:^|\s+)(?:"([^"\\$`%]*)"|'([^'\\$`%]*)'|([\w@./,:=*+-]+))(?=\s|$)/g)];
+  if (matches.map(([word]) => word).join('') !== input) return [];
+  return matches.map(([, double, single, bare]) => double ?? single ?? bare ?? '');
+}
+
+function concurrentCommands(args: string[]): string[] | undefined {
+  const commands: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? '';
+    if (arg === '-k' || arg === '--kill-others' || arg === '--kill-others-on-fail') continue;
+    if (/^(?:-n|--names|-c|--prefix-colors)(?:=[\w.,-]+)?$/.test(arg)) {
+      if (!arg.includes('=')) {
+        index += 1;
+        if (!/^\w[\w.,-]*$/.test(args[index] ?? '')) return undefined;
+      }
+      continue;
+    }
+    if (arg.startsWith('-')) return undefined;
+    commands.push(arg);
+  }
+  return commands;
+}
+
+function findWorkspace(
+  packages: ReadonlyMap<string, PackageManifest>,
+  selector: string,
+  by: 'directory' | 'name' | 'either',
+): string | undefined {
+  const path = selector.replace(/^\.\//, '').replace(/\/$/, '');
+  const matches = [...packages].filter(([directory, pkg]) => directory !== '' &&
+    ((by !== 'name' && directory === path) || (by !== 'directory' && pkg.name === selector)));
+  return matches.length === 1 ? matches[0]?.[0] : undefined;
+}
+
+function resolveWorkspaceCommand(
+  command: string,
+  root: PackageManifest,
+  packages: ReadonlyMap<string, PackageManifest>,
+  aliases: ReadonlySet<string>,
+): readonly [string, LaunchScript] | undefined {
+  const words = commandWords(command);
+  if (words.some((word) => /\s/.test(word))) return undefined;
+  const invocation = words.join(' ');
+  const byDirectory = /^(?:pnpm (?:--dir|-C)|bun --cwd)(?:=| )(\S+) (?:run )?(dev|start)$/.exec(invocation);
+  const byName = /^(?:pnpm (?:--filter|-F)(?:=| )|yarn workspace )(\S+) (?:run )?(dev|start)$/.exec(invocation);
+  const npmPrefix = /^npm (--prefix|--workspace|-w)(?:=| )(\S+) (?:run (dev|start)|(start))$/.exec(invocation);
+  const npmSuffix = /^npm (?:run (dev|start)|(start)) (--prefix|--workspace|-w)(?:=| )(\S+)$/.exec(invocation);
+  const selector = byDirectory?.[1] ?? byName?.[1] ?? npmPrefix?.[2] ?? npmSuffix?.[4];
+  const script = byDirectory?.[2] ?? byName?.[2] ?? npmPrefix?.[3] ?? npmPrefix?.[4] ?? npmSuffix?.[1] ?? npmSuffix?.[2];
+  if (selector !== undefined && (script === 'dev' || script === 'start')) {
+    const usesDirectory = byDirectory !== null || (npmPrefix?.[1] ?? npmSuffix?.[3]) === '--prefix' || selector.startsWith('./');
+    const by = usesDirectory ? 'directory' : byName ? 'name' : 'either';
+    const directory = findWorkspace(packages, selector, by);
+    return directory !== undefined && packages.get(directory)?.scripts.has(script) ? [directory, script] : undefined;
+  }
+
+  const alias = /^(?:npm run|(?:pnpm|yarn|bun)(?: run)?) ([\w:.-]+)$/.exec(invocation)?.[1];
+  if (alias === undefined || aliases.has(alias) || root.scripts.has(`pre${alias}`) || root.scripts.has(`post${alias}`)) return undefined;
+  const next = root.scripts.get(alias);
+  return next === undefined ? undefined : resolveWorkspaceCommand(next, root, packages, new Set([...aliases, alias]));
+}
+
+function simpleTurboTask(config: string | undefined, script: LaunchScript): boolean {
+  if (config === undefined) return true;
+  const json = asRecord(parseJson(config));
+  if (!json) return false;
+  const tasks = asRecord(json['tasks'] ?? json['pipeline']);
+  return Object.entries(tasks ?? {}).every(([name, value]) => {
+    if (name === `//#${script}`) return false;
+    if (name !== script && !name.endsWith(`#${script}`)) return true;
+    const task = asRecord(value);
+    return task !== undefined && [task['dependsOn'], task['with']].every((list) =>
+      list === undefined || (Array.isArray(list) && list.length === 0));
+  });
+}
+
+async function workspaceLaunchScripts(
+  root: string,
+  deps: ProjectFiles,
+  files: Map<string, string>,
+  packages: ReadonlyMap<string, PackageManifest>,
+  pkg: PackageManifest,
+  script: LaunchScript,
+): Promise<ReadonlyMap<string, LaunchScript> | undefined> {
+  if (pkg.scripts.has(`pre${script}`) || pkg.scripts.has(`post${script}`)) return undefined;
+  const [runner, ...args] = commandWords(pkg.scripts.get(script) ?? '');
+  const targets = new Map<string, LaunchScript>();
+  if (runner === 'turbo') {
+    const [task, ...options] = args[0] === 'run' ? args.slice(1) : args;
+    if ((task !== 'dev' && task !== 'start') || !simpleTurboTask(files.get('turbo.json'), task)) return undefined;
+    const directories = new Set<string>();
+    for (let index = 0; index < options.length; index += 1) {
+      const option = options[index] ?? '';
+      if (option === '--parallel') continue;
+      const selector = option === '--filter' ? options[index + 1] : /^--filter=(.+)$/.exec(option)?.[1];
+      if (selector === undefined) return undefined;
+      const directory = findWorkspace(packages, selector, selector.startsWith('./') ? 'directory' : 'name');
+      if (directory === undefined) return undefined;
+      directories.add(directory);
+      if (option === '--filter') index += 1;
+    }
+    for (const directory of directories.size > 0 ? directories : packages.keys()) {
+      if (directory === '') continue;
+      if (!packages.get(directory)?.scripts.has(task)) return undefined;
+      if ((await listEntries(deps, root, directory)).includes('turbo.json')) {
+        const config = await readOptional(deps, join(root, directory, 'turbo.json'));
+        if (config !== undefined) files.set(relativeJoin(directory, 'turbo.json'), config);
+        if (!simpleTurboTask(config, task)) return undefined;
+      }
+      targets.set(directory, task);
+    }
+  } else {
+    let commands: string[] | undefined;
+    if (runner === 'concurrently') {
+      commands = concurrentCommands(args);
+    } else if (runner === 'run-p' || (runner === 'npm-run-all' && (args[0] === '--parallel' || args[0] === '-p'))) {
+      const patterns = runner === 'run-p' ? args : args.slice(1);
+      commands = [];
+      for (const pattern of patterns) {
+        if (!/^[\w:.*-]+$/.test(pattern) || pattern.startsWith('-')) return undefined;
+        const taskGlob = pattern.replaceAll(':', '/');
+        const matches = [...pkg.scripts.keys()].filter((name) => posix.matchesGlob(name.replaceAll(':', '/'), taskGlob));
+        if (matches.length === 0) return undefined;
+        commands.push(...matches.map((name) => `npm run ${name}`));
+      }
+    }
+    if (commands === undefined) return undefined;
+    for (const command of commands) {
+      const target = resolveWorkspaceCommand(command, pkg, packages, new Set([script]));
+      if (target === undefined || targets.has(target[0])) return undefined;
+      targets.set(...target);
+    }
+  }
+  return targets.size > 0 ? targets : undefined;
 }
 
 const globCharacters = /[*?[\]{}()]/;
@@ -192,7 +339,12 @@ export async function readWorkspace(root: string, deps: ProjectFiles): Promise<W
     packages.set(directory, manifest(asRecord(parseJson(text))));
   }
   let kind: LaunchPlan['kind'] = workspaces.length > 0 ? 'multi' : 'single';
-  if (orchestratesDev(rootPackage.scripts.get('dev'))) kind = 'root-script';
+  let launchScripts: ReadonlyMap<string, LaunchScript> | undefined;
+  const script = launchScript(rootPackage);
+  if (script !== undefined && orchestratesDev(rootPackage.scripts.get(script))) {
+    launchScripts = await workspaceLaunchScripts(root, deps, files, packages, rootPackage, script);
+    kind = launchScripts === undefined ? 'root-script' : launchScripts.size > 1 ? 'multi' : 'single';
+  }
   return {
     kind,
     packageManager: packageManager(rootEntries, rootJson?.['packageManager']),
@@ -200,6 +352,7 @@ export async function readWorkspace(root: string, deps: ProjectFiles): Promise<W
     rootEntries,
     files,
     packages,
+    launchScripts,
   };
 }
 
