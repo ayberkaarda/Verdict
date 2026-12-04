@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc -b",
-    "lint": "pnpm lint:ts && pnpm lint:rust",
+    "lint": "pnpm gen:check && pnpm lint:ts && pnpm lint:rust",
     "lint:ts": "eslint --max-warnings 0 .",
     "lint:rust": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings",
     "test": "pnpm test:ts && pnpm test:rust",
@@ -17,7 +17,9 @@
     "test:rust": "cargo test --workspace",
     "build": "tsc -b && pnpm --filter @verdict/desktop build:renderer && cargo build --workspace",
     "format": "prettier --write . && cargo fmt --all",
-    "format:check": "prettier --check . && cargo fmt --all --check"
+    "format:check": "prettier --check . && cargo fmt --all --check",
+    "gen": "node --experimental-strip-types packages/shared/scripts/gen-engine-methods.ts",
+    "gen:check": "node --experimental-strip-types packages/shared/scripts/gen-engine-methods.ts --check"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
