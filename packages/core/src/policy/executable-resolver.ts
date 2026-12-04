@@ -50,6 +50,11 @@ export type ResolvedPackageManager =
       readonly kind: 'cmd-shim';
       readonly pm: PackageManagerName;
       readonly shimPath: string;
+      /**
+       * Canonical absolute path of the verified external `node` an opaque shim may start; the
+       * launch environment makes cmd.exe find this one for a bare `node`.
+       */
+      readonly interpreter?: string;
     };
 
 /** A PATH candidate that was not used, with the reason (shown in diagnostics and tests). */
@@ -223,31 +228,69 @@ function isJavaScriptFile(file: string): boolean {
   return /\.(?:c|m)?js$/i.test(file);
 }
 
-/** Entry points referenced as `%~dp0\…` / `%dp0%\…` in an npm-style `.cmd` shim. */
-async function entriesFromShim(shimPath: string): Promise<string[]> {
+interface ShimReferences {
+  /** Entry points referenced as `%~dp0\…` / `%dp0%\…`, relative to the shim's directory. */
+  readonly entries: string[];
+  /** Quoted absolute drive paths the shim mentions. */
+  readonly absolute: string[];
+}
+
+/** Paths referenced by an npm-style `.cmd` shim. */
+async function referencesFromShim(shimPath: string): Promise<ShimReferences> {
   let text: string;
   try {
     text = await readFile(shimPath, 'utf8');
   } catch {
-    return [];
+    return { entries: [], absolute: [] };
   }
-  const found: string[] = [];
-  const pattern = /"(?:%~dp0|%dp0%)\\?([^"%]+\.(?:c|m)?js)"/gi;
-  for (const match of text.matchAll(pattern)) {
+  const entries: string[] = [];
+  for (const match of text.matchAll(/"(?:%~dp0|%dp0%)\\?([^"%]+\.(?:c|m)?js)"/gi)) {
     const relative = match[1];
-    if (relative !== undefined) found.push(relative.replaceAll('\\', '/'));
+    if (relative !== undefined) entries.push(relative.replaceAll('\\', '/'));
   }
-  return found;
+  const absolute: string[] = [];
+  for (const match of text.matchAll(/"([A-Za-z]:\\[^"%]*)"/g)) {
+    if (match[1] !== undefined) absolute.push(match[1]);
+  }
+  return { entries, absolute };
 }
 
-async function outsideFile(
-  candidate: string,
+type Candidate =
+  | { readonly kind: 'missing' }
+  /** Exists, but resolves into the workspace: it must never run, directly or through the shim. */
+  | { readonly kind: 'rejected' }
+  | { readonly kind: 'outside'; readonly path: string };
+
+async function checkCandidate(candidate: string, workspaceRoot: string): Promise<Candidate> {
+  if (isInsideRoot(workspaceRoot, candidate)) return { kind: 'rejected' };
+  if (!(await isRegularFile(candidate))) return { kind: 'missing' };
+  const canonical = await canonicalOrUndefined(candidate);
+  if (canonical === undefined) return { kind: 'missing' };
+  if (isInsideRoot(workspaceRoot, canonical)) return { kind: 'rejected' };
+  return { kind: 'outside', path: canonical };
+}
+
+function rejectedTarget(pm: PackageManagerName, target: string): PolicyViolationError {
+  return new PolicyViolationError(
+    'unsafe_shim_path',
+    `the ${pm} shim refers to ${path.basename(target)} inside the workspace; it is not run`,
+  );
+}
+
+/** First candidate outside the workspace; throws if any existing candidate resolves inside it. */
+async function firstOutside(
+  pm: PackageManagerName,
+  directory: string,
+  relatives: readonly string[],
   workspaceRoot: string,
 ): Promise<string | undefined> {
-  if (!(await isRegularFile(candidate))) return undefined;
-  const canonical = await canonicalOrUndefined(candidate);
-  if (canonical === undefined || isInsideRoot(workspaceRoot, canonical)) return undefined;
-  return canonical;
+  for (const relative of relatives) {
+    const candidate = path.join(directory, relative);
+    const checked = await checkCandidate(candidate, workspaceRoot);
+    if (checked.kind === 'rejected') throw rejectedTarget(pm, candidate);
+    if (checked.kind === 'outside') return checked.path;
+  }
+  return undefined;
 }
 
 /**
@@ -272,19 +315,23 @@ export async function resolvePackageManager(
   if (platform === 'win32') {
     if (/\.exe$/i.test(shimPath)) return { kind: 'executable', pm, shimPath, executable: shimPath };
     const directory = path.dirname(shimPath);
-    for (const relative of KNOWN_BINARIES[pm]) {
-      const binary = await outsideFile(path.join(directory, relative), root);
-      if (binary !== undefined) return { kind: 'executable', pm, shimPath, executable: binary };
+    // A target that resolves into the workspace fails the whole resolution: falling back to the
+    // shim would let cmd.exe run that same target.
+    const binary = await firstOutside(pm, directory, KNOWN_BINARIES[pm], root);
+    if (binary !== undefined) return { kind: 'executable', pm, shimPath, executable: binary };
+    const references = await referencesFromShim(shimPath);
+    for (const absolute of references.absolute) {
+      if ((await checkCandidate(absolute, root)).kind === 'rejected') throw rejectedTarget(pm, absolute);
     }
-    const entryCandidates = [...KNOWN_ENTRIES[pm], ...(await entriesFromShim(shimPath))];
-    for (const relative of entryCandidates) {
-      const entry = await outsideFile(path.join(directory, relative), root);
-      if (entry === undefined) continue;
-      const besideShim = await outsideFile(path.join(directory, 'node.exe'), root);
+    const entry = await firstOutside(pm, directory, [...KNOWN_ENTRIES[pm], ...references.entries], root);
+    if (entry !== undefined) {
+      const besideShim = await firstOutside(pm, directory, ['node.exe'], root);
       const node = besideShim ?? (await resolveNodeExecutable(options));
       return { kind: 'node-entry', pm, shimPath, node, entry };
     }
-    return { kind: 'cmd-shim', pm, shimPath };
+    // An opaque shim: whatever bare interpreter it starts must be a verified external one.
+    const interpreter = await resolveNodeExecutable(options);
+    return { kind: 'cmd-shim', pm, shimPath, interpreter };
   }
 
   // POSIX: npm and pnpm are usually links to a JavaScript file with a `node` shebang. Run it with
