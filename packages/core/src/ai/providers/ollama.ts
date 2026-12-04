@@ -1,7 +1,9 @@
 // OllamaProvider (SPEC §3.5): Ollama's native API. Structured output uses `/api/chat` with the
 // schema as `format`, streamed as NDJSON; models come from `/api/tags`; warm-up loads the model
 // with `keep_alive` and no completion. Throughput counters come from `eval_count` and
-// `eval_duration` (nanoseconds).
+// `eval_duration` (nanoseconds). Ollama's cloud service does not support structured outputs, so a
+// cloud-backed model gets no `format`: the schema goes into the system prompt and the caller
+// validates the answer with Zod. A `done_reason` of `length` is an incomplete answer.
 import { CapabilityTable } from '../capabilities.js';
 import type {
   AIProvider,
@@ -10,16 +12,18 @@ import type {
   StructuredStream,
   TokenUsage,
 } from '../provider.js';
-import { ProviderError, toProviderError } from './errors.js';
+import { ProviderError, streamError, toProviderError } from './errors.js';
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
-  DeltaCounter,
+  OverlapEvidence,
   ProviderTransport,
+  defaultMonotonic,
   httpStatusError,
+  registerProviderHttp,
   type ProviderOptions,
 } from './http.js';
-import { toProviderJsonSchema } from './json-schema.js';
+import { toProviderJsonSchema, withSchemaInSystemPrompt } from './json-schema.js';
 import { createStructuredStream } from './structured-stream.js';
 import { asCount, asRecord, decodeNdjson } from './wire.js';
 
@@ -28,6 +32,11 @@ export interface OllamaProviderOptions extends ProviderOptions {
   readonly keepAlive?: string | number;
   /** Total deadline of the warm-up request (model loading can be slow). Default 120 s. */
   readonly warmUpDeadlineMs?: number;
+  /**
+   * Whether a model runs on Ollama's cloud service, beyond what its name and this adapter's own
+   * listing say (the provider gate passes its persisted classification here).
+   */
+  readonly isCloudBacked?: (model: string) => boolean;
 }
 
 export const DEFAULT_OLLAMA_KEEP_ALIVE = '10m';
@@ -48,6 +57,7 @@ export class OllamaProvider implements AIProvider {
   readonly #transport: ProviderTransport;
   readonly #options: OllamaProviderOptions;
   readonly #capabilities: CapabilityTable;
+  readonly #cloudModels = new Set<string>();
 
   constructor(options: OllamaProviderOptions) {
     this.#options = options;
@@ -58,6 +68,7 @@ export class OllamaProvider implements AIProvider {
       options.getApiKey,
       (key) => ({ authorization: `Bearer ${key}` }),
     );
+    registerProviderHttp(this, options.http);
   }
 
   get origin(): string {
@@ -83,7 +94,10 @@ export class OllamaProvider implements AIProvider {
       const entry = asRecord(item);
       const name = entry?.['name'] ?? entry?.['model'];
       if (entry === null || typeof name !== 'string' || name === '') continue;
-      result.push({ id: name, cloudBacked: isOllamaCloudModel(name, entry) });
+      const cloudBacked = isOllamaCloudModel(name, entry);
+      if (cloudBacked) this.#cloudModels.add(name);
+      else this.#cloudModels.delete(name);
+      result.push({ id: name, cloudBacked });
     }
     return result;
   }
@@ -99,21 +113,34 @@ export class OllamaProvider implements AIProvider {
       idleTimeoutMs: this.#options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
     });
     const error = asRecord(body)?.['error'];
-    if (typeof error === 'string') throw new ProviderError('stream_error', error);
+    if (typeof error === 'string') throw streamError();
+  }
+
+  #isCloudBacked(model: string): boolean {
+    return (
+      isOllamaCloudModel(model) ||
+      this.#cloudModels.has(model) ||
+      this.#options.isCloudBacked?.(model) === true
+    );
   }
 
   streamStructured<T>(request: StructuredRequest<T>): StructuredStream {
     return createStructuredStream(async (emit) => {
       const options: Record<string, number> = { temperature: request.temperature ?? 0 };
       if (request.maxOutputTokens !== undefined) options['num_predict'] = request.maxOutputTokens;
+      const schema = toProviderJsonSchema(request.schema);
+      const cloud = this.#isCloudBacked(request.model);
+      const messages = cloud
+        ? withSchemaInSystemPrompt(request.messages, schema)
+        : request.messages;
       const result = await this.#transport.send({
         path: '/api/chat',
         method: 'POST',
         body: {
           model: request.model,
-          messages: request.messages.map((m) => ({ role: m.role, content: m.content })),
+          messages: messages.map((m) => ({ role: m.role, content: m.content })),
           stream: true,
-          format: toProviderJsonSchema(request.schema),
+          ...(cloud ? {} : { format: schema }),
           options,
           keep_alive: this.#keepAlive,
         },
@@ -123,21 +150,25 @@ export class OllamaProvider implements AIProvider {
       });
       if (!result.ok) throw httpStatusError(result.status, result.text);
 
-      const counter = new DeltaCounter();
+      const evidence = new OverlapEvidence(
+        request.purpose,
+        this.#options.monotonic ?? defaultMonotonic,
+      );
       let usage: TokenUsage | null = null;
+      let doneReason: unknown = null;
       try {
         for await (const line of decodeNdjson(result.response.body)) {
           const record = asRecord(line);
           if (record === null) continue;
-          const error = record['error'];
-          if (typeof error === 'string') throw new ProviderError('stream_error', error);
+          if (typeof record['error'] === 'string') throw streamError();
           const content = asRecord(record['message'])?.['content'];
           if (typeof content === 'string' && content !== '') {
-            counter.add(content);
+            evidence.add(content);
             emit(content);
           }
           if (record['done'] === true) {
             const duration = asCount(record['eval_duration']);
+            doneReason = record['done_reason'];
             usage = {
               inputTokens: asCount(record['prompt_eval_count']),
               outputTokens: asCount(record['eval_count']),
@@ -156,7 +187,10 @@ export class OllamaProvider implements AIProvider {
       if (usage === null) {
         throw new ProviderError('incomplete', 'The stream ended before the final message');
       }
-      const incremental = counter.incremental();
+      if (doneReason === 'length') {
+        throw new ProviderError('incomplete', 'The model stopped at its output token limit');
+      }
+      const incremental = evidence.incremental();
       if (incremental !== null) {
         this.#capabilities.record(this.#options.profile, request.model, {
           incrementalStreaming: incremental,

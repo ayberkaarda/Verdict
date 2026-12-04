@@ -12,6 +12,7 @@ import {
   OllamaProvider,
   OpenAICompatibleProvider,
   STRUCTURED_TOOL_DESCRIPTION,
+  openAiStrictSchema,
   toProviderJsonSchema,
   type ApiKeyGetter,
   type JsonSchema,
@@ -126,7 +127,7 @@ export const HARNESSES: readonly ProviderHarness[] = [
       temperature: 0,
       response_format: {
         type: 'json_schema',
-        json_schema: { name: 'verdict_generate', strict: true, schema },
+        json_schema: { name: 'verdict_generate', strict: true, schema: openAiStrictSchema(schema) },
       },
       stream_options: { include_usage: true },
       max_tokens: 4096,

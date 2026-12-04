@@ -214,7 +214,9 @@ describe.each(HARNESSES)('$name contract', (harness) => {
       code: 'http_status',
       status: 500,
     });
-    expect((consumed.error as Error).message).toContain('model crashed');
+    // Provider-controlled text never reaches the message; the status does.
+    expect((consumed.error as Error).message).toContain('500');
+    expect((consumed.error as Error).message).not.toContain('model crashed');
   });
 
   it('lists models', async () => {
