@@ -1,9 +1,51 @@
+import { eq } from 'drizzle-orm';
 import type { MethodHandlers } from '@verdict/shared';
 import type { DatabaseService } from '../db/database.js';
+import { settings } from '../db/schema.js';
+import type { PhaseBudgets } from '../orchestrator/budgets.js';
+import {
+  RunOrchestrator,
+  RunRefusedError,
+  type RunEventListener,
+} from '../orchestrator/run-orchestrator.js';
+import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
+import type { ConfirmationPort } from '../policy/confirmation.js';
+import { PathPolicy } from '../policy/path-policy.js';
+import { createRedactor } from '../security/redactor.js';
+import { buildLaunchPreview } from '../trust/launch-preview.js';
+import { TrustChangedError, WorkspaceTrustStore } from '../trust/trust-store.js';
+import { readDotEnvSecrets } from '../orchestrator/run-helpers.js';
 import { ENGINE_VERSION } from '../version.js';
 
 /** The contract methods core answers. `engine.shutdown` is lifecycle and stays with the host. */
 export type EngineHandlers = Omit<Required<MethodHandlers>, 'engine.shutdown'>;
+
+/** `settings` key of the explicit setting that permits non-loopback attach URLs (SPEC §4.6). */
+export const ALLOW_NON_LOOPBACK_SETTING = 'attach.allowNonLoopback';
+
+/** Configuration of the run and workspace-trust methods. */
+export interface EngineRunOptions {
+  /** Evidence goes to `<dataDir>/runs/<runId>/`. */
+  readonly dataDir: string;
+  /** Defaults to the real stages over this database (headless Chromium for the browser). */
+  readonly stages?: RunStages;
+  /** Reuse of unidentified listeners and highlighted scripts; default: decline. */
+  readonly confirm?: ConfirmationPort;
+  /** The explicit non-loopback attach setting; default: the `attach.allowNonLoopback` setting. */
+  readonly allowNonLoopback?: boolean;
+  /** Receives every redacted run event (front ends forward them as `engine.event`). */
+  readonly onEvent?: RunEventListener;
+  /** Aborting cancels every active run (engine shutdown). */
+  readonly signal?: AbortSignal;
+  /** Environment for package-manager resolution. Default `process.env`. */
+  readonly env?: NodeJS.ProcessEnv;
+  readonly workers?: number;
+  /** Values masked in addition to the patterns and `.env` values. */
+  readonly extraSecrets?: readonly string[];
+  /** Budget overrides (tests, tuning). */
+  readonly totalMs?: number;
+  readonly phaseBudgets?: Partial<PhaseBudgets>;
+}
 
 export interface EngineHandlerOptions {
   /** The open, migrated database the engine serves from. */
@@ -12,6 +54,12 @@ export interface EngineHandlerOptions {
   readonly engineVersion?: string;
   /** Clock for `receivedAt`; defaults to `Date.now`. */
   readonly now?: () => number;
+  /** Run and workspace-trust methods; without it they answer with an error. */
+  readonly runs?: EngineRunOptions;
+}
+
+function unavailable(): Promise<never> {
+  return Promise.reject(new Error('runs are not available in this engine'));
 }
 
 /**
@@ -19,10 +67,31 @@ export interface EngineHandlerOptions {
  * proves the engine reached core and that core can read its migrated schema.
  */
 export function createEngineHandlers(options: EngineHandlerOptions): EngineHandlers {
-  const { db } = options;
+  const { db, runs } = options;
   const engineVersion = options.engineVersion ?? ENGINE_VERSION;
   const now = options.now ?? Date.now;
   const schemaProbe = db.sqlite.prepare('SELECT count(*) AS n FROM "__drizzle_migrations"');
+  const trust = new WorkspaceTrustStore(db);
+  const orchestrator = runs === undefined ? undefined : createOrchestrator(db, trust, runs);
+
+  const allowNonLoopback = (): boolean => {
+    const row = db.db
+      .select({ value: settings.valueJson })
+      .from(settings)
+      .where(eq(settings.key, ALLOW_NON_LOOPBACK_SETTING))
+      .get();
+    return runs?.allowNonLoopback ?? row?.value === 'true';
+  };
+
+  const trustStatus = async (path: string) => {
+    const paths = await PathPolicy.create(path);
+    const redactor = createRedactor({ dynamicSecrets: await readDotEnvSecrets(paths) });
+    return trust.status(path, {
+      redact: (text) => redactor.redact(text),
+      preview: (policy) =>
+        buildLaunchPreview(policy, { db, ...(runs?.env === undefined ? {} : { env: runs.env }) }),
+    });
+  };
 
   return {
     'engine.ping': ({ message }) => {
@@ -35,5 +104,76 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       }
       return Promise.resolve({ message, engineVersion, receivedAt });
     },
+
+    'engine.run.start': async ({ target, mode, confirmNonLoopback }) => {
+      if (orchestrator === undefined) return unavailable();
+      try {
+        const handle = await orchestrator.start(
+          { target, mode, allowNonLoopback: allowNonLoopback() },
+          undefined,
+          // Trust is granted only through engine.workspace.trust, after the prompt.
+          {
+            confirmTrust: () => Promise.resolve(false),
+            confirmNonLoopback: () => Promise.resolve(confirmNonLoopback === true),
+          },
+        );
+        return { ok: true as const, runId: handle.runId };
+      } catch (error) {
+        if (error instanceof RunRefusedError) {
+          return { ok: false as const, code: error.code, message: error.message };
+        }
+        throw error;
+      }
+    },
+
+    'engine.run.cancel': ({ runId }) => {
+      if (orchestrator === undefined) return unavailable();
+      return Promise.resolve({ cancelled: orchestrator.cancel(runId) });
+    },
+
+    'engine.workspace.trustStatus': ({ path }) => {
+      if (orchestrator === undefined) return unavailable();
+      return trustStatus(path);
+    },
+
+    'engine.workspace.trust': async ({ path, scriptsHash, lockfileHash }) => {
+      if (orchestrator === undefined) return unavailable();
+      try {
+        await trust.grant(path, { scriptsHash, lockfileHash });
+      } catch (error) {
+        // The folder changed since the prompt: record nothing and show the fresh status.
+        if (!(error instanceof TrustChangedError)) throw error;
+      }
+      return trustStatus(path);
+    },
   };
+}
+
+function createOrchestrator(
+  db: DatabaseService,
+  trust: WorkspaceTrustStore,
+  runs: EngineRunOptions,
+): RunOrchestrator {
+  const orchestrator = new RunOrchestrator({
+    db,
+    dataDir: runs.dataDir,
+    trust,
+    stages:
+      runs.stages ??
+      createDefaultStages({ db, ...(runs.env === undefined ? {} : { env: runs.env }) }),
+    ...(runs.confirm === undefined ? {} : { prompts: { confirm: runs.confirm } }),
+    ...(runs.workers === undefined ? {} : { workers: runs.workers }),
+    ...(runs.extraSecrets === undefined ? {} : { extraSecrets: runs.extraSecrets }),
+    ...(runs.totalMs === undefined ? {} : { totalMs: runs.totalMs }),
+    ...(runs.phaseBudgets === undefined ? {} : { phaseBudgets: runs.phaseBudgets }),
+  });
+  if (runs.onEvent !== undefined) orchestrator.onEvent(runs.onEvent);
+  runs.signal?.addEventListener(
+    'abort',
+    () => {
+      void orchestrator.cancelAll();
+    },
+    { once: true },
+  );
+  return orchestrator;
 }
