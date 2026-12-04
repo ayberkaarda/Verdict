@@ -30,7 +30,7 @@ import {
   type PageErrorRecord,
   type TransportFailureRecord,
 } from './observer.js';
-import { BrowserPoolClosedError, type BrowserPool } from './pool.js';
+import { BrowserPoolClosedError, type BrowserPool, type StorageState } from './pool.js';
 
 // SpecRunner (SPEC §5.2): every TestSpec step except the internal `api_get`. Listeners are
 // installed on the context before its first page exists; every step is recorded in the
@@ -51,8 +51,11 @@ export interface RunSpecOptions {
   readonly actionTimeoutMs: number;
   /** Per test (SPEC: 30 000 ms). */
   readonly testTimeoutMs: number;
-  /** Session state for specs that require authentication; without it they are skipped. */
-  readonly storageState?: string;
+  /**
+   * Session state for specs that require authentication (the state file's path, or the state
+   * itself); without it they are skipped.
+   */
+  readonly storageState?: string | StorageState;
 }
 
 export interface ActionHistoryEntry {

@@ -28,10 +28,8 @@ export type { BrowserPool, CrawledPage, CrawlOptions, CrawlResult, RunSpecOption
  */
 export type SharedStorageState = string | StorageState;
 
-/** `RunSpecOptions` with the storage state as AuthBootstrap shares it. */
-export interface StageRunSpecOptions extends Omit<RunSpecOptions, 'storageState'> {
-  readonly storageState?: SharedStorageState;
-}
+/** `RunSpecOptions`: its storage state takes the path or the state as AuthBootstrap shares it. */
+export type StageRunSpecOptions = RunSpecOptions;
 
 export interface BrowserStage {
   createBrowserPool(options: BrowserPoolOptions): Promise<BrowserPool>;
@@ -45,9 +43,7 @@ export const playwrightBrowserStage: BrowserStage = {
   createBrowserPool,
   crawl,
   buildSmokeSpecs,
-  // Playwright's `newContext({ storageState })` takes the path or the state object alike, and the
-  // runner hands the value through to it unchanged.
-  runSpec: (pool, spec, options) => runSpec(pool, spec, options as RunSpecOptions),
+  runSpec,
 };
 
 /** Per-action and per-test timeouts for smoke specs (SPEC §5.2). */

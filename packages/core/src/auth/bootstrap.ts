@@ -19,9 +19,9 @@ import {
   type Locator,
   type TestSpec,
 } from '@verdict/shared';
-import type { BrowserContext, Locator as PageLocator, Page } from 'playwright';
+import type { Locator as PageLocator, Page } from 'playwright';
 import { navigate } from '../browser/navigate.js';
-import type { BrowserPool } from '../browser/pool.js';
+import type { BrowserPool, StorageState } from '../browser/pool.js';
 import type { NetworkPolicy } from '../network/network-policy.js';
 import { destinationOrigin, type OriginSet } from '../network/origin-set.js';
 import type { TestCredentials, TestCredentialSource } from './credentials.js';
@@ -153,7 +153,7 @@ export type AuthBootstrapResult =
     }
   | { readonly status: 'failed'; readonly message: string };
 
-export type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
+export type { StorageState };
 
 /** A Playwright locator for a DSL locator. */
 export function resolveLocator(page: Page, locator: Locator): PageLocator {
