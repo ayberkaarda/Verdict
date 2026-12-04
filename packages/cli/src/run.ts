@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Writable } from 'node:stream';
-import { createEngineHandlers, type EngineHandlerOptions } from '@verdict/core';
+import { createEngineHandlers, realpathNative, type EngineHandlerOptions } from '@verdict/core';
 import {
   RunModeSchema,
   type RunEvent,
@@ -27,8 +27,11 @@ export interface RunCommandOptions {
   readonly trustWorkspace: boolean;
   /** Approves highlighted scripts and a non-loopback attach; never the reuse of a listener. */
   readonly yes: boolean;
-  /** Reuse a server Verdict cannot identify on a service's expected port (SPEC §3.4). */
-  readonly reuseUnidentified?: boolean | undefined;
+  /**
+   * Listeners Verdict cannot identify that may be reused (SPEC §3.4), each `service=<name>` or
+   * `port=<n>`. Each one covers only the listener it names.
+   */
+  readonly reuseUnidentified?: readonly string[] | undefined;
   readonly allowNonLoopback: boolean;
   readonly dataDir: string;
 }
@@ -60,6 +63,27 @@ export function defaultDataDir(
 
 const yes = (answer: string): boolean => /^\s*y(?:es)?\s*$/i.test(answer);
 
+/** The listeners `--reuse-unidentified` approves, by service name and by port. */
+interface ReuseApprovals {
+  readonly services: ReadonlySet<string>;
+  readonly ports: ReadonlySet<number>;
+}
+
+/** Parses `--reuse-unidentified` values; returns the first invalid one as a string. */
+export function parseReuseApprovals(values: readonly string[]): ReuseApprovals | string {
+  const services = new Set<string>();
+  const ports = new Set<number>();
+  for (const value of values) {
+    const service = /^service=(.+)$/.exec(value.trim())?.[1];
+    const port = /^port=(\d{1,5})$/.exec(value.trim())?.[1];
+    if (service !== undefined) services.add(service);
+    else if (port !== undefined && Number(port) >= 1 && Number(port) <= 65_535) {
+      ports.add(Number(port));
+    } else return value;
+  }
+  return { services, ports };
+}
+
 function line(stream: Writable, text: string): void {
   stream.write(`${text}\n`);
 }
@@ -76,8 +100,14 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
   }
   const mode = RunModeSchema.safeParse(options.mode);
   if (!mode.success) return fail(`unknown mode "${options.mode}" (quick, standard or deep)`);
+  const reuse = parseReuseApprovals(options.reuseUnidentified ?? []);
+  if (typeof reuse === 'string') {
+    return fail(
+      `--reuse-unidentified takes service=<name> or port=<n>, one listener each; got "${reuse}"`,
+    );
+  }
   const projectPath = options.path === undefined ? undefined : resolve(options.path);
-  const target: RunTarget =
+  let target: RunTarget =
     options.attach === undefined
       ? { kind: 'managed', projectPath: projectPath ?? '' }
       : {
@@ -87,11 +117,13 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
         };
 
   // `--yes` covers highlighted scripts only. Testing whatever else holds a service's port needs
-  // its own explicit consent: `--reuse-unidentified`, or a yes to this very question in a TTY.
+  // its own explicit consent for that listener: `--reuse-unidentified service=<name>|port=<n>`,
+  // or a yes to this very question in a TTY. Consent for one listener never covers another.
+  // The engine redacts the script name and body before they reach this port.
   const confirm: ConfirmationPort = {
     confirm: async (request) => {
       if (request.kind === 'reuse-listener') {
-        if (options.reuseUnidentified === true) return true;
+        if (reuse.services.has(request.service) || reuse.ports.has(request.port)) return true;
         const port = String(request.port);
         const approved =
           io.ask !== undefined &&
@@ -103,7 +135,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
         if (!approved) {
           line(
             stderr,
-            `verdict: port ${port} is held by an unidentified process; not testing it. Free the port, or run again with --reuse-unidentified to test the app that holds it.`,
+            `verdict: port ${port} is held by an unidentified process (service "${request.service}"); not testing it. Free the port, or run again with --reuse-unidentified port=${port} (or service=${request.service}) to test the app that holds it.`,
           );
         }
         return approved;
@@ -144,7 +176,9 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
 
     if (target.kind === 'managed') {
       const trusted = await ensureTrust(target.projectPath, options, io, handlers);
-      if (trusted !== true) return fail(trusted);
+      if (typeof trusted === 'string') return fail(trusted);
+      // Launch exactly the folder whose trust was checked, not whatever the path points at now.
+      target = { kind: 'managed', projectPath: trusted.canonicalPath };
     }
 
     let started = await handlers['engine.run.start']({ target, mode: mode.data });
@@ -184,15 +218,20 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
   }
 }
 
-/** SPEC §4.8: managed launch needs trust; `--trust-workspace` grants it, a TTY asks, `--yes` does not. */
+/**
+ * SPEC §4.8: managed launch needs trust; `--trust-workspace` grants it, a TTY asks, `--yes` does
+ * not. The grant and the launch are bound to the canonical folder the prompt showed: if the given
+ * path resolves elsewhere by the time the answer arrives, nothing is granted.
+ */
 async function ensureTrust(
   path: string,
   options: RunCommandOptions,
   io: RunCommandIo,
   handlers: ReturnType<typeof createEngineHandlers>,
-): Promise<true | string> {
+): Promise<{ readonly canonicalPath: string } | string> {
   const status = await handlers['engine.workspace.trustStatus']({ path });
-  if (status.state === 'trusted') return true;
+  const changedWhileAsked = 'the folder changed while it was being trusted; run again';
+  if (status.state === 'trusted') return { canonicalPath: status.canonicalPath };
   let approved = options.trustWorkspace;
   if (!approved && io.ask !== undefined) {
     io.stderr.write(trustPrompt(status));
@@ -203,14 +242,24 @@ async function ensureTrust(
       ? `the scripts or lockfile of ${status.canonicalPath} changed since it was trusted; review them and run again with --trust-workspace, or use --attach`
       : `${status.canonicalPath} is not trusted; managed launch runs its code. Run again with --trust-workspace, or use --attach`;
   }
+  if ((await canonical(path)) !== status.canonicalPath) return changedWhileAsked;
   const granted = await handlers['engine.workspace.trust']({
-    path,
+    path: status.canonicalPath,
+    canonicalPath: status.canonicalPath,
     scriptsHash: status.scriptsHash,
     lockfileHash: status.lockfileHash,
   });
-  return granted.state === 'trusted'
-    ? true
-    : 'the folder changed while it was being trusted; run again';
+  return granted.state === 'trusted' && granted.canonicalPath === status.canonicalPath
+    ? { canonicalPath: status.canonicalPath }
+    : changedWhileAsked;
+}
+
+async function canonical(path: string): Promise<string | undefined> {
+  try {
+    return await realpathNative(path);
+  } catch {
+    return undefined;
+  }
 }
 
 function trustPrompt(status: WorkspaceTrustStatus): string {
@@ -240,8 +289,15 @@ function trustPrompt(status: WorkspaceTrustStatus): string {
     for (const script of status.scripts) {
       const where = script.package === '' ? '' : `${script.package}: `;
       const flag = script.markers.length > 0 ? `  [contains ${script.markers.join(', ')}]` : '';
-      lines.push(`  ${where}${script.name} = ${script.body}${flag}`);
+      const changed = script.changed === true ? '  [changed]' : '';
+      lines.push(`  ${where}${script.name} = ${script.body}${flag}${changed}`);
     }
+  }
+  if (status.removedScripts !== undefined && status.removedScripts.length > 0) {
+    const removed = status.removedScripts.map((script) =>
+      script.package === '' ? script.name : `${script.package}: ${script.name}`,
+    );
+    lines.push(`Removed scripts: ${removed.join(', ')}`);
   }
   return `${lines.join('\n')}\n`;
 }

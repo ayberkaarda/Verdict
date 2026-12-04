@@ -145,8 +145,10 @@ export function createProgram(): Command {
       'confirm highlighted scripts and a non-loopback attach (grants neither trust nor reuse)',
     )
     .option(
-      '--reuse-unidentified',
-      'test a server Verdict cannot identify that already holds an expected port',
+      '--reuse-unidentified <listener>',
+      'test a server Verdict cannot identify that holds this listener: service=<name> or port=<n> (repeat for each)',
+      (value: string, previous: string[]) => [...previous, value],
+      [] as string[],
     )
     .option('--allow-non-loopback', 'permit a non-loopback --attach URL (still confirmed per run)')
     .option('--data-dir <dir>', 'directory holding the database and run evidence')
@@ -159,7 +161,7 @@ export function createProgram(): Command {
           json?: boolean;
           trustWorkspace?: boolean;
           yes?: boolean;
-          reuseUnidentified?: boolean;
+          reuseUnidentified: string[];
           allowNonLoopback?: boolean;
           dataDir?: string;
         },
@@ -183,7 +185,7 @@ export function createProgram(): Command {
               json: options.json === true,
               trustWorkspace: options.trustWorkspace === true,
               yes: options.yes === true,
-              reuseUnidentified: options.reuseUnidentified === true,
+              reuseUnidentified: options.reuseUnidentified,
               allowNonLoopback: options.allowNonLoopback === true,
               dataDir: options.dataDir ?? defaultDataDir(),
             },
