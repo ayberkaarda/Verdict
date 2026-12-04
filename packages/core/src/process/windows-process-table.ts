@@ -33,6 +33,10 @@ while ($true) {
         $id = [int]$parts[1]
         foreach ($p in (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$id" -Property ProcessId,ParentProcessId,CreationDate)) { Write-Proc $p }
       }
+      'getmany' {
+        $filter = (@($parts[1].Split(',') | ForEach-Object { 'ProcessId=' + [int]$_ })) -join ' OR '
+        foreach ($p in (Get-CimInstance -ClassName Win32_Process -Filter $filter -Property ProcessId,ParentProcessId,CreationDate)) { Write-Proc $p }
+      }
       'cmdline' {
         $id = [int]$parts[1]
         foreach ($p in (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$id" -Property CommandLine)) {
@@ -40,14 +44,25 @@ while ($true) {
         }
       }
       'listeners' {
+        # netstat answers in tens of milliseconds where the NetTCPIP module takes hundreds on first
+        # use. Its state column is localised, so a listener is recognised by its remote endpoint,
+        # whose port is 0 only while listening; the owning PID is the last column.
+        $rows = $null
         try {
-          foreach ($c in (Get-NetTCPConnection -State Listen)) { [Console]::Out.Write('L' + $T + $c.LocalAddress + $T + $c.LocalPort + $T + $c.OwningProcess + $N) }
-        } catch {
           $netstat = Join-Path $env:SystemRoot 'System32\NETSTAT.EXE'
-          foreach ($l in ((& $netstat -ano -p TCP) + (& $netstat -ano -p TCPv6))) {
-            if ($l -match '^\s*TCP\s+\[?([^\s\]]+?)\]?:(\d+)\s+\S+\s+LISTENING\s+(\d+)') { [Console]::Out.Write('L' + $T + $Matches[1] + $T + $Matches[2] + $T + $Matches[3] + $N) }
+          $rows = @(& $netstat -ano -p TCP) + @(& $netstat -ano -p TCPv6)
+          if ($LASTEXITCODE -ne 0) { $rows = $null }
+        } catch { $rows = $null }
+        if ($null -ne $rows) {
+          foreach ($l in $rows) {
+            if ($l -match '^\s*TCP\s+\[?([^\s\]]+?)\]?:(\d+)\s+(?:\[[^\]\s]*\]|[0-9.*]+):0\s+.*?(\d+)\s*$') { [Console]::Out.Write('L' + $T + $Matches[1] + $T + $Matches[2] + $T + $Matches[3] + $N) }
           }
+        } else {
+          foreach ($c in (Get-NetTCPConnection -State Listen)) { [Console]::Out.Write('L' + $T + $c.LocalAddress + $T + $c.LocalPort + $T + $c.OwningProcess + $N) }
         }
+      }
+      'ports' {
+        foreach ($e in [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()) { [Console]::Out.Write('L' + $T + $e.Address + $T + $e.Port + $T + $N) }
       }
       default { throw 'unknown request' }
     }
@@ -60,6 +75,8 @@ while ($true) {
 `;
 
 const REQUEST_TIMEOUT_MS = 20_000;
+/** PIDs per `getmany` query, which keeps the WQL filter short. */
+const GET_MANY_BATCH = 64;
 
 interface Pending {
   readonly lines: string[];
@@ -224,14 +241,20 @@ export function parseWindowsListenerLines(lines: readonly string[]): ListenerInf
   const seen = new Set<string>();
   const result: ListenerInfo[] = [];
   for (const line of lines) {
-    const [tag, rawAddress, port, pid] = line.split('\t');
-    if (tag !== 'L' || rawAddress === undefined || port === undefined || pid === undefined) continue;
-    if (!DIGITS.test(port) || !DIGITS.test(pid)) continue;
+    const [tag, rawAddress, port, pid = ''] = line.split('\t');
+    if (tag !== 'L' || rawAddress === undefined || port === undefined) continue;
+    // An empty PID column: the owner was not looked up.
+    if (!DIGITS.test(port) || (pid !== '' && !DIGITS.test(pid))) continue;
     const address = rawAddress.replace(/^\[(.*)\]$/, '$1');
     const key = `${address}|${port}|${pid}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push({ address, family: address.includes(':') ? 6 : 4, port: Number(port), pid: Number(pid) });
+    result.push({
+      address,
+      family: address.includes(':') ? 6 : 4,
+      port: Number(port),
+      pid: pid === '' ? undefined : Number(pid),
+    });
   }
   return result;
 }
@@ -324,8 +347,25 @@ export class WindowsProcessTable implements ProcessTable {
     return scan.processes.find((info) => info.pid === pid);
   }
 
-  async listeners(): Promise<ListenerInfo[]> {
-    return parseWindowsListenerLines(await this.session.request('listeners'));
+  async getMany(pids: readonly number[]): Promise<ProcessScan> {
+    const unique = [...new Set(pids)];
+    for (const pid of unique) assertPid(pid);
+    const processes: ProcessInfo[] = [];
+    const unreadable = new Set<number>();
+    for (let start = 0; start < unique.length; start += GET_MANY_BATCH) {
+      const batch = unique.slice(start, start + GET_MANY_BATCH);
+      const scan = parseWindowsProcessLines(await this.session.request(`getmany ${batch.join(',')}`));
+      const wanted = new Set(batch);
+      processes.push(...scan.processes.filter((info) => wanted.has(info.pid)));
+      for (const pid of scan.unreadable) if (wanted.has(pid)) unreadable.add(pid);
+    }
+    return { processes, unreadable };
+  }
+
+  /** With an empty `pids` set no owner is wanted, so only the listening endpoints are read. */
+  async listeners(pids?: ReadonlySet<number>): Promise<ListenerInfo[]> {
+    const request = pids?.size === 0 ? 'ports' : 'listeners';
+    return parseWindowsListenerLines(await this.session.request(request));
   }
 
   async commandLine(pid: number): Promise<string | undefined> {

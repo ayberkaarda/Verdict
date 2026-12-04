@@ -44,6 +44,11 @@ export interface ProcessTable {
    */
   get(pid: number): Promise<ProcessInfo | undefined>;
   /**
+   * Several processes in one query. A PID missing from both lists does not exist; a PID in
+   * `unreadable` exists but its identity cannot be established. Rejects if the query fails.
+   */
+  getMany?(pids: readonly number[]): Promise<ProcessScan>;
+  /**
    * TCP listeners. With `pids`, owners are looked up only for those PIDs (other listeners are
    * still listed, with `pid` left undefined where the platform makes that cheaper).
    */
@@ -75,4 +80,30 @@ export function compareStartTimes(a: string, b: string): number {
 export async function scanTable(table: ProcessTable): Promise<ProcessScan> {
   if (table.scan !== undefined) return table.scan();
   return { processes: await table.snapshot(), unreadable: new Set() };
+}
+
+/**
+ * Reads the identities of `pids` at once: one query where the table supports it, otherwise one
+ * {@link ProcessTable.get} per PID, in parallel, with a failed read reported as unreadable.
+ */
+export async function readIdentities(
+  table: ProcessTable,
+  pids: readonly number[],
+): Promise<ProcessScan> {
+  const unique = [...new Set(pids)];
+  if (unique.length === 0) return { processes: [], unreadable: new Set() };
+  if (table.getMany !== undefined) return table.getMany(unique);
+  const processes: ProcessInfo[] = [];
+  const unreadable = new Set<number>();
+  await Promise.all(
+    unique.map(async (pid) => {
+      try {
+        const info = await table.get(pid);
+        if (info !== undefined) processes.push(info);
+      } catch {
+        unreadable.add(pid);
+      }
+    }),
+  );
+  return { processes, unreadable };
 }

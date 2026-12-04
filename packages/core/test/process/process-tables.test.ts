@@ -49,6 +49,13 @@ describe('Windows process table parsing', () => {
     ]);
   });
 
+  it('keeps listeners whose owner was not looked up, without a PID', () => {
+    expect(parseWindowsListenerLines(['L\t0.0.0.0\t3000\t', 'L\t::\t3000\t', 'L\t::1\tx\t'])).toEqual([
+      { address: '0.0.0.0', family: 4, port: 3000, pid: undefined },
+      { address: '::', family: 6, port: 3000, pid: undefined },
+    ]);
+  });
+
   it('splits a command line on argument boundaries like CommandLineToArgvW', () => {
     expect(
       parseWindowsCommandLine('"C:\\Program Files\\nodejs\\node.exe" C:\\ws\\server.mjs "a b" c\\"d'),
