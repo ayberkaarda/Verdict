@@ -89,7 +89,8 @@ export function DashboardScreen() {
         .getState()
         .setProjectTrust(projectPath, status.state === 'trusted');
       if (status.state === 'trusted') {
-        await launch({ kind: 'managed', projectPath });
+        // Launch the folder whose trust was checked, not whatever the path points at later.
+        await launch({ kind: 'managed', projectPath: status.canonicalPath });
       } else {
         setTrust({ status, open: true, busy: false, error: null });
       }
@@ -111,7 +112,7 @@ export function DashboardScreen() {
       runStore()
         .getState()
         .setProjectTrust(path, fresh.state === 'trusted');
-      if (fresh.state !== 'trusted') {
+      if (fresh.state !== 'trusted' || fresh.canonicalPath !== trust.status.canonicalPath) {
         // The folder changed while the prompt was open: show what it looks like now.
         setTrust({
           status: fresh,
@@ -122,7 +123,8 @@ export function DashboardScreen() {
         return;
       }
       setTrust((prev) => (prev === null ? null : { ...prev, open: false, busy: false }));
-      await launch({ kind: 'managed', projectPath: path });
+      // Bound to the canonical folder the prompt showed and the engine just granted.
+      await launch({ kind: 'managed', projectPath: trust.status.canonicalPath });
     } catch (failure) {
       setTrust((prev) =>
         prev === null ? null : { ...prev, busy: false, error: errorMessage(failure) },
