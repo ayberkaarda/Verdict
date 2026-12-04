@@ -1,6 +1,6 @@
 // Stored evidence is read back only below the run's evidence directory, through a handle verified
 // against the checked path, and never beyond the read cap.
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,10 +21,11 @@ beforeEach(() => {
 
 /** The Windows 8.3 short form of an existing path (the path itself when the volume has none). */
 function shortPath(longPath: string): string {
-  return execFileSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${longPath}") do @echo %~sI"`], {
+  const result = spawnSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${longPath}") do @echo %~sI"`], {
     encoding: 'utf8',
     windowsVerbatimArguments: true,
-  }).trim();
+  });
+  return result.stdout.trim();
 }
 
 afterEach(() => {
