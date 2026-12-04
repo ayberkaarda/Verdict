@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { decodeNdjson, decodeSse, type SseEvent } from '../../../src/ai/providers/wire.js';
+import {
+  decodeLines,
+  decodeNdjson,
+  decodeSse,
+  type SseEvent,
+} from '../../../src/ai/providers/wire.js';
 import { fixture } from './mock-server.js';
 
 function chunked(bytes: Buffer, ...cuts: number[]): AsyncIterable<Buffer> {
@@ -55,5 +60,51 @@ describe('wire decoders', () => {
     for (let cut = 1; cut < bytes.length; cut += 11) {
       expect(await collect(decodeNdjson(chunked(bytes, cut)))).toEqual(expected);
     }
+  });
+
+  // Finding 16: an unterminated line is refused at its cap instead of being re-scanned forever.
+  it('refuses a line longer than the cap before joining it', async () => {
+    const pieces = (async function* () {
+      for (let i = 0; i < 64; i += 1) yield await Promise.resolve(Buffer.alloc(1024, 0x61));
+    })();
+    await expect(collect(decodeLines(pieces, { maxLineBytes: 16 * 1024 }))).rejects.toMatchObject({
+      name: 'ProviderError',
+      code: 'protocol',
+    });
+  });
+
+  it('refuses an SSE event whose data lines add up past the cap', async () => {
+    const line = Buffer.from(`data: ${'x'.repeat(1000)}\n`, 'utf8');
+    const pieces = (async function* () {
+      for (let i = 0; i < 64; i += 1) yield await Promise.resolve(line);
+    })();
+    await expect(collect(decodeSse(pieces, { maxEventBytes: 16 * 1024 }))).rejects.toMatchObject({
+      code: 'protocol',
+    });
+  });
+
+  it('accepts lines up to the cap, with or without a carriage return', async () => {
+    const bytes = Buffer.from(`${'a'.repeat(16)}\r\n${'b'.repeat(16)}\n${'c'.repeat(3)}`, 'utf8');
+    for (let cut = 1; cut < bytes.length; cut += 1) {
+      expect(await collect(decodeLines(chunked(bytes, cut), { maxLineBytes: 16 }))).toEqual([
+        'a'.repeat(16),
+        'b'.repeat(16),
+        'ccc',
+      ]);
+    }
+  });
+
+  it('decodes a long line split into many chunks in linear time', async () => {
+    const size = 4 * 1024 * 1024;
+    const pieces = (async function* () {
+      for (let sent = 0; sent < size; sent += 64) {
+        yield await Promise.resolve(Buffer.alloc(64, 0x62));
+      }
+      yield Buffer.from('\n');
+    })();
+    const started = performance.now();
+    const [line] = await collect(decodeLines(pieces, { maxLineBytes: size }));
+    expect(line).toHaveLength(size);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });

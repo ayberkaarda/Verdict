@@ -1,28 +1,78 @@
 // Decoders for the two streaming wire formats providers use: newline-delimited JSON (Ollama) and
-// server-sent events (OpenAI-compatible servers, Anthropic). Both are incremental and keep UTF-8
-// sequences that straddle chunk boundaries intact.
+// server-sent events (OpenAI-compatible servers, Anthropic). Both are incremental and linear in the
+// input: every incoming chunk is scanned once, the unterminated tail of a line is kept as byte
+// fragments (never re-scanned), and a line or an SSE event that grows past its cap fails the stream
+// before anything is joined or parsed. A line is decoded only once it is complete, so UTF-8
+// sequences that straddle chunk boundaries stay intact (`\n` never occurs inside one).
+import { ProviderError } from './errors.js';
+
+/** Default cap on one line (NDJSON record or SSE field line). */
+export const MAX_LINE_BYTES = 1024 * 1024;
+/** Default cap on the joined `data:` of one SSE event. */
+export const MAX_SSE_EVENT_BYTES = 1024 * 1024;
+
+export interface LineLimits {
+  /** Longest accepted line in bytes, terminator excluded. Default {@link MAX_LINE_BYTES}. */
+  readonly maxLineBytes?: number;
+}
+
+export interface SseLimits extends LineLimits {
+  /** Largest accepted event data in bytes. Default {@link MAX_SSE_EVENT_BYTES}. */
+  readonly maxEventBytes?: number;
+}
+
+const NEWLINE = 0x0a;
+const utf8 = new TextDecoder('utf-8');
+
+function lineTooLong(limit: number): ProviderError {
+  return new ProviderError(
+    'protocol',
+    `The provider sent a line longer than ${String(limit)} bytes`,
+  );
+}
+
+function finishLine(fragments: readonly Buffer[]): string {
+  const bytes = fragments.length === 1 ? fragments[0] : Buffer.concat(fragments);
+  const line = bytes === undefined ? '' : utf8.decode(bytes);
+  return line.endsWith('\r') ? line.slice(0, -1) : line;
+}
 
 /** Splits a byte stream into lines (without the line terminator); a final unterminated line is kept. */
-export async function* decodeLines(body: AsyncIterable<Buffer>): AsyncGenerator<string> {
-  const decoder = new TextDecoder('utf-8');
-  let pending = '';
+export async function* decodeLines(
+  body: AsyncIterable<Buffer>,
+  limits: LineLimits = {},
+): AsyncGenerator<string> {
+  const limit = limits.maxLineBytes ?? MAX_LINE_BYTES;
+  let fragments: Buffer[] = [];
+  let pending = 0;
   for await (const chunk of body) {
-    pending += decoder.decode(chunk, { stream: true });
-    let index = pending.indexOf('\n');
-    while (index !== -1) {
-      const line = pending.slice(0, index);
-      pending = pending.slice(index + 1);
-      yield line.endsWith('\r') ? line.slice(0, -1) : line;
-      index = pending.indexOf('\n');
+    let start = 0;
+    for (;;) {
+      const index = chunk.indexOf(NEWLINE, start);
+      const end = index === -1 ? chunk.length : index;
+      // `\r` before the newline is not part of the line, so allow one extra byte for it.
+      if (pending + (end - start) > limit + 1) throw lineTooLong(limit);
+      if (end > start) {
+        fragments.push(chunk.subarray(start, end));
+        pending += end - start;
+      }
+      if (index === -1) break;
+      const line = finishLine(fragments);
+      fragments = [];
+      pending = 0;
+      yield line;
+      start = index + 1;
     }
   }
-  pending += decoder.decode();
-  if (pending !== '') yield pending.endsWith('\r') ? pending.slice(0, -1) : pending;
+  if (pending > 0) yield finishLine(fragments);
 }
 
 /** Parses each non-empty NDJSON line. */
-export async function* decodeNdjson(body: AsyncIterable<Buffer>): AsyncGenerator {
-  for await (const line of decodeLines(body)) {
+export async function* decodeNdjson(
+  body: AsyncIterable<Buffer>,
+  limits: LineLimits = {},
+): AsyncGenerator {
+  for await (const line of decodeLines(body, limits)) {
     if (line.trim() === '') continue;
     yield JSON.parse(line) as unknown;
   }
@@ -35,15 +85,21 @@ export interface SseEvent {
 }
 
 /** Server-sent events: `data:` lines joined with `\n`, dispatched on a blank line. */
-export async function* decodeSse(body: AsyncIterable<Buffer>): AsyncGenerator<SseEvent> {
+export async function* decodeSse(
+  body: AsyncIterable<Buffer>,
+  limits: SseLimits = {},
+): AsyncGenerator<SseEvent> {
+  const maxEvent = limits.maxEventBytes ?? MAX_SSE_EVENT_BYTES;
   let event = '';
   let data: string[] = [];
+  let dataBytes = 0;
   let hasData = false;
-  for await (const line of decodeLines(body)) {
+  for await (const line of decodeLines(body, limits)) {
     if (line === '') {
       if (hasData) yield { event: event === '' ? 'message' : event, data: data.join('\n') };
       event = '';
       data = [];
+      dataBytes = 0;
       hasData = false;
       continue;
     }
@@ -54,6 +110,13 @@ export async function* decodeSse(body: AsyncIterable<Buffer>): AsyncGenerator<Ss
     if (value.startsWith(' ')) value = value.slice(1);
     if (field === 'event') event = value;
     else if (field === 'data') {
+      dataBytes += Buffer.byteLength(value, 'utf8') + 1;
+      if (dataBytes > maxEvent + 1) {
+        throw new ProviderError(
+          'protocol',
+          `The provider sent an event larger than ${String(maxEvent)} bytes`,
+        );
+      }
       data.push(value);
       hasData = true;
     }
