@@ -1,0 +1,191 @@
+import { join } from 'node:path';
+import { chromium, type Browser, type BrowserContext } from 'playwright';
+import {
+  createPolicedContext,
+  type BlockedRequest,
+  type NetworkPolicy,
+  type OriginSet,
+} from '../network/index.js';
+import { CancelledError, isAborted, onAbort } from './abort.js';
+
+// BrowserPool (SPEC §3.3): one headless Chromium, at most `workers` BrowserContexts at a time.
+// Every context is created through `createPolicedContext`, so the network policy and the
+// service-worker block are in place before any page exists, and each test gets a fresh context.
+
+export interface BrowserPoolOptions {
+  /** Parallel contexts; values below 1 are raised to 1. */
+  readonly workers: number;
+  /** Verdict never opens a visible browser window. */
+  readonly headless: true;
+  /**
+   * Run-owned folder for browser-written files (downloads, traces). Chromium's profile itself
+   * is a temporary one per launch: a shared profile cannot host parallel isolated contexts.
+   */
+  readonly userDataDir?: string;
+  /** Aborting closes the browser; pending and running `withContext` calls reject. */
+  readonly signal: AbortSignal;
+}
+
+export interface WithContextOptions {
+  readonly originSet: OriginSet;
+  /** Path of a Playwright storage state file shared by the run (SPEC §3.3). */
+  readonly storageState?: string;
+  /** The user's network allowlist (fetched without credentials). */
+  readonly allowlist?: OriginSet;
+  /** Aborting closes this context only. */
+  readonly signal?: AbortSignal;
+  readonly onBlocked?: (entry: BlockedRequest) => void;
+}
+
+export interface BrowserPool {
+  readonly workers: number;
+  /** `true` once `close()` was called or the pool's signal aborted. */
+  readonly closed: boolean;
+  /**
+   * Runs `fn` with a fresh policed context and closes the context afterwards. Waits for a free
+   * slot when `workers` contexts are already open.
+   */
+  withContext<T>(
+    fn: (ctx: BrowserContext, policy: NetworkPolicy) => Promise<T>,
+    opts: WithContextOptions,
+  ): Promise<T>;
+  close(): Promise<void>;
+}
+
+export class BrowserPoolClosedError extends Error {
+  override readonly name = 'BrowserPoolClosedError';
+  constructor() {
+    super('Browser pool is closed');
+  }
+}
+
+/** Contexts never accept downloads: a crawled link to a file must not write to disk. */
+const CONTEXT_DEFAULTS = { acceptDownloads: false, viewport: { width: 1280, height: 720 } };
+
+interface Waiter {
+  resolve(): void;
+  reject(error: Error): void;
+}
+
+class Pool implements BrowserPool {
+  readonly #browser: Browser;
+  readonly #waiters: Waiter[] = [];
+  #active = 0;
+  #closed = false;
+  #closing: Promise<void> | undefined;
+
+  constructor(
+    browser: Browser,
+    readonly workers: number,
+  ) {
+    this.#browser = browser;
+  }
+
+  get closed(): boolean {
+    return this.#closed;
+  }
+
+  async withContext<T>(
+    fn: (ctx: BrowserContext, policy: NetworkPolicy) => Promise<T>,
+    opts: WithContextOptions,
+  ): Promise<T> {
+    if (isAborted(opts.signal)) throw new CancelledError();
+    await this.#acquire(opts.signal);
+    try {
+      if (isAborted(opts.signal)) throw new CancelledError();
+      const { context, policy } = await createPolicedContext(
+        this.#browser,
+        {
+          originSet: opts.originSet,
+          ...(opts.allowlist === undefined ? {} : { allowlist: opts.allowlist }),
+          ...(opts.onBlocked === undefined ? {} : { onBlocked: opts.onBlocked }),
+        },
+        {
+          ...CONTEXT_DEFAULTS,
+          ...(opts.storageState === undefined ? {} : { storageState: opts.storageState }),
+        },
+      );
+      const unsubscribe = onAbort(opts.signal, () => {
+        void context.close().catch(() => undefined);
+      });
+      try {
+        return await fn(context, policy);
+      } finally {
+        unsubscribe();
+        await context.close().catch(() => undefined);
+        await policy.dispose();
+      }
+    } catch (error) {
+      if (this.#closed) throw new BrowserPoolClosedError();
+      if (isAborted(opts.signal)) throw new CancelledError();
+      throw error;
+    } finally {
+      this.#release();
+    }
+  }
+
+  close(): Promise<void> {
+    if (this.#closing) return this.#closing;
+    this.#closed = true;
+    for (const waiter of this.#waiters.splice(0)) waiter.reject(new BrowserPoolClosedError());
+    this.#closing = this.#browser.close().catch(() => undefined);
+    return this.#closing;
+  }
+
+  #acquire(signal: AbortSignal | undefined): Promise<void> {
+    if (this.#closed) return Promise.reject(new BrowserPoolClosedError());
+    if (this.#active < this.workers) {
+      this.#active += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const waiter: Waiter = {
+        resolve: () => {
+          unsubscribe();
+          resolve();
+        },
+        reject: (error) => {
+          unsubscribe();
+          reject(error);
+        },
+      };
+      const unsubscribe = onAbort(signal, () => {
+        const index = this.#waiters.indexOf(waiter);
+        if (index >= 0) this.#waiters.splice(index, 1);
+        reject(new CancelledError());
+      });
+      this.#waiters.push(waiter);
+    });
+  }
+
+  #release(): void {
+    const next = this.#waiters.shift();
+    // The slot passes straight to the next waiter; `#active` stays the same.
+    if (next) next.resolve();
+    else this.#active -= 1;
+  }
+}
+
+/** Default worker count (SPEC §3.3): `max(1, min(cpus - 1, 4))`. */
+export function defaultWorkerCount(cpus: number): number {
+  return Math.max(1, Math.min(cpus - 1, 4));
+}
+
+export async function createBrowserPool(opts: BrowserPoolOptions): Promise<BrowserPool> {
+  if (opts.signal.aborted) throw new CancelledError();
+  const workers = Math.max(1, Math.floor(opts.workers));
+  const browser = await chromium.launch({
+    headless: opts.headless,
+    ...(opts.userDataDir === undefined
+      ? {}
+      : {
+          downloadsPath: join(opts.userDataDir, 'downloads'),
+          tracesDir: join(opts.userDataDir, 'traces'),
+        }),
+  });
+  const pool = new Pool(browser, workers);
+  onAbort(opts.signal, () => {
+    void pool.close();
+  });
+  return pool;
+}
