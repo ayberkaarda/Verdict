@@ -723,3 +723,53 @@ describe('verdict run', () => {
     }
   });
 });
+
+describe('verdict run: findings and regression counts', () => {
+  it('reports findings with source, severity, title and location, plus kept/heal/flaky counts', async () => {
+    const out = capture();
+    const code = await runCommand(options({ path: root, trustWorkspace: true }), {
+      stdout: out.stream,
+      stderr: capture().stream,
+      engine: { stages: stages() },
+    });
+    expect(code).toBe(0);
+    const events = parse(out.text());
+    const finished = events.at(-1);
+    if (finished?.type !== 'run_finished') throw new Error('no run_finished event');
+    const { summary } = finished;
+    // The failing smoke test is analyzed after RUNNING; without a model it is reported from
+    // its evidence alone, without a source location.
+    expect(summary.findings).toHaveLength(1);
+    expect(summary.findings?.[0]).toMatchObject({
+      source: 'runner',
+      location: 'unknown',
+      target: 'http://localhost:4100/about',
+    });
+    expect(summary.findings?.[0]?.severity).toMatch(/^(critical|high|medium|low)$/);
+    expect(summary.findings?.[0]?.title).not.toBe('');
+    expect(summary.regression).toEqual({
+      kept: 0,
+      healsPending: 0,
+      healsApplied: 0,
+      locatorUpdates: 0,
+      retired: 0,
+      flaky: 0,
+    });
+    expect(events.some((event) => event.type === 'finding')).toBe(true);
+    expect(out.text()).not.toContain(SECRET);
+
+    // The second run schedules the spec that passed as a kept regression test.
+    const second = capture();
+    await runCommand(options({ path: root, json: false }), {
+      stdout: second.stream,
+      stderr: capture().stream,
+      engine: { stages: stages() },
+    });
+    const text = second.text();
+    expect(text).toMatch(/regression: 1 kept spec\(s\) run first, 0 flaky/);
+    expect(text).toMatch(/1 finding\(s\):/);
+    expect(text).toMatch(/- \[(critical|high|medium|low)\] .+ \(runner; location unknown\)/);
+    expect(text).toMatch(/> analyzing/);
+    expect(text).not.toContain(SECRET);
+  });
+});
