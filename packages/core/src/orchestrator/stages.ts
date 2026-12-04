@@ -20,6 +20,7 @@ import { analyzeProject } from '../project/project-analyzer.js';
 import type { LaunchPlan } from '../project/types.js';
 import type { Redactor } from '../security/redactor.js';
 import { playwrightBrowserStage, type BrowserStage } from './browser-stage.js';
+import type { LlmStage } from './llm-stage.js';
 import { lookupHost, readDotEnvSecrets } from './run-helpers.js';
 
 export interface DiscoveryInput {
@@ -121,6 +122,11 @@ export interface RunStages {
    */
   resolveHost?(hostname: string): Promise<readonly string[]>;
   readonly browser: BrowserStage;
+  /**
+   * Planning and streamed generation (SPEC §3.5, §4.7). Without it the run is LLM-free (smoke
+   * specs only), exactly as in Phase 1.
+   */
+  readonly llm?: LlmStage;
 }
 
 export interface DefaultStagesOptions {
@@ -131,6 +137,8 @@ export interface DefaultStagesOptions {
   readonly platform?: NodeJS.Platform;
   /** Defaults to `createProcessTable()`; disposed after teardown when created here. */
   readonly processTable?: () => ProcessTable;
+  /** The LLM stage (`createLlmStage`); omitted: LLM-free runs. */
+  readonly llm?: LlmStage;
 }
 
 /** The stages over the real building blocks. */
@@ -139,6 +147,7 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
   const browser = options.browser ?? playwrightBrowserStage;
   return {
     browser,
+    ...(options.llm === undefined ? {} : { llm: options.llm }),
 
     async discover({ paths }) {
       const previous = cachedFingerprint(db, paths.root);

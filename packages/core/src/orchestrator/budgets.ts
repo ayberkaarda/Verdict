@@ -44,25 +44,44 @@ export const BUDGETS: Readonly<Record<RunMode, RunBudget>> = {
  * Phase sub-budgets. Quick mode values come from SPEC §3.1 (discover 20 s, app start 60 s, run
  * 120 s). The run budget covers crawling and the smoke specs together, because smoke specs execute
  * while the crawler is still discovering pages (SPEC §4.7); the crawl itself may use at most
- * `crawlMs` of it so that the last discovered pages still get their smoke tests. Phase 2 adds the
- * plan, generate and analyze budgets.
+ * `crawlMs` of it so that the last discovered pages still get their smoke tests. With the LLM in
+ * play, planning and generation overlap crawling and running (SPEC §4.7), and the run budget is
+ * extended by their sub-budgets so generated specs still get to run.
  */
 export interface PhaseBudgets {
   readonly discoverMs: number;
   readonly startMs: number;
   readonly crawlMs: number;
   readonly runMs: number;
+  /** PLANNING: calibration or warm-up wait plus the plan call and its retry (SPEC §3.1). */
+  readonly planMs: number;
+  /** GENERATING: the streamed generate call and its retry. */
+  readonly generateMs: number;
+  /** ANALYZING (Phase 3). */
+  readonly analyzeMs: number;
   /** Time reserved after the deadline-bound work for teardown and the report. */
   readonly reportMs: number;
 }
 
 export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
-  quick: { discoverMs: 20_000, startMs: 60_000, crawlMs: 90_000, runMs: 120_000, reportMs: 10_000 },
+  quick: {
+    discoverMs: 20_000,
+    startMs: 60_000,
+    crawlMs: 90_000,
+    runMs: 120_000,
+    planMs: 45_000,
+    generateMs: 60_000,
+    analyzeMs: 45_000,
+    reportMs: 10_000,
+  },
   standard: {
     discoverMs: 20_000,
     startMs: 60_000,
     crawlMs: 120_000,
     runMs: 300_000,
+    planMs: 60_000,
+    generateMs: 180_000,
+    analyzeMs: 120_000,
     reportMs: 15_000,
   },
   deep: {
@@ -70,6 +89,9 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     startMs: 60_000,
     crawlMs: 180_000,
     runMs: 900_000,
+    planMs: 90_000,
+    generateMs: 300_000,
+    analyzeMs: 300_000,
     reportMs: 30_000,
   },
 };
@@ -88,3 +110,6 @@ export const CANCEL_BUDGET_MS = 2_000;
  * unless teardown has hung. It matches the shell's 5 s shutdown wait (SPEC §4.5).
  */
 export const CANCEL_TEARDOWN_LIMIT_MS = 5_000;
+
+/** Planning starts once the crawler has finished this many pages, or the crawl ended (SPEC §4.7). */
+export const PLAN_AFTER_PAGES = 5;
