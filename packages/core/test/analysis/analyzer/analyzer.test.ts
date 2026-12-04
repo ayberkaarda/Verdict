@@ -12,8 +12,8 @@ import {
   FALLBACK_CONFIDENCE,
   FailureAnalyzer,
   type AnalyzeGroupOptions,
-  type SourceExcerpt,
 } from '../../../src/analysis/failure-analyzer.js';
+import type { SourceExcerpt } from '../../../src/analysis/stack/excerpt.js';
 import type {
   EvidenceItem,
   FailedResult,
@@ -107,6 +107,7 @@ const excerpts: SourceExcerpt[] = [
   {
     file: 'src/server/orders.ts',
     startLine: 1,
+    endLine: 4,
     focusLine: 3,
     text: "import type { Order } from './types';\nexport function listOrders(orders) {\n  return orders.map((order) => order.customer.name);\n}\n",
   },
