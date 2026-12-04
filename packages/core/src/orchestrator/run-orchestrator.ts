@@ -57,6 +57,7 @@ import {
 } from './browser-stage.js';
 import {
   BUDGETS,
+  CANCEL_BUDGET_MS,
   CANCEL_TEARDOWN_LIMIT_MS,
   CRAWL_MAX_DEPTH,
   CRAWL_MAX_PAGES,
@@ -64,6 +65,7 @@ import {
   type PhaseBudgets,
 } from './budgets.js';
 import {
+  acceptsConnection,
   AttachUrlError,
   diagnoseService,
   displayTarget,
@@ -77,6 +79,14 @@ import {
 } from './run-helpers.js';
 import { RunStore, type EvidenceRecord, type PageRecord, type ResultRecord } from './run-store.js';
 import type { AppStage, ReachabilityResult, RunStages, StartedService } from './stages.js';
+
+/** Teardown reports this long before the run stops waiting for it. */
+const TEARDOWN_REPORT_MARGIN_MS = 200;
+/** Least time teardown gets when a cancel arrives with its budget already spent. */
+const MIN_TEARDOWN_MS = 500;
+
+/** How long each address of a multi-address loopback name gets to accept the pin probe. */
+const PIN_PROBE_TIMEOUT_MS = 1_000;
 
 export type RunRefusalCode = 'workspace_untrusted' | 'non_loopback_refused' | 'invalid_target';
 
@@ -684,7 +694,11 @@ class RunExecution {
       const { stages } = this.init.orchestrator;
       const resolve = (host: string): Promise<readonly string[]> =>
         stages.resolveHost === undefined ? lookupHost(host) : stages.resolveHost(host);
-      const pin = await raceAbort(pinLoopbackHost(hostname, resolve), this.work);
+      const { port, protocol } = new URL(attach.origin);
+      const attachPort = port === '' ? (protocol === 'https:' ? 443 : 80) : Number(port);
+      const accepts = (address: string): Promise<boolean> =>
+        acceptsConnection(address, attachPort, PIN_PROBE_TIMEOUT_MS);
+      const pin = await raceAbort(pinLoopbackHost(hostname, resolve, accepts), this.work);
       if (pin.kind === 'refused') {
         const detail = `${hostname} resolves to a non-loopback address (${pin.addresses.join(', ')})`;
         this.recordService('app', 'failed', attach.origin, detail);
@@ -835,6 +849,7 @@ class RunExecution {
       } else {
         const text = this.redactor.redact(`crawl failed: ${message(error)}`);
         this.incomplete = true;
+        this.partialReason ??= 'crawl_failed';
         this.diagnosis.push(text);
         this.log('warn', text);
       }
@@ -866,6 +881,7 @@ class RunExecution {
       if (!this.work.aborted) {
         const text = `smoke tests stopped at the ${seconds(this.budgets.runMs)} run budget; ${String(skipped)} accepted test(s) skipped`;
         this.incomplete = true;
+        this.partialReason ??= 'run_budget';
         this.diagnosis.push(text);
         this.log('warn', text);
       }
@@ -942,6 +958,7 @@ class RunExecution {
     const budget = runSignal.aborted ? this.budgets.runMs : this.budgets.crawlMs;
     const text = `crawl stopped at its ${seconds(budget)} budget after ${String(this.pages.length)} page(s)`;
     this.incomplete = true;
+    this.partialReason ??= runSignal.aborted ? 'run_budget' : 'crawl_budget';
     this.diagnosis.push(text);
     this.log('warn', text);
   }
@@ -1171,6 +1188,23 @@ class RunExecution {
     return Math.min(hard, this.cancelledAt + CANCEL_TEARDOWN_LIMIT_MS);
   }
 
+  /**
+   * The deadline handed to the process teardown: what is left of the cancel budget once a cancel
+   * was requested, otherwise the time until the report must wait no longer. A margin keeps the
+   * teardown's own report ahead of the moment the wait gives up on it.
+   */
+  private teardownBudget(): number {
+    const now = this.init.now();
+    const limit =
+      this.cancelledAt === undefined
+        ? this.teardownLimit()
+        : Math.min(this.teardownLimit(), this.cancelledAt + CANCEL_BUDGET_MS);
+    const budget = limit - now - TEARDOWN_REPORT_MARGIN_MS;
+    // A cancel budget spent elsewhere still leaves teardown a moment to try, within the wait.
+    const floor = Math.min(MIN_TEARDOWN_MS, this.teardownLimit() - now - TEARDOWN_REPORT_MARGIN_MS);
+    return Math.max(0, budget, floor);
+  }
+
   /** Stops what this run started: the browser pool and owned processes, never attached apps. */
   private async teardown(): Promise<void> {
     const tasks: Promise<unknown>[] = [];
@@ -1180,7 +1214,7 @@ class RunExecution {
     this.app = undefined;
     if (pool !== undefined) tasks.push(pool.close().catch(() => undefined));
     if (app !== undefined) {
-      const teardown = app.teardown().then(
+      const teardown = app.teardown({ timeoutMs: this.teardownBudget() }).then(
         (report) => {
           for (const survivor of report.survivors) {
             this.log(
@@ -1194,7 +1228,9 @@ class RunExecution {
           if (report.unverifiable > 0) {
             this.log(
               'warn',
-              `${String(report.unverifiable)} process(es) could not be identified and may survive`,
+              report.timedOut === true
+                ? `teardown reached its deadline; ${String(report.unverifiable)} process(es) were not verified stopped and may survive`
+                : `${String(report.unverifiable)} process(es) could not be identified and may survive`,
             );
           }
         },

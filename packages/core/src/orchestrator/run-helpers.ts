@@ -2,7 +2,7 @@
 // (SPEC §11.1) and the startup diagnosis that ends a run whose app did not come up (SPEC §3.1).
 
 import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
+import { connect, isIP } from 'node:net';
 import { join } from 'node:path';
 import { isLoopbackAddress } from '../network/safe-http-client.js';
 import { normaliseOrigin, OriginError } from '../network/origin-set.js';
@@ -58,15 +58,43 @@ export type HostPin =
   | { readonly kind: 'unresolved' }
   | { readonly kind: 'refused'; readonly addresses: readonly string[] };
 
+/** Whether a TCP connection to `address`:`port` is accepted within `timeoutMs`. */
+export function acceptsConnection(
+  address: string,
+  port: number,
+  timeoutMs: number,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: address, port });
+    const done = (accepted: boolean): void => {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(accepted);
+    };
+    const timer = setTimeout(() => {
+      done(false);
+    }, timeoutMs);
+    socket.once('connect', () => {
+      done(true);
+    });
+    socket.once('error', () => {
+      done(false);
+    });
+  });
+}
+
 /**
- * Decides the browser pin of a loopback attach host (SPEC §4.6). An address literal needs none.
- * A name must resolve to loopback addresses only; the first becomes the pin, so a later DNS
- * change cannot move crawl traffic. A name that does not resolve is left to the browser's own
- * loopback handling of `localhost` names.
+ * Decides the pin of a loopback attach host (SPEC §4.6): the browser and the network policy
+ * connect to the pinned address only, so a later DNS change cannot move crawl traffic. An address
+ * literal needs none. A name must resolve to loopback addresses only. Of several addresses, the
+ * first that `accepts` a connection is pinned (`localhost` often resolves to `::1` first while a
+ * server listens on `127.0.0.1` only); otherwise the first. A name that does not resolve is left
+ * to the browser's own loopback handling of `localhost` names.
  */
 export async function pinLoopbackHost(
   hostname: string,
   resolve: (hostname: string) => Promise<readonly string[]>,
+  accepts?: (address: string) => Promise<boolean>,
 ): Promise<HostPin> {
   const bare = hostname.startsWith('[') ? hostname.slice(1, -1) : hostname;
   if (isIP(bare) !== 0) return { kind: 'literal' };
@@ -81,7 +109,16 @@ export async function pinLoopbackHost(
   if (addresses.some((address) => !isLoopbackAddress(address))) {
     return { kind: 'refused', addresses };
   }
-  return { kind: 'pinned', host: bare.toLowerCase(), address: first };
+  let address = first;
+  if (accepts !== undefined && addresses.length > 1) {
+    for (const candidate of addresses) {
+      if (await accepts(candidate)) {
+        address = candidate;
+        break;
+      }
+    }
+  }
+  return { kind: 'pinned', host: bare.toLowerCase(), address };
 }
 
 /**

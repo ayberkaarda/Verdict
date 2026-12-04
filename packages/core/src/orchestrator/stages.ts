@@ -79,6 +79,8 @@ export interface TeardownSummary {
   }[];
   readonly busyPorts: readonly number[];
   readonly unverifiable: number;
+  /** Teardown returned at its deadline; `unverifiable` and `busyPorts` hold what it left. */
+  readonly timedOut?: boolean;
 }
 
 /** Owns the processes of one managed run. `teardown` is safe to call while `launch` is pending. */
@@ -90,7 +92,11 @@ export interface AppStage {
    * service is used even while another is still starting.
    */
   services?(): readonly StartedService[];
-  teardown(): Promise<TeardownSummary>;
+  /**
+   * Stops the owned processes. `timeoutMs` is the orchestrator's remaining budget: teardown
+   * returns by then, reporting what it could not verify instead of blocking.
+   */
+  teardown(options?: { readonly timeoutMs?: number }): Promise<TeardownSummary>;
 }
 
 export interface ReachabilityResult {
@@ -228,9 +234,11 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
             };
           });
         },
-        async teardown() {
+        async teardown(options) {
           try {
-            const report = await launcher.teardown();
+            const report = await launcher.teardown(
+              options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs },
+            );
             return {
               survivors: report.survivors.map(({ pid, service, commandLine }) => ({
                 pid,
@@ -239,6 +247,7 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
               })),
               busyPorts: report.busyPorts,
               unverifiable: report.unverifiable.length,
+              timedOut: report.timedOut,
             };
           } finally {
             if (!closed) {

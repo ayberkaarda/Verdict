@@ -6,7 +6,11 @@ import type { RunEvent, RunSummary } from '@verdict/shared';
 import type { DatabaseService } from '../../src/db/database.js';
 import { pages, runEvents, runs, testResults } from '../../src/db/schema.js';
 import type { BrowserPoolOptions } from '../../src/browser/index.js';
-import { RunOrchestrator, RunRefusedError } from '../../src/orchestrator/index.js';
+import {
+  CANCEL_BUDGET_MS,
+  RunOrchestrator,
+  RunRefusedError,
+} from '../../src/orchestrator/index.js';
 import { WorkspaceTrustStore } from '../../src/trust/index.js';
 import {
   collect,
@@ -261,7 +265,11 @@ describe('RunOrchestrator: score and partial reasons', () => {
         phaseBudgets: { crawlMs: 300 },
       }).start({ target: { kind: 'managed', projectPath: project.root } })
     ).done;
-    expect(cut).toMatchObject({ status: 'completed', partial: true });
+    expect(cut).toMatchObject({
+      status: 'completed',
+      partial: true,
+      partialReason: 'crawl_budget',
+    });
     expect(cut.diagnosis.join(' ')).toMatch(/crawl stopped at its .* budget/);
 
     const failing = fakeBrowser({ pages: site });
@@ -275,7 +283,11 @@ describe('RunOrchestrator: score and partial reasons', () => {
         target: { kind: 'managed', projectPath: project.root },
       })
     ).done;
-    expect(crashed).toMatchObject({ status: 'completed', partial: true });
+    expect(crashed).toMatchObject({
+      status: 'completed',
+      partial: true,
+      partialReason: 'crawl_failed',
+    });
     expect(crashed.diagnosis.join(' ')).toMatch(/crawl failed: browser crashed/);
     const row = db.db.select().from(runs).where(eq(runs.id, crashed.runId)).get();
     expect(row?.partial).toBe(true);
@@ -296,6 +308,7 @@ describe('RunOrchestrator: score and partial reasons', () => {
     ).done;
     expect(summary.tests.skipped).toBeGreaterThan(0);
     expect(summary.partial).toBe(true);
+    expect(summary.partialReason).toBe('run_budget');
     expect(summary.diagnosis.join(' ')).toMatch(/run budget/);
   });
 });
@@ -401,6 +414,39 @@ describe('RunOrchestrator: cancel', () => {
     expect(orchestrator.cancel(handle.runId)).toBe(false);
     const row = db.db.select().from(runs).where(eq(runs.id, handle.runId)).get();
     expect(row).toMatchObject({ status: 'cancelled', phase: 'cancelled' });
+  });
+
+  it('gives teardown what is left of the cancel budget as its deadline', async () => {
+    await trusted();
+    const browser = fakeBrowser({ pages: site, hangCrawl: true });
+    const { stages, state } = fakeStages(browser.stage);
+    const orchestrator = new RunOrchestrator({ db, dataDir: data.dir, stages });
+    const { events, listener } = collect();
+    const handle = await orchestrator.start(
+      { target: { kind: 'managed', projectPath: project.root } },
+      listener,
+    );
+    while (!events.some((event) => event.type === 'page_discovered')) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    handle.cancel();
+    await handle.done;
+    const [timeoutMs] = state.teardownTimeouts;
+    expect(timeoutMs).toBeGreaterThan(0);
+    expect(timeoutMs).toBeLessThanOrEqual(CANCEL_BUDGET_MS);
+  });
+
+  it('gives teardown at most the time left before the run deadline', async () => {
+    await trusted();
+    const browser = fakeBrowser({ pages: site });
+    const { stages, state } = fakeStages(browser.stage);
+    const orchestrator = new RunOrchestrator({ db, dataDir: data.dir, stages, totalMs: 20_000 });
+    await (
+      await orchestrator.start({ target: { kind: 'managed', projectPath: project.root } })
+    ).done;
+    const [timeoutMs] = state.teardownTimeouts;
+    expect(timeoutMs).toBeGreaterThan(0);
+    expect(timeoutMs).toBeLessThan(20_000);
   });
 
   it('ends as cancelled when the cancel arrives while the report waits for teardown', async () => {

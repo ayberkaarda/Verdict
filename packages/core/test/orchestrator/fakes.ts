@@ -203,6 +203,8 @@ export interface FakeAppOptions {
 
 export interface FakeStagesState {
   teardowns: number;
+  /** The deadline each teardown call was given. */
+  teardownTimeouts: (number | undefined)[];
   launched: boolean;
   appInput: AppStageInput | undefined;
 }
@@ -212,7 +214,12 @@ export function fakeStages(
   app: FakeAppOptions = {},
   plan: LaunchPlan | null = demoPlan,
 ): { stages: RunStages; state: FakeStagesState } {
-  const state: FakeStagesState = { teardowns: 0, launched: false, appInput: undefined };
+  const state: FakeStagesState = {
+    teardowns: 0,
+    teardownTimeouts: [],
+    launched: false,
+    appInput: undefined,
+  };
   const services = app.services ?? [
     {
       name: 'web',
@@ -258,8 +265,9 @@ export function fakeStages(
           }
           return services;
         },
-        async teardown() {
+        async teardown(options) {
           state.teardowns += 1;
+          state.teardownTimeouts.push(options?.timeoutMs);
           await delay(app.teardownMs ?? 0);
           return { survivors: [], busyPorts: [], unverifiable: 0 };
         },

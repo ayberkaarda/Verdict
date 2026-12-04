@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import type { MethodHandlers } from '@verdict/shared';
+import type { MethodHandlers, RunSummary } from '@verdict/shared';
 import type { DatabaseService } from '../db/database.js';
 import { settings } from '../db/schema.js';
 import type { PhaseBudgets } from '../orchestrator/budgets.js';
@@ -39,6 +39,12 @@ export interface EngineRunOptions {
   readonly allowNonLoopback?: boolean;
   /** Receives every redacted run event (front ends forward them as `engine.event`). */
   readonly onEvent?: RunEventListener;
+  /**
+   * Called once per run when it is done: its teardown finished or its deadline passed, and its
+   * report is stored. A front end that exits after a run waits for this, not for `run_finished`
+   * (which a run whose report could not be sent never emits).
+   */
+  readonly onRunDone?: (runId: string, summary: RunSummary) => void;
   /** Aborting cancels every active run (engine shutdown). */
   readonly signal?: AbortSignal;
   /** Environment for package-manager resolution. Default `process.env`. */
@@ -136,6 +142,12 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
             confirmNonLoopback: () => Promise.resolve(confirmNonLoopback === true),
           },
         );
+        const { onRunDone } = runs ?? {};
+        if (onRunDone !== undefined) {
+          void handle.done.then((summary) => {
+            onRunDone(handle.runId, summary);
+          });
+        }
         return { ok: true as const, runId: handle.runId };
       } catch (error) {
         if (error instanceof RunRefusedError) {
