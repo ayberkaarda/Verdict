@@ -1,6 +1,6 @@
 // Cancel acceptance (PHASES Phase 1, ADR-0004): a child starts a listening grandchild, waits at least
 // one second so the 500 ms sampler observes it, then exits; teardown must still stop the
-// re-parented grandchild and free its port, within 2 s.
+// re-parented grandchild and free its port, within 2 s. Runs in the single-worker timing project.
 
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
