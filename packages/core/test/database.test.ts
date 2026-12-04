@@ -29,6 +29,7 @@ const EXPECTED_TABLES = [
   'runs',
   'settings',
   'spec_revisions',
+  'spec_status_changes',
   'test_results',
   'test_specs',
   'visual_baselines',

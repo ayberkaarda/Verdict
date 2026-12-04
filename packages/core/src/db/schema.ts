@@ -31,6 +31,7 @@ import {
   SeverityValues,
   SpecOriginValues,
   SpecRevisionReasonValues,
+  SpecStatusChangeReasonValues,
   SpecStatusValues,
   TestResultStatusValues,
 } from '@verdict/shared';
@@ -156,6 +157,7 @@ export const testSpecs = sqliteTable(
   },
   (t) => [
     uniqueIndex('test_specs_project_slug_unique').on(t.projectId, t.slug),
+    index('test_specs_project_status_idx').on(t.projectId, t.status),
     check('test_specs_origin_check', oneOf(t.origin, SpecOriginValues)),
     check('test_specs_status_check', oneOf(t.status, SpecStatusValues)),
   ],
@@ -177,6 +179,28 @@ export const specRevisions = sqliteTable(
   (t) => [
     uniqueIndex('spec_revisions_spec_revision_unique').on(t.specId, t.revision),
     check('spec_revisions_reason_check', oneOf(t.reason, SpecRevisionReasonValues)),
+  ],
+);
+
+/** Append-only lifecycle log of `test_specs.status` (kept / retired, SPEC §3.4). */
+export const specStatusChanges = sqliteTable(
+  'spec_status_changes',
+  {
+    id: text('id').primaryKey(),
+    specId: text('spec_id')
+      .notNull()
+      .references(() => testSpecs.id, { onDelete: 'cascade' }),
+    fromStatus: text('from_status', { enum: SpecStatusValues }).notNull(),
+    toStatus: text('to_status', { enum: SpecStatusValues }).notNull(),
+    reason: text('reason', { enum: SpecStatusChangeReasonValues }).notNull(),
+    runId: text('run_id').references(() => runs.id, { onDelete: 'set null' }),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('spec_status_changes_spec_idx').on(t.specId, t.createdAt),
+    check('spec_status_changes_from_check', oneOf(t.fromStatus, SpecStatusValues)),
+    check('spec_status_changes_to_check', oneOf(t.toStatus, SpecStatusValues)),
+    check('spec_status_changes_reason_check', oneOf(t.reason, SpecStatusChangeReasonValues)),
   ],
 );
 

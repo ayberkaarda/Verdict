@@ -1,16 +1,24 @@
 import {
   LocatorFingerprintSchema,
   SpecRevisionSchema,
+  SpecStatusChangeSchema,
   TestResultSchema,
   TestSpecRecordSchema,
 } from '@verdict/shared';
-import type { locatorFingerprints, specRevisions, testResults, testSpecs } from '../schema.js';
+import type {
+  locatorFingerprints,
+  specRevisions,
+  specStatusChanges,
+  testResults,
+  testSpecs,
+} from '../schema.js';
 import { defineMapper, fromJson, fromNullableJson, toJson, toNullableJson } from './mapper.js';
 
 export type TestSpecRow = typeof testSpecs.$inferSelect;
 export type SpecRevisionRow = typeof specRevisions.$inferSelect;
 export type LocatorFingerprintRow = typeof locatorFingerprints.$inferSelect;
 export type TestResultRow = typeof testResults.$inferSelect;
+export type SpecStatusChangeRow = typeof specStatusChanges.$inferSelect;
 
 export const testSpecMapper = defineMapper(TestSpecRecordSchema, {
   toRow: (s): TestSpecRow => ({
@@ -104,4 +112,9 @@ export const testResultMapper = defineMapper(TestResultSchema, {
     healed: r.healed,
     heal: fromNullableJson(r.healJson),
   }),
+});
+
+export const specStatusChangeMapper = defineMapper(SpecStatusChangeSchema, {
+  toRow: (c): SpecStatusChangeRow => ({ ...c }),
+  fromRow: (r: SpecStatusChangeRow) => ({ ...r }),
 });
