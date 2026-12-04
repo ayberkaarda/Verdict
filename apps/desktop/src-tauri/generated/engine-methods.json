@@ -72,6 +72,10 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.run.llmFallback.answer",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.run.start",
     "exposure": "renderer"
   },

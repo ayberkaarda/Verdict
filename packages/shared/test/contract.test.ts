@@ -36,6 +36,7 @@ describe('engine contract', () => {
       | 'engine.shutdown'
       | 'engine.run.start'
       | 'engine.run.cancel'
+      | 'engine.run.llmFallback.answer'
       | 'engine.workspace.trustStatus'
       | 'engine.workspace.trust'
       | 'engine.providers.list'
@@ -81,6 +82,16 @@ describe('engine contract', () => {
     expect(folderParams.safeParse({}).success).toBe(true);
     expect(folderParams.safeParse({ title: 'a'.repeat(120) }).success).toBe(true);
     expect(folderParams.safeParse({ title: 'a'.repeat(121) }).success).toBe(false);
+  });
+
+  it('validates the LLM fallback answer and exposes it to the renderer', () => {
+    const answer = contract['engine.run.llmFallback.answer'];
+    expect(answer.exposure).toBe('renderer');
+    expect(answer.params.safeParse({ runId: 'r1', proceed: false }).success).toBe(true);
+    expect(answer.params.safeParse({ runId: 'r1' }).success).toBe(false);
+    expect(answer.params.safeParse({ runId: '', proceed: true }).success).toBe(false);
+    expect(answer.params.safeParse({ runId: 'r1', proceed: true, extra: 1 }).success).toBe(false);
+    expect(answer.result.safeParse({ accepted: true }).success).toBe(true);
   });
 
   it('generates the sorted shell manifest and excludes internal methods', () => {

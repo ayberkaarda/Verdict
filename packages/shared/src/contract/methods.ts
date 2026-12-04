@@ -214,6 +214,16 @@ export const contract = Object.freeze({
     result: z.object({ cancelled: z.boolean() }),
     exposure: 'renderer',
   }),
+  /**
+   * The answer to a run's "model unreachable" question (SPEC §3.5): `proceed: true` continues
+   * without a model, `false` stops the run (`cancelled`, with the reason). `accepted` is `false`
+   * when the run is not waiting for an answer (unknown, finished, already answered or timed out).
+   */
+  'engine.run.llmFallback.answer': defineMethod('engine.run.llmFallback.answer', {
+    params: z.strictObject({ runId: ContractIdSchema, proceed: z.boolean() }),
+    result: z.object({ accepted: z.boolean() }),
+    exposure: 'renderer',
+  }),
   'engine.workspace.trustStatus': defineMethod('engine.workspace.trustStatus', {
     params: z.strictObject({ path: z.string().min(1).max(4096) }),
     result: WorkspaceTrustStatusSchema,

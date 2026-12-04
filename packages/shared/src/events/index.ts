@@ -209,7 +209,10 @@ export const RunEventSchema = z.discriminatedUnion('type', [
     phase: RunPhaseSchema,
     status: PhaseEventStatusSchema,
     elapsedMs: Millis,
-    /** On `planning` events: the run's LLM roles, the cloud badge, and why it is skipped. */
+    /**
+     * On `planning` events (and the `generating` event that ends with the provider unusable): the
+     * run's LLM roles, the cloud badge, and why the LLM is not used.
+     */
     llm: RunLlmInfoSchema.optional(),
   }),
   z.object({ type: z.literal('log'), level: LogLevelSchema, message: z.string() }),
