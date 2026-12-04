@@ -5,11 +5,13 @@
 // - Every 500 ms the descendant tree is sampled. A new process becomes owned (by PID + start time)
 //   only while its parent is alive and still carries the owned identity; once owned it stays owned
 //   after its parent exits.
-// - Teardown: Windows `taskkill /T /F` per live root, then a kill for every owned PID still alive;
+// - Teardown: Windows `taskkill /T /F` for every live root in parallel, then a kill for every owned
+//   PID still alive;
 //   Linux SIGTERM to owned process groups, SIGKILL after a grace period. Direct children are
 //   signalled through their ChildProcess handle. Every numeric PID or group signal is preceded by
-//   a fresh read of that PID's identity; a mismatch skips the signal, an unreadable identity is
-//   reported as unverifiable.
+//   a fresh read of that PID's identity (independent targets are read in one batched query and
+//   signalled synchronously right after it); a mismatch skips the signal, an unreadable identity
+//   is reported as unverifiable.
 // - Verification: each owned PID must be gone (or carry another start time) and each owned port
 //   must be free. Survivors and unverifiable processes are reported, never ignored.
 
@@ -17,6 +19,7 @@ import type { ChildProcess } from 'node:child_process';
 import { systemSignaller } from './process-table.js';
 import {
   compareStartTimes,
+  readIdentities,
   scanTable,
   type ListenerInfo,
   type ProcessInfo,
@@ -27,6 +30,8 @@ import {
 
 export const SAMPLE_INTERVAL_MS = 500;
 export const TERM_GRACE_MS = 1500;
+/** Poll interval while teardown waits for processes to exit and ports to close. */
+export const VERIFY_POLL_MS = 25;
 
 export interface OwnedProcess {
   readonly pid: number;
@@ -239,21 +244,22 @@ export class ProcessTracker {
     const byPid = new Map<number, OwnedRecord[]>();
     for (const record of candidates) byPid.set(record.pid, [...(byPid.get(record.pid) ?? []), record]);
     const listeners = await this.table.listeners(new Set(byPid.keys()));
-    const identities = new Map<number, Promise<ProcessInfo | undefined>>();
+    const owners = listeners.flatMap((listener) =>
+      listener.pid !== undefined && byPid.has(listener.pid) ? [listener.pid] : [],
+    );
+    const identities = new Map<number, ProcessInfo>();
+    try {
+      const scan = await readIdentities(this.table, owners);
+      for (const info of scan.processes) identities.set(info.pid, info);
+    } catch (error) {
+      this.onError(error);
+    }
     const result: OwnedListener[] = [];
     for (const listener of listeners) {
       const pid = listener.pid;
       const records = pid === undefined ? undefined : byPid.get(pid);
       if (pid === undefined || records === undefined) continue;
-      let identity = identities.get(pid);
-      if (identity === undefined) {
-        identity = this.table.get(pid).catch((error: unknown) => {
-          this.onError(error);
-          return undefined;
-        });
-        identities.set(pid, identity);
-      }
-      const info = await identity;
+      const info = identities.get(pid);
       const owner = records.find((record) =>
         record.startTime === undefined
           ? handleAlive(record.child)
@@ -391,19 +397,42 @@ export class ProcessTracker {
 
   /** Re-reads `record`'s identity right before a numeric signal. */
   private async identify(record: OwnedRecord): Promise<Identity> {
-    let info: ProcessInfo | undefined;
+    return (await this.identifyAll([record])).get(record) ?? { kind: 'unreadable' };
+  }
+
+  /** Re-reads the identities of `records` in one query, right before they are signalled. */
+  private async identifyAll(records: readonly OwnedRecord[]): Promise<Map<OwnedRecord, Identity>> {
+    const result = new Map<OwnedRecord, Identity>();
+    if (records.length === 0) return result;
+    let scan: ProcessScan | undefined;
     try {
-      info = await this.table.get(record.pid);
+      scan = await readIdentities(
+        this.table,
+        records.map((record) => record.pid),
+      );
     } catch (error) {
       this.onError(error);
-      return { kind: 'unreadable' };
     }
-    if (info === undefined) return { kind: 'gone' };
-    if (record.startTime === undefined) {
-      // Only a direct child with an open handle has no start time yet; its PID cannot be reused.
-      return handleAlive(record.child) ? { kind: 'confirmed', info } : { kind: 'gone' };
+    const byPid = new Map(scan?.processes.map((info) => [info.pid, info]));
+    for (const record of records) {
+      if (scan === undefined || scan.unreadable.has(record.pid)) {
+        result.set(record, { kind: 'unreadable' });
+        continue;
+      }
+      const info = byPid.get(record.pid);
+      if (info === undefined) {
+        result.set(record, { kind: 'gone' });
+      } else if (record.startTime === undefined) {
+        // Only a direct child with an open handle has no start time yet; its PID cannot be reused.
+        result.set(record, handleAlive(record.child) ? { kind: 'confirmed', info } : { kind: 'gone' });
+      } else {
+        result.set(
+          record,
+          info.startTime === record.startTime ? { kind: 'confirmed', info } : { kind: 'gone' },
+        );
+      }
     }
-    return info.startTime === record.startTime ? { kind: 'confirmed', info } : { kind: 'gone' };
+    return result;
   }
 
   private markUnverifiable(record: OwnedRecord, unverifiable: Unverifiable): void {
@@ -443,6 +472,45 @@ export class ProcessTracker {
     }
   }
 
+  /**
+   * Like {@link signalVerified} for many records: live direct children through their handle, the
+   * rest after one batched identity read, each signalled synchronously right after that read.
+   */
+  private async signalAll(
+    records: readonly OwnedRecord[],
+    signal: NodeJS.Signals,
+    signalled: number[],
+    unverifiable: Unverifiable,
+  ): Promise<void> {
+    const byPid: OwnedRecord[] = [];
+    for (const record of records) {
+      if (handleAlive(record.child)) {
+        record.child.kill(signal);
+        signalled.push(record.pid);
+      } else if (record.startTime !== undefined && !unverifiable.has(record)) {
+        byPid.push(record);
+      }
+    }
+    const identities = await this.identifyAll(byPid);
+    for (const record of byPid) {
+      const identity = identities.get(record);
+      if (identity === undefined || identity.kind === 'unreadable') {
+        this.markUnverifiable(record, unverifiable);
+        continue;
+      }
+      if (identity.kind === 'gone') {
+        record.gone = true;
+        continue;
+      }
+      try {
+        this.signaller.kill(record.pid, signal);
+        signalled.push(record.pid);
+      } catch (error) {
+        this.onError(error);
+      }
+    }
+  }
+
   /** Marks records that a fresh scan shows as exited, so they need no identity read. */
   private markExited(scan: ProcessScan | undefined): void {
     if (scan === undefined) return;
@@ -457,10 +525,11 @@ export class ProcessTracker {
     // A live root's PID cannot be reused while Node holds its process handle. The tree kill still
     // goes out only after its identity was re-read; otherwise the handle alone is used.
     const roots = this.records.filter((record) => record.root && handleAlive(record.child));
+    const identities = await this.identifyAll(roots);
     await Promise.all(
       roots.map(async (record) => {
-        const identity = await this.identify(record);
-        if (identity.kind === 'confirmed') {
+        const identity = identities.get(record);
+        if (identity?.kind === 'confirmed') {
           await this.signaller.killTree(record.pid);
         } else if (handleAlive(record.child)) {
           record.child.kill('SIGKILL');
@@ -471,11 +540,12 @@ export class ProcessTracker {
       }),
     );
     // Re-parented descendants are not reached by /T: kill each still-alive owned PID.
-    this.markExited(await this.freshScan());
-    for (const record of this.records) {
-      if (record.gone) continue;
-      await this.signalVerified(record, 'SIGKILL', signalled, unverifiable);
-    }
+    await this.signalAll(
+      this.records.filter((record) => !record.gone),
+      'SIGKILL',
+      signalled,
+      unverifiable,
+    );
   }
 
   private async killPosix(signalled: number[], unverifiable: Unverifiable): Promise<void> {
@@ -564,27 +634,30 @@ export class ProcessTracker {
     let alive: OwnedRecord[];
     let busyPorts: number[];
     for (;;) {
-      const current = await this.freshScan();
+      // A record seen exited (or reused) can never come back: only the others are read again.
+      const pending = this.records.filter((record) => !record.gone && !unverifiable.has(record));
+      const [current, ports] = await Promise.all([
+        this.readPending(pending),
+        this.busyOwnedPorts(),
+      ]);
+      busyPorts = ports;
       alive = [];
       if (current === undefined) {
-        for (const record of this.records) {
-          if (!record.gone) this.markUnverifiable(record, unverifiable);
-        }
+        for (const record of pending) this.markUnverifiable(record, unverifiable);
       } else {
         const byPid = new Map(current.processes.map((info) => [info.pid, info]));
-        for (const record of this.records) {
-          if (unverifiable.has(record)) continue;
+        for (const record of pending) {
           // Alive with an identity that cannot be read: neither a survivor nor gone.
-          if (!record.gone && record.startTime !== undefined && current.unreadable.has(record.pid)) {
+          if (record.startTime !== undefined && current.unreadable.has(record.pid)) {
             this.markUnverifiable(record, unverifiable);
             continue;
           }
           if (this.isAlive(record, byPid, current.unreadable)) alive.push(record);
+          else if (record.startTime !== undefined) record.gone = true;
         }
       }
-      busyPorts = await this.busyOwnedPorts();
       if ((alive.length === 0 && busyPorts.length === 0) || Date.now() >= deadline) break;
-      await delay(100);
+      await delay(VERIFY_POLL_MS);
     }
     const survivors = await Promise.all(
       alive.map(async (record) => {
@@ -598,6 +671,19 @@ export class ProcessTracker {
       }),
     );
     return { survivors, busyPorts };
+  }
+
+  /** Identities of the records with a start time; `undefined` if they could not be read. */
+  private async readPending(pending: readonly OwnedRecord[]): Promise<ProcessScan | undefined> {
+    try {
+      return await readIdentities(
+        this.table,
+        pending.flatMap((record) => (record.startTime === undefined ? [] : [record.pid])),
+      );
+    } catch (error) {
+      this.onError(error);
+      return undefined;
+    }
   }
 
   private async busyOwnedPorts(): Promise<number[]> {
