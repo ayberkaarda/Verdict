@@ -1,6 +1,7 @@
 // RunOrchestrator (SPEC §3.1, §4.6, §4.7): drives one run through
-// IDLE → DISCOVERING → STARTING_APP → CRAWLING → RUNNING(smoke, overlapping the crawl) → REPORTING
-// → DONE, or ends it as CANCELLED / FAILED. It enforces the global deadline and the phase
+// IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING → RUNNING → REPORTING → DONE,
+// or ends it as CANCELLED / FAILED. Smoke specs run while the crawl is still going, planning starts
+// after the first five pages, and generated specs run as they stream in. It enforces the global deadline and the phase
 // sub-budgets, threads an AbortSignal through every stage, tears down only the processes it
 // started, and redacts every event before it is persisted or fanned out (SPEC §11.1).
 
@@ -17,6 +18,7 @@ import {
   type HealthScore,
   type PartialReason,
   type RunEvent,
+  type RunLlmInfo,
   type RunMetrics,
   type RunMode,
   type RunOptions,
@@ -42,6 +44,7 @@ import {
   type ConfirmationRequest,
 } from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
+import type { PlannedPage } from '../ai/planner.js';
 import type { LaunchPlan } from '../project/types.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
 import { toStatus, WorkspaceTrustStore } from '../trust/trust-store.js';
@@ -62,8 +65,10 @@ import {
   CRAWL_MAX_DEPTH,
   CRAWL_MAX_PAGES,
   PHASE_BUDGETS,
+  PLAN_AFTER_PAGES,
   type PhaseBudgets,
 } from './budgets.js';
+import { LlmRun, type LlmRunHost } from './llm-run.js';
 import {
   acceptsConnection,
   AttachUrlError,
@@ -84,6 +89,9 @@ import type { AppStage, ReachabilityResult, RunStages, StartedService } from './
 const TEARDOWN_REPORT_MARGIN_MS = 200;
 /** Least time teardown gets when a cancel arrives with its budget already spent. */
 const MIN_TEARDOWN_MS = 500;
+
+/** How long a run waits for LLM preparation to stop once the pipeline has ended. */
+const LLM_STOP_WAIT_MS = 1_000;
 
 /** How long each address of a multi-address loopback name gets to accept the pin probe. */
 const PIN_PROBE_TIMEOUT_MS = 1_000;
@@ -109,6 +117,11 @@ export interface RunPrompts {
   confirmNonLoopback?(origin: string): Promise<boolean>;
   /** Reuse of an unidentified listener and highlighted scripts (SPEC §3.4, §4.4). */
   readonly confirm?: ConfirmationPort;
+  /**
+   * The LLM provider cannot be used: `true` continues LLM-free (Phase 1 behaviour), anything else
+   * ends the run. Without this prompt the run continues LLM-free and reports why.
+   */
+  confirmLlmFallback?(message: string): Promise<boolean>;
 }
 
 export type RunEventListener = (event: RunEvent, seq: number, runId: string) => void;
@@ -395,6 +408,8 @@ class RunExecution {
   private readonly workers: number;
   private readonly cancelController = new AbortController();
   private readonly deadlineController = new AbortController();
+  /** Aborted with the error that ends the run (the user declined the LLM-free fallback). */
+  private readonly failController = new AbortController();
   private readonly work: AbortSignal;
   private deadlineTimer: NodeJS.Timeout | undefined;
   private cancelledAt: number | undefined;
@@ -435,6 +450,14 @@ class RunExecution {
   private launchPlan: LaunchPlan | null = null;
   /** Loopback attach host names pinned to their verified address for the browser. */
   private hostPins: Readonly<Record<string, string>> | undefined;
+  /** The LLM part of the run; undefined for LLM-free runs. */
+  private readonly llm: LlmRun | undefined;
+  private projectName: string | null = null;
+  private routes: readonly string[] = [];
+  /** Crawled pages as the planner sees them (redacted). */
+  private readonly plannedPages: PlannedPage[] = [];
+  /** Requested and final URLs of crawled pages: where generated `goto` steps may go. */
+  private readonly pageUrls: string[] = [];
 
   constructor(init: ExecutionInit) {
     this.init = init;
@@ -445,9 +468,56 @@ class RunExecution {
     this.budgets = { ...PHASE_BUDGETS[init.mode], ...options.phaseBudgets };
     this.totalMs = options.totalMs ?? BUDGETS[init.mode].totalMs;
     this.workers = Math.max(1, options.workers ?? defaultWorkerCount(availableParallelism()));
-    this.work = AbortSignal.any([this.cancelController.signal, this.deadlineController.signal]);
+    this.work = AbortSignal.any([
+      this.cancelController.signal,
+      this.deadlineController.signal,
+      this.failController.signal,
+    ]);
     this.secrets = [...init.preflight.secrets];
     this.redactor = createRedactor({ dynamicSecrets: this.secrets });
+    const llmStage = options.stages.llm;
+    this.llm = llmStage === undefined ? undefined : new LlmRun(llmStage, this.llmHost());
+  }
+
+  private llmHost(): LlmRunHost {
+    const prompts = this.init.prompts;
+    return {
+      runId: this.init.runId,
+      mode: this.init.mode,
+      budgets: this.budgets,
+      work: this.work,
+      redactor: () => this.redactor,
+      addSecret: (secret) => {
+        this.addSecrets([secret]);
+      },
+      emit: (event) => {
+        this.emit(event);
+      },
+      log: (level, text) => {
+        this.log(level, text);
+      },
+      enterPhase: (phase, llm) => {
+        this.enterPhase(phase, llm);
+      },
+      donePhase: (phase) => {
+        this.donePhase(phase);
+      },
+      skipPhase: (phase, llm) => {
+        this.skipPhase(phase, llm);
+      },
+      remainingMs: () => this.remainingMs(),
+      recordAiRun: (row) => {
+        this.safely(() => {
+          this.init.store.insertAiRun(row);
+        });
+      },
+      ...(prompts.confirmLlmFallback === undefined
+        ? {}
+        : {
+            confirmFallback: async (text: string) =>
+              (await prompts.confirmLlmFallback?.(text)) === true,
+          }),
+    };
   }
 
   /** Returns `false` when the run has already finished or was already cancelled. */
@@ -526,6 +596,8 @@ class RunExecution {
   private async pipeline(): Promise<void> {
     const { preflight, target } = this.init;
     const paths = preflight.paths;
+    // Calibration or warm-up runs in parallel with discovery (SPEC §3.5).
+    this.llm?.start();
 
     if (paths !== undefined) {
       await this.discover(paths);
@@ -557,6 +629,8 @@ class RunExecution {
       );
       this.addSecrets(result.dynamicSecrets);
       this.launchPlan = result.launchPlan;
+      this.projectName = result.projectName;
+      this.routes = result.routes;
       if (result.cacheHit) this.cacheHits += 1;
       else this.cacheMisses += 1;
       this.init.store.updateProject(this.init.projectId, {
@@ -757,7 +831,11 @@ class RunExecution {
       this.init.runId,
     );
     this.enterPhase('crawling');
-    const runSignal = this.phaseSignal(this.budgets.runMs);
+    // Generated specs run inside the same window, extended by the plan and generate sub-budgets.
+    const llm = this.llm;
+    const runBudgetMs =
+      this.budgets.runMs + (llm === undefined ? 0 : this.budgets.planMs + this.budgets.generateMs);
+    const runSignal = this.phaseSignal(runBudgetMs);
     const crawlSignal = AbortSignal.any([runSignal, AbortSignal.timeout(this.budgets.crawlMs)]);
     const pool = await raceAbort(
       Promise.resolve(
@@ -792,6 +870,43 @@ class RunExecution {
       }
     };
 
+    // PLANNING starts after the first five pages or when the crawl ends, while crawling goes on.
+    let llmTask: Promise<void> | undefined;
+    let llmDone = llm === undefined;
+    const startPlanning = (): void => {
+      if (llm === undefined || llmTask !== undefined || this.work.aborted) return;
+      llmTask = llm
+        .planAndGenerate({
+          context: (maxTests) => ({
+            mode: this.init.mode,
+            maxTests,
+            projectName: this.projectName,
+            routes: this.routes,
+            pages: [...this.plannedPages],
+          }),
+          validatorInput: () => ({ routes: this.routes, pageUrls: [...this.pageUrls] }),
+          runSignal,
+          enqueue: (spec) => {
+            if (this.work.aborted || runSignal.aborted || this.slugs.has(spec.slug)) return false;
+            this.slugs.add(spec.slug);
+            this.acceptedSpecs += 1;
+            this.queue.push({ spec, settled: false });
+            pump();
+            return true;
+          },
+        })
+        .catch((error: unknown) => {
+          // Only a declined fallback ends the run here; a stopped run reports its own reason.
+          if (!this.work.aborted) {
+            this.failController.abort(error instanceof Error ? error : new Error(String(error)));
+          }
+        })
+        .finally(() => {
+          llmDone = true;
+          notify();
+        });
+    };
+
     const seenUrls = new Set<string>();
     const onPage = (page: CrawledPage): void => {
       if (this.work.aborted || seenUrls.has(page.url)) return;
@@ -821,6 +936,7 @@ class RunExecution {
         this.queue.push({ spec, settled: false });
       }
       pump();
+      if (this.pages.length >= PLAN_AFTER_PAGES) startPlanning();
     };
 
     try {
@@ -854,9 +970,10 @@ class RunExecution {
         this.log('warn', text);
       }
     }
+    startPlanning();
     this.donePhase('crawling');
 
-    // Smoke specs keep running until the queue is empty or the run budget ends.
+    // Specs keep running until generation has ended and the queue is empty, or the run budget ends.
     const stopped = new Promise<void>((resolve) => {
       if (runSignal.aborted) resolve();
       runSignal.addEventListener(
@@ -867,7 +984,7 @@ class RunExecution {
         { once: true },
       );
     });
-    while (!runSignal.aborted && (this.queue.length > 0 || this.inFlight.size > 0)) {
+    while (!runSignal.aborted && (this.queue.length > 0 || this.inFlight.size > 0 || !llmDone)) {
       await Promise.race([
         stopped,
         new Promise<void>((resolve) => {
@@ -879,13 +996,15 @@ class RunExecution {
     if (runSignal.aborted) {
       const skipped = this.skipQueued(this.work.aborted ? 'run stopped' : 'run budget exhausted');
       if (!this.work.aborted) {
-        const text = `smoke tests stopped at the ${seconds(this.budgets.runMs)} run budget; ${String(skipped)} accepted test(s) skipped`;
+        const text = `tests stopped at the ${seconds(runBudgetMs)} run budget; ${String(skipped)} accepted test(s) skipped`;
         this.incomplete = true;
         this.partialReason ??= 'run_budget';
         this.diagnosis.push(text);
         this.log('warn', text);
       }
     }
+    // Generation stops with the run budget; wait for it to settle before reporting.
+    if (llmTask !== undefined) await llmTask;
     if (this.runningEntered) this.donePhase('running');
     this.work.throwIfAborted();
   }
@@ -1036,6 +1155,9 @@ class RunExecution {
       screenshotPath: crawled.screenshotPath,
     };
     const id = this.init.store.insertPage(this.init.runId, page);
+    this.plannedPages.push({ url: crawled.url, title: crawled.title, status: crawled.status });
+    this.pageUrls.push(crawled.requestedUrl);
+    if (crawled.url !== crawled.requestedUrl) this.pageUrls.push(crawled.url);
     const rows = pageEvidence(crawled);
     const evidenceIds = this.init.store.insertEvidence(this.init.runId, 'page', id, rows);
     const errors = pageErrorCount(crawled);
@@ -1112,6 +1234,9 @@ class RunExecution {
       if (deadline || error === undefined) this.enterPhase('reporting');
     }
 
+    // Preparation that never got to planning (the app did not start) stops now.
+    await this.stopLlm();
+
     // Owned processes are stopped before the run is reported finished: a front end may exit as
     // soon as it sees `run_finished`. The wait is bounded, so a stalled teardown never blocks
     // the report past the run deadline (or past the cancel limit once a cancel was requested).
@@ -1122,13 +1247,17 @@ class RunExecution {
     this.committed = true;
     const cancelled = this.cancelController.signal.aborted;
     const deadline = !cancelled && this.deadlineController.signal.aborted;
-    const failed = !cancelled && !deadline && error !== undefined;
+    const declined: unknown = this.failController.signal.aborted
+      ? this.failController.signal.reason
+      : undefined;
+    const failure: unknown = error ?? declined;
+    const failed = !cancelled && !deadline && failure !== undefined;
     let outcome: RunOutcome = 'completed';
     if (cancelled) outcome = 'cancelled';
     else if (failed) outcome = 'failed';
     if (deadline) this.partialReason = 'deadline';
     if (cancelled) this.partialReason = 'cancelled';
-    const errorText = failed ? this.redactor.redact(message(error)) : null;
+    const errorText = failed ? this.redactor.redact(message(failure)) : null;
     if (failed) this.log('error', `run failed: ${errorText ?? ''}`);
 
     // The final score covers every recorded page and result, whatever ended the run.
@@ -1160,6 +1289,7 @@ class RunExecution {
       diagnosis: [...this.diagnosis],
       error: errorText,
       metrics: { ...metrics, totalMs: finishedAt - this.init.startedAt },
+      ...(this.llm === undefined ? {} : { llm: this.llm.info() }),
     };
     this.setPhase(terminal);
     this.emit({ type: 'phase', phase: terminal, status: 'done', elapsedMs: this.elapsed() });
@@ -1285,6 +1415,7 @@ class RunExecution {
       tokensPerSec: null,
       calibratedEstimate: null,
       generatedSpecs: 0,
+      ...this.llm?.metrics(),
       acceptedSpecs: this.acceptedSpecs,
       executedSpecs: this.executedSpecs,
       workers: this.workers,
@@ -1329,10 +1460,16 @@ class RunExecution {
     this.emit({ type: 'log', level, message: text });
   }
 
-  private enterPhase(phase: RunPhase): void {
+  private enterPhase(phase: RunPhase, llm?: RunLlmInfo): void {
     this.phaseStarted.set(phase, this.init.now());
     this.setPhase(phase);
-    this.emit({ type: 'phase', phase, status: 'started', elapsedMs: this.elapsed() });
+    this.emit({
+      type: 'phase',
+      phase,
+      status: 'started',
+      elapsedMs: this.elapsed(),
+      ...(llm === undefined ? {} : { llm }),
+    });
   }
 
   private donePhase(phase: RunPhase): void {
@@ -1341,8 +1478,28 @@ class RunExecution {
     this.emit({ type: 'phase', phase, status: 'done', elapsedMs: this.elapsed() });
   }
 
-  private skipPhase(phase: RunPhase): void {
-    this.emit({ type: 'phase', phase, status: 'skipped', elapsedMs: this.elapsed() });
+  private skipPhase(phase: RunPhase, llm?: RunLlmInfo): void {
+    this.emit({
+      type: 'phase',
+      phase,
+      status: 'skipped',
+      elapsedMs: this.elapsed(),
+      ...(llm === undefined ? {} : { llm }),
+    });
+  }
+
+  /** Stops LLM preparation that is still running, waiting at most a moment for it. */
+  private async stopLlm(): Promise<void> {
+    const llm = this.llm;
+    if (llm === undefined) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      llm.stop(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, LLM_STOP_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
   }
 
   private setPhase(phase: RunPhase): void {
