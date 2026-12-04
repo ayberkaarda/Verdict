@@ -7,6 +7,7 @@ import type {
   SafeHttpStreamResponse,
 } from '../../../src/network/safe-http-client.js';
 import type { GateHttpClient } from '../../../src/ai/profiles/gate.js';
+import { registerProviderHttp } from '../../../src/ai/providers/http.js';
 import type {
   AIProvider,
   ModelInfo,
@@ -26,7 +27,9 @@ export interface RecordedCall {
 
 export interface FakeReply {
   readonly status?: number;
-  readonly json: unknown;
+  readonly json?: unknown;
+  /** Raw body text (an SSE or NDJSON stream); wins over `json`. */
+  readonly raw?: string;
 }
 
 export type FakeRoute = (call: RecordedCall) => FakeReply;
@@ -86,7 +89,8 @@ export class RecordingTransport implements GateHttpClient {
     };
     this.calls.push(call);
     const answer = this.route(call);
-    return { call, status: answer.status ?? 200, text: JSON.stringify(answer.json) };
+    const text = answer.raw ?? JSON.stringify(answer.json);
+    return { call, status: answer.status ?? 200, text };
   }
 
   /** Every recorded request as one string, for leak assertions. */
@@ -103,7 +107,14 @@ export interface FakeInference {
 
 export function defaultRoute(call: RecordedCall): FakeReply {
   if (call.method === 'GET') {
-    return { json: { models: [{ id: 'model-a', cloudBacked: false }] } };
+    return {
+      json: {
+        models: [
+          { id: 'model-a', cloudBacked: false },
+          { id: 'qwen2.5-coder:7b', cloudBacked: false },
+        ],
+      },
+    };
   }
   const inference: FakeInference = {
     chunks: ['{"numbers":[1,2,3]}'],
@@ -130,6 +141,8 @@ export class FakeAdapter implements AIProvider {
   private readonly http: GateHttpClient;
   /** Called before each streamed chunk is yielded (tests advance a fake clock here). */
   onChunk: (index: number) => void = () => undefined;
+  /** Awaited before the inference request is sent (tests overlap two calls with it). */
+  beforeSend: () => Promise<void> = () => Promise.resolve();
   readonly warmUp?: (model: string, signal: AbortSignal) => Promise<void>;
 
   constructor(adapter: ProviderAdapter, baseUrl: string, http: GateHttpClient) {
@@ -137,6 +150,7 @@ export class FakeAdapter implements AIProvider {
     this.base = baseUrl.replace(/\/+$/, '');
     this.origin = new URL(baseUrl).origin;
     this.http = http;
+    registerProviderHttp(this, http);
     if (adapter === 'ollama') {
       this.warmUp = async (model, signal) => {
         await this.http.request({
@@ -166,14 +180,16 @@ export class FakeAdapter implements AIProvider {
       stream: true,
       max_tokens: request.maxOutputTokens,
     });
-    const reply = this.http
-      .request({
-        url: `${this.base}${PATHS[this.adapter].infer}`,
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-api-key': 'adapter-supplied' },
-        body,
-        signal: request.signal,
-      })
+    const reply = this.beforeSend()
+      .then(() =>
+        this.http.request({
+          url: `${this.base}${PATHS[this.adapter].infer}`,
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-api-key': 'adapter-supplied' },
+          body,
+          signal: request.signal,
+        }),
+      )
       .then((response) => JSON.parse(response.text()) as FakeInference);
     const onChunk = (index: number): void => {
       this.onChunk(index);

@@ -65,11 +65,12 @@ describe('ProviderProfileStore', () => {
       baseUrl: 'https://llm.example.com/v1',
     });
     await vault.store(custom.id, KEY);
+    const ref = profiles.require(custom.id).apiKeyRef?.ref ?? '';
     profiles.setRole('analyzer', { profileId: custom.id, model: 'm' });
     await profiles.remove(custom.id);
     expect(profiles.get(custom.id)).toBeUndefined();
     expect(profiles.roles().analyzer).toBeNull();
-    expect(await secrets.has(apiKeySecretName(custom.id))).toBe(false);
+    expect(await secrets.has(ref)).toBe(false);
     await expect(profiles.remove('openai')).rejects.toThrow(ProfileError);
   });
 
@@ -93,10 +94,16 @@ describe('API key bindings', () => {
   it('stores the key only in the SecretStore, bound to the canonical origin, and feeds the redactor set', async () => {
     const { profiles, vault, sink, settings, secrets } = setup();
     await vault.store('openai', `  ${KEY}  `);
-    expect(await secrets.get(apiKeySecretName('openai'))).toBe(KEY);
-    expect(profiles.require('openai').apiKeyRef).toEqual({
-      ref: apiKeySecretName('openai'),
+    const binding = profiles.require('openai').apiKeyRef;
+    expect(binding?.origin).toBe('https://api.openai.com:443');
+    expect(binding?.ref.startsWith(apiKeySecretName('openai', 'https://api.openai.com:443'))).toBe(
+      true,
+    );
+    // The entry records the origin it is bound to, next to the key.
+    expect(JSON.parse((await secrets.get(binding?.ref ?? '')) ?? '{}')).toEqual({
+      v: 1,
       origin: 'https://api.openai.com:443',
+      key: KEY,
     });
     expect(sink.values()).toEqual([KEY]);
     expect(settings.dump()).not.toContain(KEY);
@@ -117,10 +124,11 @@ describe('API key bindings', () => {
   it('clears the binding and deletes the key when the base URL moves to another origin', async () => {
     const { profiles, vault, secrets } = setup();
     await vault.store('openai', KEY);
+    const ref = profiles.require('openai').apiKeyRef?.ref ?? '';
     const moved = await profiles.update('openai', { baseUrl: 'https://proxy.example.com/v1' });
     expect(moved.apiKeyRef).toBeNull();
     expect(moved.apiKeyEnv).toBeNull();
-    expect(await secrets.has(apiKeySecretName('openai'))).toBe(false);
+    expect(await secrets.has(ref)).toBe(false);
     expect(await vault.status('openai')).toBe('none');
     expect(
       await vault.resolve('openai', { env: { OPENAI_API_KEY: 'sk-env-key-123456' } }),

@@ -1,7 +1,7 @@
 // Provider profiles and per-role selections (SPEC §3.5, §10), persisted in `settings` without
 // keys. Changing a profile's base URL to another origin clears its key bindings (keyring entry and
 // environment-variable binding) before anything else can use the profile.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { SecretStore } from '../../secrets/secret-store.js';
 import type { LlmRole } from '../provider.js';
 import { BUILT_IN_PROFILES } from './builtins.js';
@@ -44,9 +44,17 @@ export interface ProfilePatch {
   readonly baseUrl?: string;
 }
 
-/** The keyring entry name for a profile's API key. */
-export function apiKeySecretName(profileId: string): string {
-  return `provider-api-key:${profileId}`;
+/**
+ * The keyring entry name for a profile's API key. With an origin it is the prefix of every entry
+ * for that profile and canonical origin; with a nonce as well, one binding's own entry. Each stored
+ * key gets a fresh entry, so an entry whose deletion failed is never reused for another origin.
+ * Without an origin it is the legacy per-profile name, which is never read as a key.
+ */
+export function apiKeySecretName(profileId: string, origin?: string, nonce?: string): string {
+  const base = `provider-api-key:${profileId}`;
+  if (origin === undefined) return base;
+  const digest = createHash('sha256').update(origin).digest('hex').slice(0, 16);
+  return nonce === undefined ? `${base}:${digest}:` : `${base}:${digest}:${nonce}`;
 }
 
 function originOf(profile: ProviderProfile): string {
