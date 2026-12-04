@@ -300,6 +300,11 @@ export const findings = sqliteTable(
       'findings_scanner_target_check',
       sql`${t.source} not in ('scanner', 'probe') or (${t.ruleId} is not null and ${t.target} is not null)`,
     ),
+    check('findings_runner_owner_check', sql`${t.source} <> 'runner' or ${t.resultId} is not null`),
+    check(
+      'findings_visual_owner_check',
+      sql`${t.source} <> 'visual' or (${t.pageId} is not null and ${t.resultId} is null)`,
+    ),
   ],
 );
 
