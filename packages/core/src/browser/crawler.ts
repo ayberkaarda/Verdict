@@ -1,16 +1,11 @@
-import { join } from 'node:path';
 import type { Page } from 'playwright';
-import {
-  destinationOrigin,
-  urlForLog,
-  type BlockedRequest,
-  type OriginSet,
-} from '../network/index.js';
+import { destinationOrigin, type BlockedRequest, type OriginSet } from '../network/index.js';
 import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
 import { runAxe, SKIPPED_AXE, type AxeSummary } from './axe.js';
-import { captureScreenshot } from './evidence.js';
+import { captureScreenshot, type EvidenceWriter } from './evidence.js';
 import { navigate } from './navigate.js';
+import { logUrl } from './redaction.js';
 import {
   observeContext,
   type ConsoleRecord,
@@ -33,8 +28,8 @@ export interface CrawlOptions {
   readonly maxDepth: number;
   /** Pages visited at most, the start page included (SPEC: 40). */
   readonly maxPages: number;
-  /** Screenshots go to `<evidenceDir>/pages/`. */
-  readonly evidenceDir: string;
+  /** Screenshots go to `<evidence>/pages/`. */
+  readonly evidence: EvidenceWriter;
   readonly redactor: Redactor;
   readonly signal: AbortSignal;
   readonly onPage: (page: CrawledPage) => void;
@@ -179,7 +174,7 @@ async function visitPage(
   const started = Date.now();
   const { redactor, originSet, signal } = opts;
   const redact = (text: string): string => redactor.redact(text);
-  const redactUrl = (text: string): string => redact(urlForLog(text));
+  const redactUrl = (text: string): string => logUrl(text, redactor);
   try {
     const visit = await pool.withContext(
       async (context, policy) => {
@@ -214,12 +209,13 @@ async function visitPage(
           vitals = await readVitals(page);
           links = await extractLinks(page, origin);
           title = await readTitle(page, redact);
-          screenshotPath = await captureScreenshot(
-            page,
-            join(opts.evidenceDir, 'pages', `${String(index).padStart(3, '0')}.jpg`),
-            originSet,
-            SCREENSHOT_TIMEOUT_MS,
-          );
+          const image = await captureScreenshot(page, originSet, SCREENSHOT_TIMEOUT_MS);
+          screenshotPath =
+            image === null
+              ? null
+              : await opts.evidence
+                  .write(['pages', `${String(index).padStart(3, '0')}.jpg`], image)
+                  .catch(() => null);
           axe = await runAxe(page);
         }
         if (signal.aborted || pool.closed) throw new CancelledError();
@@ -234,7 +230,7 @@ async function visitPage(
           navigationError,
           title,
           consoleErrors: observations.consoleErrors(),
-          pageErrors: [...observations.pageErrors],
+          pageErrors: observations.pageErrors(),
           failedRequests: [...observations.transportFailures],
           httpErrors: [...observations.httpErrors],
           axe,

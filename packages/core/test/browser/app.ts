@@ -72,6 +72,46 @@ export async function startSeededApp(): Promise<SeededApp> {
         ),
       );
     },
+    '/late-500': (_req, res) => {
+      // Not linked: the failing call starts while the first 2 s observation window is running,
+      // after the page's load, so only a window of its own catches it.
+      html(res, page('Late 500', "<script>setTimeout(() => fetch('/api/fail'), 2500);</script>"));
+    },
+    '/long-500': (_req, res) => {
+      // The seeded secret straddles the 2 048-character URL display cap.
+      html(
+        res,
+        page(
+          'Long 500',
+          `<script>const base = location.origin + '/api/fail?p=';
+fetch(base + 'a'.repeat(2048 - base.length - 14) + '${SECRET}');</script>`,
+        ),
+      );
+    },
+    '/aria-secret': (_req, res) => {
+      // Not linked: the secret is only in an accessible name; the page error makes the test fail.
+      html(
+        res,
+        page(
+          'Aria secret',
+          `<button type="button" aria-label="Copy key ${SECRET}">Copy</button>` +
+            "<script>setTimeout(() => { throw new Error('boom'); });</script>",
+        ),
+      );
+    },
+    '/split-output': (_req, res) => {
+      // The seeded secret is split across two console messages and across two page errors.
+      const [head, tail] = [SECRET.slice(0, 15), SECRET.slice(15)];
+      html(
+        res,
+        page(
+          'Split output',
+          `<script>console.error('part ${head}'); console.error('${tail} end');
+setTimeout(() => { throw new Error('first ${head}'); });
+setTimeout(() => { throw new Error('${tail} second'); });</script>`,
+        ),
+      );
+    },
     '/api/also-fails': (_req, res) => {
       res.writeHead(503, { 'content-type': 'text/plain' });
       res.end('unavailable');
@@ -97,6 +137,25 @@ export async function startSeededApp(): Promise<SeededApp> {
           '<label for="pw">Password</label><input id="pw" type="password" value="hunter2hunter2" ' +
             'style="display:block;width:400px;height:200px;background:#000;color:#000;border:0">',
         ),
+      );
+    },
+    '/framed-login': (_req, res) => {
+      // Not linked: the password field lives in a same-origin child frame.
+      html(
+        res,
+        page(
+          'Framed login',
+          '<iframe title="login" src="/login-frame" style="width:600px;height:300px;border:0"></iframe>',
+        ),
+      );
+    },
+    '/login-frame': (_req, res) => {
+      html(
+        res,
+        '<!doctype html><html lang="en"><head><title>Frame</title></head><body style="margin:0">' +
+          '<label for="pw">Password</label><input id="pw" type="password" value="hunter2hunter2" ' +
+          'style="display:block;width:400px;height:200px;background:#000;color:#000;border:0">' +
+          '</body></html>',
       );
     },
     '/slow': () => {

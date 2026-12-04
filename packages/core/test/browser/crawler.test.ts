@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium, type Browser } from 'playwright';
+import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   crawl,
@@ -11,6 +11,7 @@ import {
   type BrowserPool,
   type CrawledPage,
   type CrawlResult,
+  EvidenceWriter,
 } from '../../src/browser/index.js';
 import { OriginSet } from '../../src/network/index.js';
 import { createRedactor } from '../../src/security/index.js';
@@ -26,6 +27,7 @@ let many: TestServer;
 let pool: BrowserPool;
 let decoder: Browser;
 let evidenceDir: string;
+let evidence: EvidenceWriter;
 let result: CrawlResult;
 const reported: CrawledPage[] = [];
 
@@ -37,6 +39,7 @@ function byPath(path: string): CrawledPage {
 
 beforeAll(async () => {
   evidenceDir = await mkdtemp(join(tmpdir(), 'verdict-crawl-'));
+  evidence = (await EvidenceWriter.open(evidenceDir)).scope('runs', 'test-run');
   seeded = await startSeededApp();
   const links = Array.from({ length: 30 }, (_, i) => `<a href="/p/${String(i)}">p${String(i)}</a>`);
   many = await startServer({
@@ -52,7 +55,7 @@ beforeAll(async () => {
     originSet: new OriginSet([app.origin, deadOrigin]),
     maxDepth: 2,
     maxPages: 40,
-    evidenceDir,
+    evidence,
     redactor,
     signal: new AbortController().signal,
     onPage: (crawled) => reported.push(crawled),
@@ -67,6 +70,42 @@ afterAll(async () => {
   await many.close();
   await rm(evidenceDir, { recursive: true, force: true });
 });
+
+type Box = { x: number; y: number; width: number; height: number } | null;
+
+/** The colour of the screenshot `image` at the centre of the element `locate` finds on `path`. */
+async function pixelAt(
+  image: Buffer,
+  path: string,
+  locate: (probe: Page) => Promise<Box>,
+): Promise<number[]> {
+  const context = await decoder.newContext();
+  try {
+    const probe = await context.newPage();
+    await probe.goto(`${seeded.app.origin}${path}`);
+    const box = await locate(probe);
+    expect(box).not.toBeNull();
+    const x = Math.round((box?.x ?? 0) + (box?.width ?? 0) / 2);
+    const y = Math.round((box?.y ?? 0) + (box?.height ?? 0) / 2);
+    const src = `data:image/jpeg;base64,${image.toString('base64')}`;
+    await probe.setContent('<canvas id="c" width="1280" height="720"></canvas>');
+    return await probe.evaluate<number[]>(
+      `new Promise((resolve) => { const img = new Image(); img.onload = () => {
+        const ctx = document.getElementById('c').getContext('2d'); ctx.drawImage(img, 0, 0);
+        resolve(Array.from(ctx.getImageData(${String(x)}, ${String(y)}, 1, 1).data.slice(0, 3)));
+      }; img.src = '${src}'; })`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+function expectMagenta(rgb: number[]): void {
+  const [r = 0, g = 0, b = 0] = rgb;
+  expect(r).toBeGreaterThan(200);
+  expect(g).toBeLessThan(80);
+  expect(b).toBeGreaterThan(200);
+}
 
 describe('crawl', () => {
   it('walks same-origin links breadth-first up to depth 2', () => {
@@ -152,31 +191,31 @@ describe('crawl', () => {
   it('masks the password field in the screenshot', async () => {
     const shot = byPath('/login').screenshotPath;
     expect(shot).not.toBeNull();
-    const image = await readFile(shot ?? '');
-    const context = await decoder.newContext();
-    try {
-      const probe = await context.newPage();
-      await probe.goto(`${seeded.app.origin}/login`);
-      const box = await probe.locator('#pw').boundingBox();
-      expect(box).not.toBeNull();
-      const x = Math.round((box?.x ?? 0) + (box?.width ?? 0) / 2);
-      const y = Math.round((box?.y ?? 0) + (box?.height ?? 0) / 2);
-      const src = `data:image/jpeg;base64,${image.toString('base64')}`;
-      await probe.setContent('<canvas id="c" width="1280" height="720"></canvas>');
-      const rgb = await probe.evaluate<number[]>(
-        `new Promise((resolve) => { const img = new Image(); img.onload = () => {
-          const ctx = document.getElementById('c').getContext('2d'); ctx.drawImage(img, 0, 0);
-          resolve(Array.from(ctx.getImageData(${String(x)}, ${String(y)}, 1, 1).data.slice(0, 3)));
-        }; img.src = '${src}'; })`,
-      );
-      const [r = 0, g = 0, b = 0] = rgb;
-      expect(SCREENSHOT_MASK_COLOR).toBe('#FF00FF');
-      expect(r).toBeGreaterThan(200);
-      expect(g).toBeLessThan(80);
-      expect(b).toBeGreaterThan(200);
-    } finally {
-      await context.close();
-    }
+    const rgb = await pixelAt(await readFile(shot ?? ''), '/login', (probe) =>
+      probe.locator('#pw').boundingBox(),
+    );
+    expect(SCREENSHOT_MASK_COLOR).toBe('#FF00FF');
+    expectMagenta(rgb);
+  }, 60_000);
+
+  it('masks sensitive fields inside child frames too', async () => {
+    const framed = await crawl(pool, {
+      startUrl: `${seeded.app.origin}/framed-login`,
+      originSet: new OriginSet([seeded.app.origin]),
+      maxDepth: 0,
+      maxPages: 1,
+      // Its own run folder: page 000 of the main crawl already exists.
+      evidence: evidence.scope('framed'),
+      redactor,
+      signal: new AbortController().signal,
+      onPage: () => undefined,
+    });
+    const shot = framed.pages[0]?.screenshotPath ?? null;
+    expect(shot).not.toBeNull();
+    const rgb = await pixelAt(await readFile(shot ?? ''), '/framed-login', (probe) =>
+      probe.frameLocator('iframe').locator('#pw').boundingBox(),
+    );
+    expectMagenta(rgb);
   }, 60_000);
 
   it('stops at maxPages', async () => {
@@ -185,7 +224,7 @@ describe('crawl', () => {
       originSet: new OriginSet([many.origin]),
       maxDepth: 2,
       maxPages: 5,
-      evidenceDir,
+      evidence,
       redactor,
       signal: new AbortController().signal,
       onPage: () => undefined,
@@ -202,7 +241,7 @@ describe('crawl', () => {
       originSet: new OriginSet([seeded.app.origin]),
       maxDepth: 2,
       maxPages: 40,
-      evidenceDir,
+      evidence,
       redactor,
       signal: abort.signal,
       onPage: () => undefined,
