@@ -32,7 +32,7 @@ export type BlockedSeverity = 'warning' | 'info';
 export interface BlockedRequest {
   /** Epoch milliseconds. */
   readonly t: number;
-  /** The blocked URL (without credentials), capped at 2 048 characters. */
+  /** The blocked URL without credentials, redacted, then capped at 2 048 characters. */
   readonly url: string;
   /** Normalised origin of `url`, or `null` if it has none. */
   readonly origin: string | null;
@@ -42,8 +42,8 @@ export interface BlockedRequest {
   readonly reason: BlockedReason;
   readonly severity: BlockedSeverity;
   /**
-   * For `redirect_not_allowed` and `redirect_not_replayable`: the resolved redirect target,
-   * capped at 2 048 characters.
+   * For `redirect_not_allowed` and `redirect_not_replayable`: the resolved redirect target, like
+   * `url` without credentials, redacted, then capped at 2 048 characters.
    */
   readonly redirectTo?: string;
 }
@@ -56,14 +56,23 @@ export function blockedSeverity(resourceType: string): BlockedSeverity {
 
 const MAX_URL_LENGTH = 2048;
 
-/** Removes credentials and caps the length of a URL before it is logged. */
-export function urlForLog(input: string): string {
-  let text = input;
-  if (URL.canParse(input)) {
-    const url = new URL(input);
-    url.username = '';
-    url.password = '';
-    text = url.href;
-  }
+/** Removes the credentials of a URL; other text is returned unchanged. */
+export function withoutCredentials(input: string): string {
+  if (!URL.canParse(input)) return input;
+  const url = new URL(input);
+  url.username = '';
+  url.password = '';
+  return url.href;
+}
+
+/**
+ * Prepares a URL for the log: removes credentials, redacts the whole URL, then caps its length.
+ * Redaction comes first, so a secret that crosses the cap never leaves a prefix behind.
+ */
+export function urlForLog(
+  input: string,
+  redact: (text: string) => string = (text) => text,
+): string {
+  const text = redact(withoutCredentials(input));
   return text.length > MAX_URL_LENGTH ? text.slice(0, MAX_URL_LENGTH) : text;
 }
