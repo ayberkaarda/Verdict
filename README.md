@@ -4,6 +4,16 @@ Türkçe: [README.tr.md](README.tr.md)
 
 **Verdict checks whether your local project works, finds what is broken, and explains why.**
 
+## Design preview
+> Design mockups of the planned interface. They will be replaced by real screenshots once the app ships.
+
+![Run view: live log, tests and health score](docs/images/design/02-run-view.png)
+
+| Dashboard<br><img src="docs/images/design/01-dashboard.png" alt="Dashboard" width="100%"> | Failure bundle<br><img src="docs/images/design/03-test-detail.png" alt="Failure bundle" width="100%"> |
+| --- | --- |
+| History<br><img src="docs/images/design/04-history.png" alt="History" width="100%"> | Providers<br><img src="docs/images/design/05-settings-providers.png" alt="Providers" width="100%"> |
+| Workspace trust<br><img src="docs/images/design/06-workspace-trust.png" alt="Workspace trust" width="100%"> | Cloud consent<br><img src="docs/images/design/07-cloud-consent.png" alt="Cloud consent" width="100%"> |
+
 ## Why
 
 - **Local-first:** source code stays on your machine by default with a local model; cloud models (Anthropic, OpenAI, Google Gemini, Groq, OpenRouter, any OpenAI-compatible endpoint) can be used with your own API key after explicit consent.

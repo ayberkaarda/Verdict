@@ -4,6 +4,16 @@ English: [README.md](README.md)
 
 **Verdict, yerel projenizin çalışıp çalışmadığını denetler, sorunları bulur ve nedenlerini açıklar.**
 
+## Tasarım önizlemesi
+> Planlanan arayüzün tasarım mockup'ları. Uygulama yayınlandığında gerçek ekran görüntüleriyle değiştirilecek.
+
+![Çalıştırma görünümü: canlı günlük, testler ve sağlık puanı](docs/images/design/02-run-view.png)
+
+| Kontrol paneli<br><img src="docs/images/design/01-dashboard.png" alt="Kontrol paneli" width="100%"> | Hata paketi<br><img src="docs/images/design/03-test-detail.png" alt="Hata paketi" width="100%"> |
+| --- | --- |
+| Geçmiş<br><img src="docs/images/design/04-history.png" alt="Geçmiş" width="100%"> | Sağlayıcılar<br><img src="docs/images/design/05-settings-providers.png" alt="Sağlayıcılar" width="100%"> |
+| Çalışma alanı güveni<br><img src="docs/images/design/06-workspace-trust.png" alt="Çalışma alanı güveni" width="100%"> | Bulut izni<br><img src="docs/images/design/07-cloud-consent.png" alt="Bulut izni" width="100%"> |
+
 ## Neden?
 
 - **Önce yerel:** kaynak kod varsayılan olarak makinenizde kalır ve yerel model kullanılır; bulut modelleri (Anthropic, OpenAI, Google Gemini, Groq, OpenRouter ve OpenAI uyumlu diğer uç noktalar) kendi API anahtarınızla ve açık onayınızdan sonra kullanılabilir.
