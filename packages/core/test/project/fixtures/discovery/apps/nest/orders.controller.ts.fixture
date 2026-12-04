@@ -1,0 +1,10 @@
+import { Controller, Get as Read, Post } from '@nestjs/common';
+
+@Controller({ path: 'nest/orders' })
+export class Orders {
+  @Read(':id')
+  read() {}
+
+  @Post()
+  create() {}
+}

@@ -1,0 +1,5 @@
+import Fastify from 'fastify';
+
+const server = Fastify();
+server.get('/fastify', handler);
+server.route({ method: ['GET', 'HEAD'], url: '/fastify/status', handler });

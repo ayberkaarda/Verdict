@@ -1,0 +1,4 @@
+import { createRouter, createWebHistory } from 'vue-router';
+
+const routes = [{ path: '/vue', children: [{ path: ':id' }] }];
+export const router = createRouter({ history: createWebHistory(), routes });

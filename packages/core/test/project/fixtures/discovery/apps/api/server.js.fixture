@@ -1,0 +1,9 @@
+import express from 'express';
+
+const application = express();
+application.get('/health', (_request, response) => response.send('ok'));
+application.route('/orders').get(handler).post(handler);
+
+// application.get('/comment', handler)
+const map = new Map();
+map.get('/unrelated');
