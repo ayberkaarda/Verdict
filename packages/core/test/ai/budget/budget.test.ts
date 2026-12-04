@@ -8,6 +8,7 @@ import {
 } from '../../../src/ai/profiles/index.js';
 import type { LlmPurpose } from '../../../src/ai/provider.js';
 import { FakeAdapter, RecordingTransport, signal } from '../profiles/fakes.js';
+import { fixture } from '../providers/mock-server.js';
 
 function builtIn(id: string): ProviderProfile {
   const profile = BUILT_IN_PROFILES.find((entry) => entry.id === id);
@@ -94,20 +95,21 @@ describe('debit before send through the provider gate', () => {
   it('debits each inference request before it is sent and sends nothing once exhausted', async () => {
     const budget = new LlmCallBudget(2);
     const { transport, provider } = gated(budget);
+    const posts = () => transport.calls.filter((call) => call.method === 'POST');
 
     await drain(provider.streamStructured(request('plan')));
     expect(budget.debits()).toEqual([{ seq: 1, purpose: 'plan' }]);
-    expect(transport.calls).toHaveLength(1);
+    expect(posts()).toHaveLength(1);
 
     // A retry is a new request and is debited too.
     await drain(provider.streamStructured(request('plan')));
     expect(budget.remaining).toBe(0);
-    expect(transport.calls).toHaveLength(2);
+    expect(posts()).toHaveLength(2);
 
     await expect(drain(provider.streamStructured(request('generate')))).rejects.toBeInstanceOf(
       BudgetExhaustedError,
     );
-    expect(transport.calls).toHaveLength(2);
+    expect(posts()).toHaveLength(2);
   });
 
   it('does not count model listing or a keep-alive warm-up', async () => {
@@ -119,28 +121,48 @@ describe('debit before send through the provider gate', () => {
     expect(budget.used).toBe(0);
   });
 
-  it('debits adapter-internal fallback retries sent through the transport', async () => {
-    const budget = new LlmCallBudget(6);
-    const transport = new RecordingTransport();
-    const profile = builtIn('openai');
+  // Finding 18: a real adapter, a real gate and a real budget; the retry is the adapter's own.
+  function fallbackRig(limit: number) {
+    const budget = new LlmCallBudget(limit);
+    const usedAtEntry: number[] = [];
+    const replies = [
+      { status: 400, raw: fixture('openai/error-json-schema.json') },
+      { raw: fixture('openai/chat.sse') },
+    ];
+    const transport = new RecordingTransport(() => {
+      usedAtEntry.push(budget.used);
+      return replies.shift() ?? { status: 500, json: {} };
+    });
     const gate = ProviderGate.create({
-      profile,
+      profile: builtIn('lmstudio'),
       consents: { isConsented: () => true },
       transport,
       budget,
     });
-    const provider = gate.wrap(new FakeAdapter('openai-compatible', profile.baseUrl, gate.http));
+    return { budget, transport, usedAtEntry, provider: gate.createProvider() };
+  }
+
+  it('debits the adapter-internal fallback retry before it reaches the transport', async () => {
+    const { budget, transport, usedAtEntry, provider } = fallbackRig(6);
     await drain(provider.streamStructured(request('generate')));
-    // The adapter retries once without `json_schema` after a rejection.
-    await gate.http.request({
-      url: 'https://api.openai.com/v1/chat/completions',
-      method: 'POST',
-      body: JSON.stringify({ model: 'm', messages: [] }),
+    expect(transport.calls).toHaveLength(2);
+    expect(JSON.parse(transport.calls[1]?.body ?? '{}')).toMatchObject({
+      response_format: { type: 'json_object' },
     });
+    expect(usedAtEntry).toEqual([1, 2]);
     expect(budget.debits()).toEqual([
       { seq: 1, purpose: 'generate' },
       { seq: 2, purpose: 'generate' },
     ]);
+  });
+
+  it('sends no fallback retry when only one debit is available', async () => {
+    const { budget, transport, provider } = fallbackRig(1);
+    await expect(drain(provider.streamStructured(request('generate')))).rejects.toMatchObject({
+      code: 'rejected_field',
+    });
+    expect(transport.calls).toHaveLength(1);
+    expect(budget.used).toBe(1);
   });
 
   it('does not debit a request the gate refuses', async () => {
