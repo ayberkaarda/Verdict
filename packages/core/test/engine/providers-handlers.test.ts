@@ -1,5 +1,6 @@
 import { contract, dispatchRequest, type JsonRpcResponse } from '@verdict/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DbSettingsStore, ProviderProfileStore } from '../../src/ai/profiles/index.js';
 import { createDatabase, type DatabaseService } from '../../src/db/database.js';
 import { settings } from '../../src/db/schema.js';
 import { createEngineHandlers, type EngineHandlers } from '../../src/engine/handlers.js';
@@ -64,6 +65,11 @@ async function call(method: string, params: unknown): Promise<unknown> {
   return response.result;
 }
 
+/** The stored profiles as the vault sees them (key references only, never keys). */
+function storedProfiles(): ProviderProfileStore {
+  return new ProviderProfileStore(new DbSettingsStore(db), secrets);
+}
+
 function settingsDump(): string {
   return JSON.stringify(db.db.select().from(settings).all());
 }
@@ -113,9 +119,16 @@ describe('engine.providers: profiles', () => {
       'user-trusted',
     );
     for (const entry of profiles) {
-      expect(Object.keys(entry).sort()).toEqual(
-        ['adapter', 'baseUrl', 'builtIn', 'id', 'keyStorage', 'keyStored', 'label', 'locality'],
-      );
+      expect(Object.keys(entry).sort()).toEqual([
+        'adapter',
+        'baseUrl',
+        'builtIn',
+        'id',
+        'keyStorage',
+        'keyStored',
+        'label',
+        'locality',
+      ]);
     }
   });
 
@@ -126,7 +139,11 @@ describe('engine.providers: profiles', () => {
       baseUrl: 'http://localhost:4000/v1',
       defaultModel: 'qwen',
     })) as Profile & { defaultModel?: string };
-    expect(saved).toMatchObject({ id: 'custom-id1', locality: 'user-trusted', defaultModel: 'qwen' });
+    expect(saved).toMatchObject({
+      id: 'custom-id1',
+      locality: 'user-trusted',
+      defaultModel: 'qwen',
+    });
     await expect(
       call('engine.providers.save', {
         label: 'LAN',
@@ -265,8 +282,10 @@ describe('engine.providers: consent first', () => {
 
 describe('engine.providers: keys', () => {
   it('never returns a key and binds it to the profile origin only', async () => {
-    const stored = (await call('engine.providers.setKey', { profileId: 'openai', key: KEY })) as
-      Profile;
+    const stored = (await call('engine.providers.setKey', {
+      profileId: 'openai',
+      key: KEY,
+    })) as Profile;
     expect(stored).toMatchObject({ id: 'openai', keyStored: true, keyStorage: 'session' });
     await call('engine.providers.consent.grant', { origin: OPENAI });
     await call('engine.providers.models', { profileId: 'openai' });
@@ -287,10 +306,15 @@ describe('engine.providers: keys', () => {
     expect(wire.join('\n')).not.toContain(KEY);
     expect(settingsDump()).not.toContain(KEY);
 
+    // The entry the vault really wrote: origin-hashed and nonce-suffixed.
+    const account = storedProfiles().get('openai')?.apiKeyRef?.ref;
+    expect(account).toMatch(/^provider-api-key:openai:.+:.+$/);
+    expect(await secrets.get(account ?? '')).toContain(KEY);
     expect(
       (await call('engine.providers.removeKey', { profileId: 'openai' })) as Profile,
     ).toMatchObject({ keyStored: false });
-    expect(await secrets.has('provider-api-key:openai')).toBe(false);
+    expect(await secrets.has(account ?? '')).toBe(false);
+    expect(storedProfiles().get('openai')?.apiKeyRef).toBeNull();
   });
 
   it('masks a key the provider echoes in an error before it reaches the front end', async () => {

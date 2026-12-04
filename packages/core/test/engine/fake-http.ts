@@ -42,7 +42,10 @@ export function realisticAnswer(request: RecordedRequest): FakeAnswer {
   }
   if (request.method === 'GET' && path.endsWith('/models')) {
     return {
-      text: JSON.stringify({ data: [{ id: 'gpt-4.1' }, { id: 'claude-sonnet-4-5' }], has_more: false }),
+      text: JSON.stringify({
+        data: [{ id: 'gpt-4.1' }, { id: 'claude-sonnet-4-5' }],
+        has_more: false,
+      }),
     };
   }
   if (request.method === 'POST' && path.endsWith('/chat/completions')) {
