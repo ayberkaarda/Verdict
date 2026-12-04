@@ -15,3 +15,4 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - eslint-import-resolver-typescript@4.4.6
   - eslint-plugin-import-x@4.19.0
+  - undici@8.14.1
