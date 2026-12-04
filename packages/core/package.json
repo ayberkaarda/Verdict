@@ -10,7 +10,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "drizzle"
   ],
   "dependencies": {
     "@napi-rs/keyring": "2.1.2",

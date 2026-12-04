@@ -1,0 +1,206 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { asc, eq } from 'drizzle-orm';
+import {
+  aiRunMapper,
+  calibrationMapper,
+  createDatabase,
+  evidenceMapper,
+  findingMapper,
+  locatorFingerprintMapper,
+  pageMapper,
+  projectMapper,
+  runEventMapper,
+  runMapper,
+  schema,
+  settingMapper,
+  specRevisionMapper,
+  testResultMapper,
+  testSpecMapper,
+  visualBaselineMapper,
+  workspaceTrustMapper,
+  type DatabaseService,
+  type RowMapper,
+} from '@verdict/core';
+import * as f from './fixtures.js';
+
+function roundTrip<D, R>(name: string, mapper: RowMapper<D, R>, value: D): [string, () => void] {
+  return [
+    name,
+    () => {
+      expect(mapper.fromRow(mapper.toRow(value))).toEqual(value);
+    },
+  ];
+}
+
+function one<T>(rows: T[]): T {
+  expect(rows).toHaveLength(1);
+  return rows[0] as T;
+}
+
+const cases: [string, () => void][] = [
+  roundTrip('project', projectMapper, f.project),
+  roundTrip('workspace trust', workspaceTrustMapper, f.workspaceTrust),
+  roundTrip('run', runMapper, f.run),
+  roundTrip('run event', runEventMapper, f.runEvent),
+  roundTrip('page', pageMapper, f.page),
+  roundTrip('test spec', testSpecMapper, f.testSpec),
+  roundTrip('spec revision', specRevisionMapper, f.specRevision),
+  roundTrip('test result', testResultMapper, f.testResult),
+  roundTrip('locator fingerprint', locatorFingerprintMapper, f.locatorFingerprint),
+  roundTrip('evidence', evidenceMapper, f.visualDiffEvidence),
+  roundTrip('visual baseline', visualBaselineMapper, f.visualBaseline),
+  roundTrip('flaky finding', findingMapper, f.flakyFinding),
+  roundTrip('visual finding', findingMapper, f.visualFinding),
+  roundTrip('llm finding', findingMapper, f.llmFinding),
+  roundTrip('scanner finding', findingMapper, f.scannerFinding),
+  roundTrip('ai run', aiRunMapper, f.aiRun),
+  roundTrip('calibration', calibrationMapper, f.calibration),
+  roundTrip('setting', settingMapper, f.setting),
+];
+
+describe('row mappers: domain -> row -> domain', () => {
+  it.each(cases)('%s round-trips', (_name, check) => {
+    check();
+  });
+
+  it('stores JSON columns as text and keeps SQL NULL for absent values', () => {
+    const row = runMapper.toRow(f.run);
+    expect(typeof row.targetJson).toBe('string');
+    expect(JSON.parse(row.originsJson)).toEqual(f.run.origins);
+    const projectRow = projectMapper.toRow({ ...f.project, analysis: null });
+    expect(projectRow.analysisJson).toBeNull();
+    const findingRow = findingMapper.toRow(f.llmFinding);
+    expect(JSON.parse(findingRow.observationsJson)).toEqual(f.llmFinding.observations);
+    expect(JSON.parse(findingRow.reproductionStepsJson)).toEqual(f.llmFinding.reproductionSteps);
+    expect(findingRow.patchDiff).toBe(f.llmFinding.patchDiff);
+  });
+
+  it('rejects a row whose JSON does not match the domain schema', () => {
+    const row = findingMapper.toRow(f.llmFinding);
+    expect(() =>
+      findingMapper.fromRow({ ...row, observationsJson: '[{"text":"x","evidenceIds":[]}]' }),
+    ).toThrow();
+    expect(() =>
+      pageMapper.fromRow({ ...pageMapper.toRow(f.page), axeViolations: '{}' }),
+    ).toThrow();
+  });
+});
+
+describe('row mappers: persist and reload', () => {
+  let database: DatabaseService;
+
+  beforeEach(() => {
+    database = createDatabase({ filePath: ':memory:' });
+  });
+
+  afterEach(() => {
+    database.close();
+  });
+
+  function seedGraph(): void {
+    database.transaction((tx) => {
+      tx.insert(schema.projects).values(projectMapper.toRow(f.project)).run();
+      tx.insert(schema.workspaceTrust).values(workspaceTrustMapper.toRow(f.workspaceTrust)).run();
+      tx.insert(schema.runs).values(runMapper.toRow(f.run)).run();
+      tx.insert(schema.runEvents).values(runEventMapper.toRow(f.runEvent)).run();
+      tx.insert(schema.pages).values(pageMapper.toRow(f.page)).run();
+      tx.insert(schema.testSpecs).values(testSpecMapper.toRow(f.testSpec)).run();
+      tx.insert(schema.specRevisions).values(specRevisionMapper.toRow(f.specRevision)).run();
+      tx.update(schema.testSpecs)
+        .set({ currentRevisionId: f.specRevision.id })
+        .where(eq(schema.testSpecs.id, f.testSpec.id))
+        .run();
+      tx.insert(schema.testResults).values(testResultMapper.toRow(f.testResult)).run();
+      tx.insert(schema.locatorFingerprints)
+        .values(locatorFingerprintMapper.toRow(f.locatorFingerprint))
+        .run();
+      tx.insert(schema.findings)
+        .values(
+          [f.flakyFinding, f.visualFinding, f.llmFinding, f.scannerFinding].map((x) =>
+            findingMapper.toRow(x),
+          ),
+        )
+        .run();
+      tx.insert(schema.evidence)
+        .values([f.visualDiffEvidence, f.llmEvidence].map((x) => evidenceMapper.toRow(x)))
+        .run();
+      tx.insert(schema.visualBaselines).values(visualBaselineMapper.toRow(f.visualBaseline)).run();
+      tx.insert(schema.aiRuns).values(aiRunMapper.toRow(f.aiRun)).run();
+      tx.insert(schema.calibration).values(calibrationMapper.toRow(f.calibration)).run();
+      tx.insert(schema.settings).values(settingMapper.toRow(f.setting)).run();
+    });
+  }
+
+  it('reloads every entity unchanged', () => {
+    seedGraph();
+    const { db } = database;
+    expect(projectMapper.fromRow(one(db.select().from(schema.projects).all()))).toEqual(f.project);
+    expect(
+      workspaceTrustMapper.fromRow(one(db.select().from(schema.workspaceTrust).all())),
+    ).toEqual(f.workspaceTrust);
+    expect(runMapper.fromRow(one(db.select().from(schema.runs).all()))).toEqual(f.run);
+    expect(runEventMapper.fromRow(one(db.select().from(schema.runEvents).all()))).toEqual(
+      f.runEvent,
+    );
+    expect(pageMapper.fromRow(one(db.select().from(schema.pages).all()))).toEqual(f.page);
+    expect(testSpecMapper.fromRow(one(db.select().from(schema.testSpecs).all()))).toEqual({
+      ...f.testSpec,
+      currentRevisionId: f.specRevision.id,
+    });
+    expect(specRevisionMapper.fromRow(one(db.select().from(schema.specRevisions).all()))).toEqual(
+      f.specRevision,
+    );
+    expect(testResultMapper.fromRow(one(db.select().from(schema.testResults).all()))).toEqual(
+      f.testResult,
+    );
+    expect(
+      locatorFingerprintMapper.fromRow(one(db.select().from(schema.locatorFingerprints).all())),
+    ).toEqual(f.locatorFingerprint);
+    expect(
+      visualBaselineMapper.fromRow(one(db.select().from(schema.visualBaselines).all())),
+    ).toEqual(f.visualBaseline);
+    expect(aiRunMapper.fromRow(one(db.select().from(schema.aiRuns).all()))).toEqual(f.aiRun);
+    expect(calibrationMapper.fromRow(one(db.select().from(schema.calibration).all()))).toEqual(
+      f.calibration,
+    );
+    expect(settingMapper.fromRow(one(db.select().from(schema.settings).all()))).toEqual(f.setting);
+  });
+
+  it('round-trips the flaky, visual-diff and LLM findings through the DB and a JSON export', () => {
+    seedGraph();
+    const { db } = database;
+    const findings = db
+      .select()
+      .from(schema.findings)
+      .orderBy(asc(schema.findings.id))
+      .all()
+      .map((row) => findingMapper.fromRow(row));
+    const byId = new Map(findings.map((x) => [x.id, x]));
+    for (const expected of [f.flakyFinding, f.visualFinding, f.llmFinding, f.scannerFinding]) {
+      const loaded = byId.get(expected.id);
+      expect(loaded).toEqual(expected);
+      expect(JSON.parse(JSON.stringify(loaded))).toEqual(expected);
+    }
+
+    const diff = db
+      .select()
+      .from(schema.evidence)
+      .where(eq(schema.evidence.ownerId, f.page.id))
+      .all()
+      .map((row) => evidenceMapper.fromRow(row));
+    expect(diff).toEqual([f.visualDiffEvidence]);
+  });
+
+  it('deleting a run removes its rows but keeps the approved baseline', () => {
+    seedGraph();
+    const { db } = database;
+    db.delete(schema.runs).where(eq(schema.runs.id, f.run.id)).run();
+    expect(db.select().from(schema.findings).all()).toHaveLength(0);
+    expect(db.select().from(schema.runEvents).all()).toHaveLength(0);
+    expect(db.select().from(schema.evidence).all()).toHaveLength(0);
+    const baseline = visualBaselineMapper.fromRow(
+      one(db.select().from(schema.visualBaselines).all()),
+    );
+    expect(baseline).toEqual({ ...f.visualBaseline, approvedRunId: null });
+  });
+});
