@@ -1,26 +1,41 @@
 import { useEffect, useState } from 'react';
+import { AppShell } from './app/AppShell';
+import { BackendContext } from './app/backend';
+import { type ViewName, useNav } from './app/nav';
 import { EngineFailurePanel } from './components/EngineFailurePanel';
-import { StatusPill } from './components/StatusPill';
-import { LogoMark } from './components/icons';
-import { APP_NAME } from './app-info';
 import { engineCall, onEngineStatus } from './engine/client';
+import type { RunBackend } from './engine/run-backend';
+import { folderName } from './engine/run-state';
+import { runStore, useRunStore } from './engine/run-store';
 import {
   type EngineStatusPayload,
   type StatusView,
   describeFailure,
   describeStatus,
 } from './engine/types';
-import { PingScreen } from './PingScreen';
 import { Presence } from './motion/Presence';
 import { ViewTransition } from './motion/ViewTransition';
+import { DashboardScreen } from './screens/DashboardScreen';
+import { HistoryScreen } from './screens/HistoryScreen';
+import { RunViewScreen } from './screens/RunViewScreen';
+import { SettingsScreen } from './screens/SettingsScreen';
 
 const UNAVAILABLE: StatusView = { label: 'Unavailable', tone: 'failed', busy: false };
+const PREVIEW: StatusView = { label: 'Preview', tone: 'neutral', busy: false, detail: 'demo data' };
 
-export function App() {
+/** Engine status from `engine://status`, with a quiet ping before the first event arrives. */
+function useEngineStatus(enabled: boolean): {
+  view: StatusView;
+  status: EngineStatusPayload | undefined;
+  setLastPingOk: (ok: boolean) => void;
+} {
   const [status, setStatus] = useState<EngineStatusPayload>();
   const [lastPingOk, setLastPingOk] = useState<boolean>();
 
   useEffect(() => {
+    if (!enabled) {
+      return undefined;
+    }
     let disposed = false;
     let unlisten: (() => void) | undefined;
     onEngineStatus((payload) => {
@@ -43,13 +58,13 @@ export function App() {
         );
       })
       .catch(() => {
-        // Outside the desktop shell there is no event bridge; the pill stays as is.
+        // Outside the desktop shell there is no event bridge; the status stays as is.
       });
     return () => {
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [enabled]);
 
   // Before the first status event, a ping result is the best evidence of the engine's state.
   const view =
@@ -60,28 +75,76 @@ export function App() {
         : lastPingOk
           ? describeStatus({ state: 'running', instance: 0 })
           : UNAVAILABLE;
+  return { view, status, setLastPingOk };
+}
 
-  const failure = describeFailure(status);
+function Screen({ view, onPingReply }: { view: ViewName; onPingReply: (ok: boolean) => void }) {
+  switch (view) {
+    case 'dashboard':
+      return <DashboardScreen />;
+    case 'run':
+      return <RunViewScreen />;
+    case 'history':
+      return <HistoryScreen />;
+    case 'settings':
+      return <SettingsScreen onPingReply={onPingReply} />;
+  }
+}
+
+export function App({ backend }: { backend: RunBackend }) {
+  const preview = backend.kind === 'demo';
+  const engine = useEngineStatus(!preview);
+  const failure = describeFailure(engine.status);
+  const view = useNav((state) => state.view);
+  const historyRunId = useNav((state) => state.historyRunId);
+  const chosenPath = useNav((state) => state.projectPath);
+  const recent = useRunStore((state) => state.projects[0]);
+  const shownRun = useRunStore((state) =>
+    view !== 'run'
+      ? undefined
+      : historyRunId === null
+        ? state.current
+        : state.history.find((run) => run.runId === historyRunId),
+  );
+  const runLive = useRunStore((state) => state.current?.status === 'running');
+
+  // Every run event goes to the store; it routes events to their run.
+  useEffect(
+    () =>
+      backend.onRunEvent((envelope) => {
+        runStore().getState().receive(envelope, Date.now());
+      }),
+    [backend],
+  );
+
+  const projectPath =
+    shownRun === undefined || shownRun === null
+      ? (chosenPath ?? recent?.path)
+      : shownRun.target.projectPath;
+  const projectName =
+    projectPath !== undefined
+      ? folderName(projectPath)
+      : shownRun?.target.kind === 'attach'
+        ? shownRun.target.url
+        : undefined;
 
   return (
-    <div className="flex min-h-screen flex-col">
-      <header className="flex min-h-13 items-center justify-between border-b border-line px-5">
-        <div className="flex items-center gap-2.5">
-          <LogoMark />
-          <span className="text-heading font-semibold tracking-[-0.01em]">{APP_NAME}</span>
-        </div>
-        <StatusPill view={view} />
-      </header>
-      <main className="flex flex-1 justify-center px-6 py-14">
-        <div className="w-full max-w-[560px]">
-          <Presence show={failure !== undefined} className="mb-6">
+    <BackendContext.Provider value={backend}>
+      <AppShell
+        engine={preview ? PREVIEW : engine.view}
+        runLive={runLive}
+        projectName={projectName}
+        projectPath={projectPath}
+        banner={
+          <Presence show={failure !== undefined} className="border-b border-line px-6 py-4">
             {failure === undefined ? null : <EngineFailurePanel failure={failure} />}
           </Presence>
-          <ViewTransition viewKey="ping" animateInitial>
-            <PingScreen onReply={setLastPingOk} />
-          </ViewTransition>
-        </div>
-      </main>
-    </div>
+        }
+      >
+        <ViewTransition viewKey={`${view}:${historyRunId ?? ''}`} className="min-h-full">
+          <Screen view={view} onPingReply={engine.setLastPingOk} />
+        </ViewTransition>
+      </AppShell>
+    </BackendContext.Provider>
   );
 }
