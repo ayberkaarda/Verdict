@@ -4,15 +4,19 @@
 // generated and feed the incremental parser like a streamed text answer. Models that reject a
 // forced `tool_choice`, or whose tool input does not stream incrementally while they support the
 // native JSON-schema output, use `output_config.format` instead. Usage comes from `message_start`
-// and the final `message_delta`. The key goes only into the `x-api-key` header.
+// and the final `message_delta`. The key goes only into the `x-api-key` header. The native output
+// format carries the Anthropic-compatible wire schema (no numeric or length bounds); a stop at
+// `max_tokens` or the context window is incomplete, and a refusal fails the stream.
 import { CapabilityTable, type ModelCapabilities } from '../capabilities.js';
 import type { AIProvider, ModelInfo, StructuredRequest, StructuredStream } from '../provider.js';
-import { ProviderError, toProviderError } from './errors.js';
+import { ProviderError, streamError, toProviderError } from './errors.js';
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
-  DeltaCounter,
+  OverlapEvidence,
   ProviderTransport,
+  defaultMonotonic,
+  registerProviderHttp,
   rejectedField,
   sendWithFallback,
   type FallbackStep,
@@ -20,7 +24,7 @@ import {
   type ProviderOptions,
   type RejectableField,
 } from './http.js';
-import { toProviderJsonSchema, type JsonSchema } from './json-schema.js';
+import { anthropicOutputSchema, toProviderJsonSchema, type JsonSchema } from './json-schema.js';
 import { createStructuredStream } from './structured-stream.js';
 import { asCount, asRecord, decodeSse } from './wire.js';
 
@@ -74,6 +78,7 @@ export class AnthropicProvider implements AIProvider {
       options.getApiKey,
       (key) => ({ 'x-api-key': key }),
     );
+    registerProviderHttp(this, options.http);
   }
 
   get origin(): string {
@@ -117,6 +122,7 @@ export class AnthropicProvider implements AIProvider {
   streamStructured<T>(request: StructuredRequest<T>): StructuredStream {
     return createStructuredStream(async (emit) => {
       const profile = this.#options.profile;
+      const now = this.#options.monotonic ?? defaultMonotonic;
       const known = this.#capabilities.get(profile, request.model);
       const schema = toProviderJsonSchema(request.schema);
       const { response, mode } = await sendWithFallback<AnthropicMode>({
@@ -129,9 +135,10 @@ export class AnthropicProvider implements AIProvider {
         learn: (field) => {
           this.#capabilities.record(profile, request.model, learnedFrom(field));
         },
+        monotonic: now,
       });
 
-      const counter = new DeltaCounter();
+      const evidence = new OverlapEvidence(request.purpose, now);
       const blocks = new Map<number, 'output' | 'other'>();
       let inputTokens: number | null = null;
       let outputTokens: number | null = null;
@@ -171,7 +178,7 @@ export class AnthropicProvider implements AIProvider {
                     ? delta['text']
                     : undefined;
               if (typeof text === 'string' && text !== '') {
-                counter.add(text);
+                evidence.add(text);
                 emit(text);
               }
               break;
@@ -187,13 +194,8 @@ export class AnthropicProvider implements AIProvider {
             case 'message_stop':
               completed = true;
               break;
-            case 'error': {
-              const message = asRecord(record['error'])?.['message'];
-              throw new ProviderError(
-                'stream_error',
-                typeof message === 'string' ? message : 'The provider reported an error mid-stream',
-              );
-            }
+            case 'error':
+              throw streamError();
             default:
               break;
           }
@@ -213,7 +215,10 @@ export class AnthropicProvider implements AIProvider {
       if (stopReason === 'refusal') {
         throw new ProviderError('refused', 'The model declined the request');
       }
-      const incremental = counter.incremental();
+      if (stopReason === 'max_tokens' || stopReason === 'model_context_window_exceeded') {
+        throw new ProviderError('incomplete', 'The model stopped at its output token limit');
+      }
+      const incremental = evidence.incremental();
       if (incremental !== null) {
         this.#capabilities.record(profile, request.model, {
           incrementalStreaming: incremental,
@@ -250,7 +255,9 @@ export class AnthropicProvider implements AIProvider {
       ];
       body['tool_choice'] = { type: 'tool', name: request.schemaName };
     } else {
-      body['output_config'] = { format: { type: 'json_schema', schema } };
+      body['output_config'] = {
+        format: { type: 'json_schema', schema: anthropicOutputSchema(schema) },
+      };
     }
     return {
       path: '/v1/messages',

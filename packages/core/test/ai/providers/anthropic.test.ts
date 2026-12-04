@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CapabilityTable } from '../../../src/ai/capabilities.js';
-import { AnthropicProvider, type FallbackRetryInfo } from '../../../src/ai/providers/index.js';
+import {
+  AnthropicProvider,
+  anthropicOutputSchema,
+  type FallbackRetryInfo,
+} from '../../../src/ai/providers/index.js';
 import type { SafeHttpClient } from '../../../src/network/safe-http-client.js';
 import {
   BATCH_JSON_SCHEMA,
@@ -69,6 +73,8 @@ describe('AnthropicProvider', () => {
       replay({
         contentType: 'text/event-stream',
         frames,
+        // Generation keeps going after the first element: the rest arrives over time.
+        frameDelayMs: 30,
         gate: { afterFrame: firstElementFrame, wait: gate },
       }),
     );
@@ -118,7 +124,9 @@ describe('AnthropicProvider', () => {
         messages: [MESSAGES[1]],
         max_tokens: 4096,
         stream: true,
-        output_config: { format: { type: 'json_schema', schema: BATCH_JSON_SCHEMA } },
+        output_config: {
+          format: { type: 'json_schema', schema: anthropicOutputSchema(BATCH_JSON_SCHEMA) },
+        },
       },
     ]);
     // Only the text block is output; the thinking block is ignored.
@@ -201,7 +209,8 @@ describe('AnthropicProvider', () => {
     server.route('POST /v1/messages', replay({ contentType: 'text/event-stream', frames }));
     const consumed = await consume(build().streamStructured(generateRequest('claude-haiku-4-5')));
 
-    expect(consumed.error).toMatchObject({ code: 'stream_error', message: 'Overloaded' });
+    expect(consumed.error).toMatchObject({ code: 'stream_error' });
+    expect((consumed.error as Error).message).toBe('The provider reported an error mid-stream');
   });
 
   it('reports a refusal', async () => {
