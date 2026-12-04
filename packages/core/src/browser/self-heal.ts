@@ -9,9 +9,12 @@ import type { Locator, Page } from 'playwright';
 import type { Redactor } from '../security/index.js';
 import {
   captureFingerprint,
+  isExactIdentifier,
   normalizeText,
+  sameIdentifier,
   textSimilarity,
   type ElementFingerprint,
+  type IdentifierField,
 } from './fingerprint.js';
 import { buildLocator, describeLocator, hasExactVariant, locatorText } from './locators.js';
 import type { HealIdentifier } from '../memory/types.js';
@@ -22,15 +25,18 @@ import type { HealIdentifier } from '../memory/types.js';
 // it agrees with the fingerprint on an identifier the failing locator did not use: an exact test
 // id, input name or placeholder, or a label or accessible name at least HEAL_SIMILARITY alike
 // together with the same nearby heading. Exactly one qualifying element is healed; none or several
-// mean "locator update needed". The stored spec is never changed: the result carries the proposal.
+// mean "locator update needed". Every candidate is examined: a page with more than
+// MAX_HEAL_CANDIDATES of them, or a candidate whose fingerprint cannot be read, is refused rather
+// than judged on a partial scan. Identifiers are compared on their full text (see `digests` in
+// fingerprint.ts), never on a redacted or cut display text. The stored spec is never changed: the
+// result carries the proposal.
 
 /** Minimum label / accessible-name similarity (see `textSimilarity`). */
 export const HEAL_SIMILARITY = 0.8;
-/** Visible role-compatible elements examined per heal. */
-const MAX_CANDIDATES = 30;
+/** Visible role-compatible elements a heal may examine; more refuses the heal. */
+export const MAX_HEAL_CANDIDATES = 200;
 /** Candidates listed in a "locator update needed" note. */
 const MAX_LISTED = 10;
-
 
 /** A healed step: the proposal for a new spec revision (`heal_json`, `pending_heal_json`). */
 export interface HealRecord {
@@ -56,7 +62,11 @@ export type LocatorUpdateReason =
   /** One element qualified, but no DSL locator names it uniquely. */
   | 'no_unique_locator'
   /** The fingerprint has no usable ARIA role. */
-  | 'no_role';
+  | 'no_role'
+  /** More role-compatible elements than MAX_HEAL_CANDIDATES: uniqueness cannot be established. */
+  | 'too_many_candidates'
+  /** A candidate's fingerprint could not be read, so the scan is incomplete. */
+  | 'incomplete_scan';
 
 /** Why a step was not healed; the runner reports it as "locator update needed". */
 export interface LocatorUpdateNote {
@@ -77,6 +87,8 @@ const REASON_TEXT: Record<LocatorUpdateReason, string> = {
   ambiguous: 'more than one element matches the last passing run',
   no_unique_locator: 'no locator names the matching element uniquely',
   no_role: 'the last passing run recorded no ARIA role',
+  too_many_candidates: 'too many similar elements to tell them apart',
+  incomplete_scan: 'not every similar element could be examined',
 };
 
 export function describeLocatorUpdate(note: LocatorUpdateNote): string {
@@ -116,19 +128,28 @@ function changedIdentifiers(
   return changed;
 }
 
-function equalText(a: string | null, b: string | null): boolean {
-  const left = normalizeText(a);
-  return left !== null && left === normalizeText(b);
+/**
+ * Label / name similarity. Equal full texts are alike; otherwise both display texts must be
+ * exact (a cut or redacted text says nothing about how alike the full texts are).
+ */
+function similar(
+  old: ElementFingerprint,
+  found: ElementFingerprint,
+  field: IdentifierField & ('label' | 'name'),
+): boolean {
+  if (sameIdentifier(old, found, field)) return true;
+  if (!isExactIdentifier(old, field) || !isExactIdentifier(found, field)) return false;
+  return textSimilarity(old[field], found[field]) >= HEAL_SIMILARITY;
 }
 
 function matchedIdentifiers(old: ElementFingerprint, found: ElementFingerprint): HealIdentifier[] {
   const matched: HealIdentifier[] = [];
-  if (old.testId !== null && old.testId === found.testId) matched.push('testId');
-  if (old.inputName !== null && old.inputName === found.inputName) matched.push('inputName');
-  if (equalText(old.placeholder, found.placeholder)) matched.push('placeholder');
-  if (textSimilarity(old.label, found.label) >= HEAL_SIMILARITY) matched.push('label');
-  if (textSimilarity(old.name, found.name) >= HEAL_SIMILARITY) matched.push('name');
-  if (equalText(old.nearbyText, found.nearbyText)) matched.push('nearbyText');
+  if (sameIdentifier(old, found, 'testId')) matched.push('testId');
+  if (sameIdentifier(old, found, 'inputName')) matched.push('inputName');
+  if (sameIdentifier(old, found, 'placeholder')) matched.push('placeholder');
+  if (similar(old, found, 'label')) matched.push('label');
+  if (similar(old, found, 'name')) matched.push('name');
+  if (sameIdentifier(old, found, 'nearbyText')) matched.push('nearbyText');
   return matched;
 }
 
@@ -156,17 +177,23 @@ function proposals(
     if (locator !== null) list.push(locator);
   };
   const byKind = (kind: DslLocator['by'] | HealIdentifier): DslLocator | null => {
+    // A cut or redacted text cannot name the element.
+    const exact = (field: IdentifierField): boolean => isExactIdentifier(found, field);
     switch (kind) {
       case 'role':
       case 'name':
-        return found.name === null ? null : { ...role, name: found.name };
+        return found.name === null || !exact('name') ? null : { ...role, name: found.name };
       case 'label':
-        return found.label === null ? null : { by: 'label', text: found.label };
+        return found.label === null || !exact('label') ? null : { by: 'label', text: found.label };
       case 'placeholder':
-        return found.placeholder === null ? null : { by: 'placeholder', text: found.placeholder };
+        return found.placeholder === null || !exact('placeholder')
+          ? null
+          : { by: 'placeholder', text: found.placeholder };
       case 'testid':
       case 'testId':
-        return found.testId === null ? null : { by: 'testid', id: found.testId };
+        return found.testId === null || !exact('testId')
+          ? null
+          : { by: 'testid', id: found.testId };
       default:
         return null;
     }
@@ -238,13 +265,16 @@ export async function attemptHeal(
 
   const changed = changedIdentifiers(target, fingerprint);
   const all = buildLocator(page, roleLocator).filter({ visible: true });
-  const count = Math.min(await all.count(), MAX_CANDIDATES);
+  // Uniqueness is decided over every candidate on the page, never over a prefix of them.
+  const count = await all.count();
+  if (count > MAX_HEAL_CANDIDATES) return refuse('too_many_candidates');
   const candidates: HealCandidate[] = [];
   const qualifying: Locator[] = [];
   for (let index = 0; index < count; index += 1) {
     const element = all.nth(index);
     const found = await captureFingerprint(element, redactor, remaining(deadline));
-    if (found?.role !== fingerprint.role) continue;
+    if (found === null) return refuse('incomplete_scan', candidates);
+    if (found.role !== fingerprint.role) continue;
     if (fingerprint.inputType !== null && found.inputType !== fingerprint.inputType) continue;
     const matched = matchedIdentifiers(fingerprint, found);
     const qualified = qualifies(matched, changed);

@@ -15,6 +15,7 @@ import {
   type StepFingerprint,
 } from '../../src/browser/index.js';
 import { parseAriaLine, textSimilarity } from '../../src/browser/fingerprint.js';
+import { MAX_HEAL_CANDIDATES } from '../../src/browser/self-heal.js';
 import { OriginSet } from '../../src/network/index.js';
 import { createRedactor } from '../../src/security/index.js';
 import { startHealApp } from './heal-fixtures.js';
@@ -247,6 +248,81 @@ describe('self-heal', () => {
     expect(result.locatorUpdate?.candidates.filter((c) => c.qualified)).toHaveLength(2);
   }, 30_000);
 
+  it('examines every candidate: a second match beyond the first thirty makes the heal ambiguous', async () => {
+    const fingerprints = await passingFingerprints();
+    const result = await runSpec(
+      pool,
+      profileSpec('/profile-crowd?n=40'),
+      options({ healFingerprints: fingerprints }),
+    );
+    expect(result.status).toBe('failed');
+    expect(result.healed).toBe(false);
+    expect(result.locatorUpdate?.reason).toBe('ambiguous');
+  }, 30_000);
+
+  it('refuses to heal when the candidates exceed the cap', async () => {
+    const fingerprints = await passingFingerprints();
+    const result = await runSpec(
+      pool,
+      profileSpec(`/profile-crowd?n=${String(MAX_HEAL_CANDIDATES)}`),
+      options({ healFingerprints: fingerprints }),
+    );
+    expect(result.status).toBe('failed');
+    expect(result.healed).toBe(false);
+    expect(result.locatorUpdate?.reason).toBe('too_many_candidates');
+  }, 30_000);
+
+  /** Fingerprints of a passing click on the `/ident` button, then a heal attempt on another. */
+  async function healAcross(
+    before: { id: string; name: string },
+    after: { id: string; name: string },
+    run: RunSpecOptions = options(),
+  ) {
+    const clickSpec = (query: { id: string; name: string }) =>
+      spec([
+        { action: 'goto', path: `/ident?id=${query.id}&name=${encodeURIComponent(query.name)}` },
+        { action: 'click', target: { by: 'role', role: 'button', name: before.name } },
+      ]);
+    const passing = await runSpec(pool, clickSpec(before), run);
+    expect(passing.status).toBe('passed');
+    return runSpec(pool, clickSpec(after), {
+      ...run,
+      healFingerprints: passing.fingerprints ?? [],
+    });
+  }
+
+  it('does not match test ids that only agree on their truncated prefix', async () => {
+    const prefix = 'a'.repeat(130);
+    const result = await healAcross(
+      { id: `${prefix}save`, name: 'Save profile' },
+      { id: `${prefix}drop`, name: 'Delete account' },
+    );
+    expect(result.status).toBe('failed');
+    expect(result.healed).toBe(false);
+    expect(result.locatorUpdate?.reason).toBe('no_surviving_identifier');
+  }, 30_000);
+
+  it('still heals from a long test id that survived in full', async () => {
+    const id = `${'a'.repeat(130)}save`;
+    const result = await healAcross({ id, name: 'Save profile' }, { id, name: 'Store profile' });
+    expect(result.status).toBe('passed');
+    expect(result.heals?.[0]?.matched).toContain('testId');
+  }, 30_000);
+
+  it('does not match test ids that only agree once redacted', async () => {
+    const run = options({
+      redactor: createRedactor({ dynamicSecrets: ['alphaSecret1', 'omegaSecret2'] }),
+    });
+    const result = await healAcross(
+      { id: 'save-alphaSecret1', name: 'Save profile' },
+      { id: 'save-omegaSecret2', name: 'Delete account' },
+      run,
+    );
+    expect(result.status).toBe('failed');
+    expect(result.healed).toBe(false);
+    expect(result.locatorUpdate?.reason).toBe('no_surviving_identifier');
+  }, 30_000);
+
   it('never heals without fingerprints', async () => {
     const result = await runSpec(pool, profileSpec('/profile-renamed'), options());
     expect(result.status).toBe('failed');
@@ -282,7 +358,9 @@ describe('flaky retry', () => {
   }
 
   it('reports a test that passes on its retry as flaky with a runner finding', async () => {
-    const flaky = continueSpec('/flaky?key=once');
+    // Attempt 1 leaves a cookie and a localStorage sentinel; the page offers its button only to a
+    // context without them, so the retry passes only in a fresh browser context.
+    const flaky = continueSpec('/fresh?key=once');
     const result = await runSpecWithRetry(pool, flaky, options());
     expect(result.status).toBe('flaky');
     expect(result.attempts).toBe(2);
@@ -325,6 +403,35 @@ describe('flaky retry', () => {
     expect(new Set(paths).size).toBe(paths.length);
     expect(second?.evidence.every((e) => e.path.includes('attempt-2'))).toBe(true);
     for (const path of paths) expect((await stat(path)).isFile()).toBe(true);
+  }, 30_000);
+
+  it('keeps the failure of attempt 1 when the retry is cancelled', async () => {
+    const controller = new AbortController();
+    const result = await runSpecWithRetry(
+      pool,
+      continueSpec('/broken'),
+      options({ signal: controller.signal }),
+      {
+        onFirstAttempt: (first) => {
+          expect(first.status).toBe('failed');
+          // The run is cancelled while the retry waits for the missing button.
+          setTimeout(() => {
+            controller.abort();
+          }, 300);
+        },
+      },
+    );
+    expect(result.status).toBe('failed');
+    expect(result.cancelled).toBe(false);
+    expect(result.attempts).toBe(2);
+    expect(result.retryInterrupted).toBe('cancelled');
+    expect(result.failedStepIndex).toBe(1);
+    expect(result.errorMessage).toContain('Continue');
+    expect(result.runnerFinding).toBeNull();
+    const [first, second] = result.attemptResults;
+    expect(second?.status).toBe('skipped');
+    expect(result.evidence).toEqual(first?.evidence);
+    expect(result.evidence.length).toBeGreaterThan(0);
   }, 30_000);
 
   it('does not retry a passing test', async () => {
