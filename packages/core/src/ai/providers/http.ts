@@ -10,7 +10,7 @@ import type {
   SafeHttpStreamResponse,
 } from '../../network/safe-http-client.js';
 import type { CapabilityProfileRef, CapabilityTable } from '../capabilities.js';
-import type { ProviderAdapter } from '../provider.js';
+import type { LlmPurpose, ProviderAdapter } from '../provider.js';
 import { ProviderError, toProviderError } from './errors.js';
 import { asRecord } from './wire.js';
 
@@ -52,7 +52,26 @@ export interface ProviderOptions {
   readonly requestTimeoutMs?: number;
   /** Idle timeout for model listing and warm-up requests. Default 30 s (covers model loading). */
   readonly idleTimeoutMs?: number;
+  /** Monotonic clock in ms for deadlines and overlap evidence. Default `performance.now()`. */
+  readonly monotonic?: () => number;
 }
+
+const httpClients = new WeakMap<object, ProviderHttpClient>();
+
+/**
+ * Records the HTTP client an adapter sends through. The provider gate wraps only adapters whose
+ * every request goes through its own guarded client, and checks it here.
+ */
+export function registerProviderHttp(provider: object, http: ProviderHttpClient): void {
+  httpClients.set(provider, http);
+}
+
+/** The HTTP client an adapter registered, or `undefined`. */
+export function providerHttpOf(provider: object): ProviderHttpClient | undefined {
+  return httpClients.get(provider);
+}
+
+export const defaultMonotonic = (): number => performance.now();
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
@@ -163,7 +182,10 @@ export class ProviderTransport {
   }
 }
 
-/** The human-readable message of a provider error body, if it has one. */
+/**
+ * The human-readable message of a provider error body, if it has one. Provider-controlled: use it
+ * only to make decisions (which field was rejected), never in an error message or a log line.
+ */
 export function errorMessageOf(text: string): string {
   let parsed: unknown;
   try {
@@ -178,11 +200,29 @@ export function errorMessageOf(text: string): string {
   return (found ?? text).trim().slice(0, 500);
 }
 
+/** A provider error class such as `invalid_request_error`: letters and underscores only. */
+const SAFE_ERROR_TYPE = /^[a-z_]{1,64}$/;
+
+function errorTypeOf(text: string): string | null {
+  try {
+    const root = asRecord(JSON.parse(text));
+    const error = asRecord(root?.['error']);
+    const type = error?.['type'] ?? root?.['type'];
+    return typeof type === 'string' && SAFE_ERROR_TYPE.test(type) ? type : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A non-success answer as an error. The body is provider-controlled and may echo a key or the
+ * prompt, so only the status code and a bounded error class reach the message.
+ */
 export function httpStatusError(status: number, text: string): ProviderError {
-  const detail = errorMessageOf(text);
+  const type = errorTypeOf(text);
   return new ProviderError(
     'http_status',
-    `The provider answered ${String(status)}${detail === '' ? '' : `: ${detail}`}`,
+    `The provider answered ${String(status)}${type === null ? '' : ` (${type})`}`,
     status,
   );
 }
@@ -218,6 +258,11 @@ export function rejectedField(
 export interface FallbackStep<M> {
   readonly field: RejectableField;
   readonly mode: M;
+  /**
+   * Whether the rejection says something about the model (record it in the capability table).
+   * `false` for a rejection of this request's schema, which another schema would not get.
+   */
+  readonly learn?: boolean;
 }
 
 export interface SendWithFallbackArgs<M> {
@@ -231,27 +276,53 @@ export interface SendWithFallbackArgs<M> {
   readonly fallback: (status: number, text: string, mode: M) => FallbackStep<M> | null;
   /** Records the rejection in the capability table. */
   readonly learn: (field: RejectableField) => void;
+  /** Monotonic clock in ms. Default `performance.now()`. */
+  readonly monotonic?: () => number;
 }
 
 /**
  * Sends a request and, when the server rejects an optional field, retries once without it
  * (SPEC §3.5). Each distinct field gets at most one retry, and every retry is announced to
  * `beforeFallbackRetry` first so the caller can debit it. Streaming itself is never dropped.
+ *
+ * The request's `deadlineMs` covers the logical request, retries included: one monotonic deadline
+ * is fixed before the first attempt, each attempt gets only the time left, and no retry is sent
+ * once it has passed. The idle timeout stays per exchange.
  */
 export async function sendWithFallback<M>(
   args: SendWithFallbackArgs<M>,
 ): Promise<{ readonly response: SafeHttpStreamResponse; readonly mode: M }> {
+  const now = args.monotonic ?? defaultMonotonic;
   let mode = args.mode;
+  const first = args.build(mode);
+  const deadlineAt = now() + first.deadlineMs;
   const tried = new Set<RejectableField>();
+  let call = first;
   for (;;) {
-    const result = await args.transport.send(args.build(mode));
+    const remaining = Math.floor(deadlineAt - now());
+    if (remaining <= 0) {
+      throw new ProviderError(
+        'timeout',
+        'The request deadline passed before a retry could be sent',
+      );
+    }
+    const result = await args.transport.send({
+      ...call,
+      deadlineMs: Math.min(call.deadlineMs, remaining),
+    });
     if (result.ok) return { response: result.response, mode };
     const step = args.fallback(result.status, result.text, mode);
     if (step === null || tried.has(step.field)) {
       throw httpStatusError(result.status, result.text);
     }
     tried.add(step.field);
-    args.learn(step.field);
+    if (step.learn !== false) args.learn(step.field);
+    if (deadlineAt - now() <= 0) {
+      throw new ProviderError(
+        'timeout',
+        'The request deadline passed before a retry could be sent',
+      );
+    }
     const info: FallbackRetryInfo = { ...args.info, field: step.field };
     const allowed =
       args.beforeFallbackRetry === undefined || (await args.beforeFallbackRetry(info));
@@ -263,26 +334,110 @@ export async function sendWithFallback<M>(
       );
     }
     mode = step.mode;
+    call = args.build(mode);
   }
 }
 
 /** Output shorter than this says nothing about whether a server streams incrementally. */
 export const INCREMENTAL_EVIDENCE_CHARS = 512;
+/** The rest of the batch must keep arriving at least this long after the first element. */
+export const OVERLAP_MIN_TAIL_MS = 50;
+/** ...and carry at least this many characters. */
+export const OVERLAP_MIN_TAIL_CHARS = 32;
 
-/** Counts emitted deltas so an adapter can learn whether output arrived incrementally. */
-export class DeltaCounter {
-  count = 0;
-  length = 0;
+/**
+ * Watches the output of one generation call for evidence that execution can overlap generation:
+ * the first complete element of the batch array must arrive while the rest of the batch is still
+ * being generated, by a margin in both time and size. Deltas that arrive in a burst after the
+ * server buffered the whole batch prove nothing, however many there are. Only `generate` calls
+ * are evidence; other purposes (calibration, planning) never set the flag.
+ */
+export class OverlapEvidence {
+  readonly #now: () => number;
+  readonly #purpose: LlmPurpose;
+  #length = 0;
+  #firstElementAt: number | null = null;
+  #firstElementLength = 0;
+  // A small scanner for the first element of the first array inside the root object.
+  #depth = 0;
+  #inString = false;
+  #escape = false;
+  #arrayDepth: number | null = null;
+  #elementOpen = false;
+
+  constructor(purpose: LlmPurpose, now: () => number = defaultMonotonic) {
+    this.#purpose = purpose;
+    this.#now = now;
+  }
 
   add(text: string): void {
     if (text === '') return;
-    this.count += 1;
-    this.length += text.length;
+    if (this.#firstElementAt === null) this.#scan(text);
+    this.#length += text.length;
   }
 
-  /** `true`/`false` once there is enough output to tell, otherwise `null`. */
+  #scan(text: string): void {
+    for (let i = 0; i < text.length; i += 1) {
+      const c = text[i];
+      if (this.#inString) {
+        if (this.#escape) this.#escape = false;
+        else if (c === '\\') this.#escape = true;
+        else if (c === '"') {
+          this.#inString = false;
+          if (this.#closeScalar()) {
+            this.#mark(i);
+            return;
+          }
+        }
+        continue;
+      }
+      if (c === '"') {
+        this.#inString = true;
+        this.#openElement();
+      } else if (c === '{' || c === '[') {
+        this.#openElement();
+        this.#depth += 1;
+        if (c === '[' && this.#arrayDepth === null && this.#depth === 2) this.#arrayDepth = 2;
+      } else if (c === '}' || c === ']') {
+        this.#depth -= 1;
+        if (this.#arrayDepth !== null && this.#depth === this.#arrayDepth && this.#elementOpen) {
+          this.#mark(i);
+          return;
+        }
+      } else if (c === ',' && this.#arrayDepth !== null && this.#depth === this.#arrayDepth) {
+        if (this.#elementOpen) {
+          this.#mark(i - 1);
+          return;
+        }
+      } else if (c !== undefined && !/\s/.test(c)) {
+        this.#openElement();
+      }
+    }
+  }
+
+  #openElement(): void {
+    if (this.#arrayDepth !== null && this.#depth === this.#arrayDepth) this.#elementOpen = true;
+  }
+
+  /** A string element closes the element only when it sits directly in the array. */
+  #closeScalar(): boolean {
+    return this.#arrayDepth !== null && this.#depth === this.#arrayDepth && this.#elementOpen;
+  }
+
+  #mark(index: number): void {
+    this.#firstElementAt = this.#now();
+    this.#firstElementLength = this.#length + index + 1;
+  }
+
+  /** `true`/`false` once there is enough evidence, otherwise `null` (record nothing). */
   incremental(): boolean | null {
-    if (this.count >= 2) return true;
-    return this.length >= INCREMENTAL_EVIDENCE_CHARS ? false : null;
+    if (this.#purpose !== 'generate') return null;
+    const endedAt = this.#now();
+    if (this.#firstElementAt !== null) {
+      const tailMs = endedAt - this.#firstElementAt;
+      const tailChars = this.#length - this.#firstElementLength;
+      if (tailMs >= OVERLAP_MIN_TAIL_MS && tailChars >= OVERLAP_MIN_TAIL_CHARS) return true;
+    }
+    return this.#length >= INCREMENTAL_EVIDENCE_CHARS ? false : null;
   }
 }

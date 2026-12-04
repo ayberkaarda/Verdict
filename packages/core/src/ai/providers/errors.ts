@@ -30,10 +30,21 @@ export class ProviderError extends Error {
     super(message, options);
   }
 
-  /** A failure a caller may recover from by retrying or continuing with what it already has. */
+  /**
+   * A failure a caller may recover from by retrying or continuing with what it already has. A
+   * refusal is not: sending the same request again would only be refused again.
+   */
   get recoverable(): boolean {
-    return this.code !== 'aborted' && this.code !== 'rejected_field';
+    return this.code !== 'aborted' && this.code !== 'rejected_field' && this.code !== 'refused';
   }
+}
+
+/** The fixed message of an error the provider reported inside a stream; its own text is dropped. */
+export const STREAM_ERROR_MESSAGE = 'The provider reported an error mid-stream';
+
+/** An error the provider reported inside the stream; its text never leaves the adapter. */
+export function streamError(): ProviderError {
+  return new ProviderError('stream_error', STREAM_ERROR_MESSAGE);
 }
 
 /** Maps any failure from the HTTP layer or a decoder to a `ProviderError`. */
@@ -49,10 +60,7 @@ export function toProviderError(error: unknown): ProviderError {
         return new ProviderError('network', error.message, null, { cause: error });
     }
   }
-  return new ProviderError(
-    'network',
-    error instanceof Error ? error.message : 'Provider request failed',
-    null,
-    { cause: error },
-  );
+  // Anything else may carry text from the wire (a parser's excerpt of the body, for example):
+  // expose a fixed message and keep the original only as the cause.
+  return new ProviderError('network', 'Provider request failed', null, { cause: error });
 }
