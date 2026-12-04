@@ -185,3 +185,18 @@ jobs:
       - name: Run E2E tests
         if: runner.os == 'Windows'
         run: pnpm test:e2e
+
+      # The app's own output, the start-failure report (WebView2 state on Windows) and
+      # Playwright's per-test results.
+      - name: Upload E2E logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs-${{ matrix.os }}
+          path: |
+            .orchestra/logs/e2e-*.log
+            .orchestra/logs/e2e-*.txt
+            .orchestra/logs/e2e-results/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
