@@ -80,3 +80,11 @@ export const CRAWL_MAX_PAGES = 40;
 
 /** Cancel must finish within 2 s (SPEC §3.1); teardown gets most of it. */
 export const CANCEL_BUDGET_MS = 2_000;
+
+/**
+ * How long a cancelled run waits for its own teardown before it reports anyway. Teardown is
+ * expected within `CANCEL_BUDGET_MS`; the limit only bounds a stalled one, so `run_finished`
+ * (after which a front end may exit) never arrives while owned processes are still being stopped
+ * unless teardown has hung. It matches the shell's 5 s shutdown wait (SPEC §4.5).
+ */
+export const CANCEL_TEARDOWN_LIMIT_MS = 5_000;

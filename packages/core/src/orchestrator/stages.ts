@@ -20,7 +20,7 @@ import { analyzeProject } from '../project/project-analyzer.js';
 import type { LaunchPlan } from '../project/types.js';
 import type { Redactor } from '../security/redactor.js';
 import { playwrightBrowserStage, type BrowserStage } from './browser-stage.js';
-import { readDotEnvSecrets } from './run-helpers.js';
+import { lookupHost, readDotEnvSecrets } from './run-helpers.js';
 
 export interface DiscoveryInput {
   readonly paths: PathPolicy;
@@ -62,7 +62,8 @@ export interface AppStageInput {
 
 export interface StartedService {
   readonly name: string;
-  readonly status: 'up' | 'reused' | 'failed';
+  /** `starting`: still not ready when startup was cut off. */
+  readonly status: 'starting' | 'up' | 'reused' | 'failed';
   readonly origin: string | undefined;
   readonly servesHtml: boolean;
   readonly error: string | undefined;
@@ -83,6 +84,12 @@ export interface TeardownSummary {
 /** Owns the processes of one managed run. `teardown` is safe to call while `launch` is pending. */
 export interface AppStage {
   launch(signal: AbortSignal): Promise<readonly StartedService[]>;
+  /**
+   * Every planned service as it stands now: settled ones with their result, the others
+   * `starting`, each with its stderr tail so far. Read when startup is cut off, so a ready
+   * service is used even while another is still starting.
+   */
+  services?(): readonly StartedService[];
   teardown(): Promise<TeardownSummary>;
 }
 
@@ -102,6 +109,11 @@ export interface RunStages {
     loopback: boolean,
     signal: AbortSignal,
   ): Promise<ReachabilityResult>;
+  /**
+   * Every address a host name resolves to; a loopback attach name is pinned to one of them for
+   * the browser (SPEC §4.6). Default: the system resolver.
+   */
+  resolveHost?(hostname: string): Promise<readonly string[]>;
   readonly browser: BrowserStage;
 }
 
@@ -146,6 +158,9 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
       const table = (options.processTable ?? (() => createProcessTable(options.platform)))();
       const health = createLoopbackHealthCheck();
       const healthCheck = health.check;
+      // Per-service state as it settles, for a snapshot at the startup cutoff.
+      const states = new Map<string, { status: ServiceStatus; origin?: string; detail?: string }>();
+      const tails = new Map<string, string[]>();
       const commandPolicy = new CommandPolicy({
         paths: input.paths,
         trust: input.trust,
@@ -160,7 +175,19 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
         healthCheck,
         confirm: input.confirm,
         timeoutMs: input.timeoutMs,
+        onOutput: (service, line) => {
+          if (line.stream !== 'stderr') return;
+          const tail = tails.get(service) ?? [];
+          tail.push(line.line);
+          if (tail.length > STDERR_TAIL) tail.shift();
+          tails.set(service, tail);
+        },
         onStatus: (event) => {
+          states.set(event.service, {
+            status: event.status,
+            ...(event.origin === undefined ? {} : { origin: event.origin }),
+            ...(event.detail === undefined ? {} : { detail: event.detail }),
+          });
           input.onStatus({
             service: event.service,
             status: event.status,
@@ -183,8 +210,23 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
               input.plan.services.find((planned) => planned.name === service.name)?.servesHtml ??
               false,
             error: service.error,
-            stderrTail: service.output.tail(20, 'stderr').map((line) => line.line),
+            stderrTail: service.output.tail(STDERR_TAIL, 'stderr').map((line) => line.line),
           }));
+        },
+        services() {
+          return input.plan.services.map((planned) => {
+            const state = states.get(planned.name);
+            const status = state?.status ?? 'starting';
+            const settled = status !== 'starting';
+            return {
+              name: planned.name,
+              status,
+              origin: settled && status !== 'failed' ? state?.origin : undefined,
+              servesHtml: planned.servesHtml,
+              error: status === 'failed' ? state?.detail : undefined,
+              stderrTail: [...(tails.get(planned.name) ?? [])],
+            };
+          });
         },
         async teardown() {
           try {
@@ -209,6 +251,8 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
       };
     },
 
+    resolveHost: lookupHost,
+
     async checkReachable(url, origin, loopback, signal) {
       const client = new SafeHttpClient({
         allowedOrigins: new OriginSet([origin]),
@@ -226,6 +270,9 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
     },
   };
 }
+
+/** Lines of stderr kept per service for the startup diagnosis. */
+const STDERR_TAIL = 20;
 
 export interface LoopbackHealthCheck {
   readonly check: HealthCheck;

@@ -6,6 +6,7 @@ import {
   buildSmokeSpecs,
   crawl,
   createBrowserPool,
+  EvidenceWriter,
   runSpec,
   type BrowserPool,
   type BrowserPoolOptions,
@@ -17,6 +18,7 @@ import {
 } from '../browser/index.js';
 import type { TestSpec } from '@verdict/shared';
 
+export { EvidenceWriter };
 export type { BrowserPool, CrawledPage, CrawlOptions, CrawlResult, RunSpecOptions, SpecResult };
 
 export interface BrowserStage {
