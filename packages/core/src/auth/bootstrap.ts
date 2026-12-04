@@ -19,7 +19,7 @@ import {
   type Locator,
   type TestSpec,
 } from '@verdict/shared';
-import type { Locator as PageLocator, Page } from 'playwright';
+import type { Frame, Locator as PageLocator, Page } from 'playwright';
 import { navigate } from '../browser/navigate.js';
 import type { BrowserPool, StorageState } from '../browser/pool.js';
 import type { NetworkPolicy } from '../network/network-policy.js';
@@ -282,10 +282,45 @@ function stoppedPostRedirect(
   return null;
 }
 
+/** Resolves once the page's main frame commits Chromium's error page. */
+interface ErrorPageWatch {
+  readonly committed: Promise<void>;
+  dispose(): void;
+}
+
+/**
+ * Watches for the error page Chromium commits for a navigation the network policy blocked. Start
+ * it before the navigation, so a commit that arrives before anyone waits for it is not missed.
+ */
+function watchErrorPage(page: Page): ErrorPageWatch {
+  let dispose = (): void => undefined;
+  const committed = new Promise<void>((resolve) => {
+    const onNavigated = (frame: Frame): void => {
+      if (frame === page.mainFrame() && frame.url().startsWith('chrome-error:')) {
+        dispose();
+        resolve();
+      }
+    };
+    page.on('framenavigated', onNavigated);
+    dispose = () => {
+      page.off('framenavigated', onNavigated);
+    };
+  });
+  return {
+    committed,
+    dispose: () => {
+      dispose();
+    },
+  };
+}
+
 /**
  * Waits until the login succeeded. A login form that answers its POST with a redirect (the usual
  * 303 to the app) is stopped at that hop by the network policy with its cookies kept; the target
- * is then loaded with a plain navigation, which the policy checks like any other.
+ * is then loaded with a plain navigation, which the policy checks like any other. That navigation
+ * starts only once Chromium has committed the error page of the stopped POST: the policy logs the
+ * stop before the browser has even received the abort, and a navigation started in between is
+ * interrupted by the error page.
  */
 async function settleLogin(
   page: Page,
@@ -293,24 +328,11 @@ async function settleLogin(
   spec: LoginSpec,
   originSet: OriginSet,
   mark: number,
-  signal: AbortSignal,
+  errorPage: ErrorPageWatch,
 ): Promise<void> {
   const success = waitForLogin(page, spec, originSet);
   success.catch(() => undefined);
-  const redirected = new Promise<void>((resolve) => {
-    const timer = setInterval(() => {
-      if (signal.aborted || stoppedPostRedirect(policy, mark, originSet) !== null) {
-        clearInterval(timer);
-        resolve();
-      }
-    }, 50);
-    const settle = (): void => {
-      clearInterval(timer);
-      resolve();
-    };
-    success.then(settle, settle);
-  });
-  await Promise.race([success, redirected]);
+  await Promise.race([success, errorPage.committed]);
   const target = stoppedPostRedirect(policy, mark, originSet);
   if (target === null) {
     await success;
@@ -378,9 +400,14 @@ export async function bootstrapAuth(
         await password.fill(credentials.password);
         const mark = policy.blocked.length;
         await assertOnOriginSet(page, originSet);
-        if (spec.submit === undefined) await password.press('Enter');
-        else await resolveLocator(page, spec.submit).first().click();
-        await settleLogin(page, policy, spec, originSet, mark, signal);
+        const errorPage = watchErrorPage(page);
+        try {
+          if (spec.submit === undefined) await password.press('Enter');
+          else await resolveLocator(page, spec.submit).first().click();
+          await settleLogin(page, policy, spec, originSet, mark, errorPage);
+        } finally {
+          errorPage.dispose();
+        }
         return withoutCredentialValues(
           filterStorageState(await context.storageState(), originSet),
           credentials,

@@ -380,7 +380,8 @@ describe('bootstrapAuth: the captured state', () => {
         storageStatePath: join(runDir, 'storage-state.json'),
         signal: new AbortController().signal,
       });
-      expect(result).toMatchObject({ status: 'ok' });
+      // A failed login names its reason in the assertion message.
+      expect(result.status === 'failed' ? result.message : result.status).toBe('ok');
       if (result.status !== 'ok') return;
       expect(typeof result.storageState).toBe('object');
       await expect(readdir(runDir)).rejects.toThrow();
@@ -394,6 +395,69 @@ describe('bootstrapAuth: the captured state', () => {
       expect(state.cookies.map((cookie) => cookie.name)).toEqual(['sid']);
     } finally {
       await site.close();
+    }
+  }, 60_000);
+});
+
+describe('bootstrapAuth: the stopped login redirect', () => {
+  // The policy stops the login POST's 303 and Chromium then commits an error page for it. A
+  // follow-up navigation started before that commit is interrupted by it ("interrupted by another
+  // navigation to chrome-error://"); a loaded machine makes the gap long. The follow-up must start
+  // only once the error page is in, however late that is.
+  it('loads the redirect target only after the error page of the stopped POST committed', async () => {
+    const order: string[] = [];
+    const stall = (ms: number): void => {
+      const until = Date.now() + ms;
+      while (Date.now() < until);
+    };
+    const observed: BrowserPool = {
+      get workers() {
+        return pool.workers;
+      },
+      get closed() {
+        return pool.closed;
+      },
+      close: () => pool.close(),
+      withContext: (fn, opts) =>
+        pool.withContext((context, policy) => {
+          context.on('page', (tab) => {
+            tab.on('framenavigated', (frame) => {
+              if (frame === tab.mainFrame() && frame.url().startsWith('chrome-error:')) {
+                order.push('error page');
+              }
+            });
+            const goto = tab.goto.bind(tab);
+            tab.goto = (url, options) => {
+              order.push(`goto ${new URL(url).pathname}`);
+              return goto(url, options);
+            };
+            // Once the login waits for its outcome, hold the event loop the way a loaded machine
+            // does: every timer is then due before the browser's events are read.
+            const waitForURL = tab.waitForURL.bind(tab);
+            let stalled = false;
+            tab.waitForURL = (url, options) => {
+              if (!stalled) {
+                stalled = true;
+                setTimeout(() => {
+                  stall(200);
+                }, 0);
+              }
+              return waitForURL(url, options);
+            };
+          });
+          return fn(context, policy);
+        }, opts),
+    };
+    for (let round = 0; round < 3; round += 1) {
+      order.length = 0;
+      const result = await bootstrapAuth(observed, {
+        loginSpec: loginSpec(),
+        originSet: new OriginSet([app.origin]),
+        credentials: await storedCredentials(),
+        signal: new AbortController().signal,
+      });
+      expect(result.status === 'failed' ? result.message : result.status).toBe('ok');
+      expect(order).toEqual(['goto /login', 'error page', 'goto /home']);
     }
   }, 60_000);
 });
