@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The main window may call engine_call and listen to engine events.",
+  "local": true,
+  "windows": ["main"],
+  "permissions": ["allow-engine-call", "core:event:allow-listen", "core:event:allow-unlisten"]
+}
