@@ -9,6 +9,7 @@ import type {
   AxeViolation,
   EvidenceKind,
   EvidenceOwnerKind,
+  Finding,
   RunEventType,
   RunMode,
   RunPhase,
@@ -20,6 +21,7 @@ import type {
 import type { DatabaseService } from '../db/database.js';
 import {
   evidence,
+  findings,
   pages,
   projects,
   runEvents,
@@ -279,17 +281,20 @@ export class RunStore {
     return id;
   }
 
+  /** Returns the evidence ids in the order of `items`. */
   insertEvidence(
     runId: string,
     ownerKind: EvidenceOwnerKind,
     ownerId: string,
     items: readonly EvidenceRecord[],
-  ): void {
+  ): string[] {
+    const ids: string[] = [];
     for (const item of items) {
+      const id = randomUUID();
       this.db
         .insert(evidence)
         .values({
-          id: randomUUID(),
+          id,
           runId,
           ownerKind,
           ownerId,
@@ -297,7 +302,38 @@ export class RunStore {
           pathOrJson: item.pathOrJson,
         })
         .run();
+      ids.push(id);
     }
+    return ids;
+  }
+
+  /** Persists a (redacted) finding as it was emitted. */
+  insertFinding(finding: Finding): void {
+    this.db
+      .insert(findings)
+      .values({
+        id: finding.id,
+        runId: finding.runId,
+        resultId: finding.resultId,
+        pageId: finding.pageId,
+        source: finding.source,
+        severity: finding.severity,
+        confidence: finding.confidence,
+        category: finding.category,
+        title: finding.title,
+        observationsJson: JSON.stringify(finding.observations),
+        hypothesis: finding.hypothesis,
+        recommendation: finding.recommendation,
+        reproductionStepsJson: JSON.stringify(finding.reproductionSteps),
+        patchDiff: finding.patchDiff,
+        patchStatus: finding.patchStatus,
+        filesJson: JSON.stringify(finding.files),
+        criticJson: JSON.stringify(finding.critic),
+        groupKey: finding.groupKey,
+        ruleId: finding.ruleId,
+        target: finding.target,
+      })
+      .run();
   }
 
   finishRun(runId: string, finish: RunFinish): void {
