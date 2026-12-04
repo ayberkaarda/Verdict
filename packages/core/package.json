@@ -14,11 +14,15 @@
     "drizzle"
   ],
   "dependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@napi-rs/keyring": "2.1.2",
+    "@typescript-eslint/typescript-estree": "8.74.0",
     "@verdict/shared": "workspace:*",
     "better-sqlite3": "13.2.0",
     "drizzle-orm": "0.45.4",
-    "pino": "10.4.0"
+    "pino": "10.4.0",
+    "playwright": "1.65.2",
+    "undici": "8.14.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "9.6.0",
