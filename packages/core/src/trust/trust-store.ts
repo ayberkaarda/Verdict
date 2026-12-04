@@ -3,11 +3,11 @@
 // changed folder is asked about again before the next install or launch. Untrusted folders remain
 // usable in attach mode and for read-only analysis.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { LaunchPreview, WorkspaceTrustState, WorkspaceTrustStatus } from '@verdict/shared';
 import type { DatabaseService } from '../db/database.js';
-import { workspaceTrust } from '../db/schema.js';
+import { settings, workspaceTrust } from '../db/schema.js';
 import type { WorkspaceTrustCheck } from '../policy/command-policy.js';
 import { PathPolicy } from '../policy/path-policy.js';
 import { readWorkspaceSnapshot, type WorkspaceSnapshot } from './workspace-snapshot.js';
@@ -20,6 +20,44 @@ export interface TrustInspection {
   readonly record: WorkspaceTrustRecord | undefined;
   readonly scriptsChanged: boolean;
   readonly lockfileChanged: boolean;
+  /**
+   * Digest of each script body the active grant covered, keyed by {@link scriptKey}. Undefined
+   * without a grant, or for a grant recorded before the per-script comparison existed.
+   */
+  readonly grantedScripts?: ReadonlyMap<string, string> | undefined;
+}
+
+/** `settings` key under which a grant's per-script digests are kept. */
+const SCRIPT_DIGESTS_PREFIX = 'workspaceTrust.scriptDigests:';
+
+interface StoredScriptDigests {
+  readonly recordId: string;
+  /** `[package, name, sha256 of the body]`. */
+  readonly scripts: readonly (readonly [string, string, string])[];
+}
+
+/** Identity of a script across snapshots. */
+export function scriptKey(script: { readonly package: string; readonly name: string }): string {
+  return JSON.stringify([script.package, script.name]);
+}
+
+function bodyDigest(body: string): string {
+  return createHash('sha256').update(body).digest('hex');
+}
+
+function isStoredDigests(value: unknown): value is StoredScriptDigests {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    typeof record['recordId'] === 'string' &&
+    Array.isArray(record['scripts']) &&
+    record['scripts'].every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 3 &&
+        entry.every((part) => typeof part === 'string'),
+    )
+  );
 }
 
 export interface TrustStatusOptions {
@@ -61,12 +99,23 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
     const scriptsChanged = record.scriptsHash !== snapshot.scriptsHash;
     const lockfileChanged = record.lockfileHash !== snapshot.lockfileHash;
     const state = scriptsChanged || lockfileChanged ? 'changed' : 'trusted';
-    return { snapshot, state, record, scriptsChanged, lockfileChanged };
+    const grantedScripts = this.grantedScripts(snapshot.canonicalPath, record.id);
+    return {
+      snapshot,
+      state,
+      record,
+      scriptsChanged,
+      lockfileChanged,
+      ...(grantedScripts === undefined ? {} : { grantedScripts }),
+    };
   }
 
   /** The status shown by the trust prompt. */
-  async status(root: string, options: TrustStatusOptions = {}): Promise<WorkspaceTrustStatus> {
-    const paths = await PathPolicy.create(root);
+  async status(
+    root: string | PathPolicy,
+    options: TrustStatusOptions = {},
+  ): Promise<WorkspaceTrustStatus> {
+    const paths = typeof root === 'string' ? await PathPolicy.create(root) : root;
     const inspection = await this.inspect(paths);
     let launchPlan: LaunchPreview | null = null;
     if (options.preview !== undefined) {
@@ -77,24 +126,36 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
 
   /**
    * Records trust for the folder as it is now. With `expected`, the grant is refused when the folder
-   * no longer matches what the user was shown.
+   * no longer matches what the user was shown: its hashes and, when given, its canonical path.
    */
   async grant(
     root: string,
-    expected?: { readonly scriptsHash: string; readonly lockfileHash: string | null },
+    expected?: {
+      readonly scriptsHash: string;
+      readonly lockfileHash: string | null;
+      readonly canonicalPath?: string | undefined;
+    },
   ): Promise<TrustInspection> {
     const paths = await PathPolicy.create(root);
     const { snapshot } = await this.inspect(paths);
     if (
       expected !== undefined &&
       (expected.scriptsHash !== snapshot.scriptsHash ||
-        expected.lockfileHash !== snapshot.lockfileHash)
+        expected.lockfileHash !== snapshot.lockfileHash ||
+        (expected.canonicalPath !== undefined && expected.canonicalPath !== snapshot.canonicalPath))
     ) {
       throw new TrustChangedError(
         'the folder changed since its trust prompt was shown; review it again',
       );
     }
     const now = this.now();
+    const id = randomUUID();
+    const digests: StoredScriptDigests = {
+      recordId: id,
+      scripts: snapshot.scripts.map(
+        (script) => [script.package, script.name, bodyDigest(script.body)] as const,
+      ),
+    };
     this.db.transaction((tx) => {
       tx.update(workspaceTrust)
         .set({ revokedAt: now })
@@ -107,13 +168,19 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
         .run();
       tx.insert(workspaceTrust)
         .values({
-          id: randomUUID(),
+          id,
           canonicalPath: snapshot.canonicalPath,
           scriptsHash: snapshot.scriptsHash,
           lockfileHash: snapshot.lockfileHash,
           trustedAt: now,
           revokedAt: null,
         })
+        .run();
+      const key = SCRIPT_DIGESTS_PREFIX + snapshot.canonicalPath;
+      const valueJson = JSON.stringify(digests);
+      tx.insert(settings)
+        .values({ key, valueJson })
+        .onConflictDoUpdate({ target: settings.key, set: { valueJson } })
         .run();
     });
     return this.inspect(paths);
@@ -127,6 +194,10 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
       .set({ revokedAt: this.now() })
       .where(and(eq(workspaceTrust.canonicalPath, paths.root), isNull(workspaceTrust.revokedAt)))
       .run();
+    this.db.db
+      .delete(settings)
+      .where(eq(settings.key, SCRIPT_DIGESTS_PREFIX + paths.root))
+      .run();
     return result.changes > 0;
   }
 
@@ -137,6 +208,28 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
     } catch {
       return false;
     }
+  }
+
+  private grantedScripts(
+    canonicalPath: string,
+    recordId: string,
+  ): ReadonlyMap<string, string> | undefined {
+    const row = this.db.db
+      .select({ value: settings.valueJson })
+      .from(settings)
+      .where(eq(settings.key, SCRIPT_DIGESTS_PREFIX + canonicalPath))
+      .get();
+    if (row === undefined) return undefined;
+    let stored: unknown;
+    try {
+      stored = JSON.parse(row.value);
+    } catch {
+      return undefined;
+    }
+    if (!isStoredDigests(stored) || stored.recordId !== recordId) return undefined;
+    return new Map(
+      stored.scripts.map(([pkg, name, digest]) => [scriptKey({ package: pkg, name }), digest]),
+    );
   }
 
   private activeRecord(canonicalPath: string): WorkspaceTrustRecord | undefined {
@@ -154,7 +247,22 @@ export function toStatus(
   redact: (text: string) => string,
   launchPlan: LaunchPreview | null,
 ): WorkspaceTrustStatus {
-  const { snapshot, record } = inspection;
+  const { snapshot, record, grantedScripts } = inspection;
+  const scripts = snapshot.scripts.map((script) => {
+    const shown = { ...script, body: redact(script.body) };
+    if (grantedScripts === undefined) return shown;
+    return { ...shown, changed: grantedScripts.get(scriptKey(script)) !== bodyDigest(script.body) };
+  });
+  const current = new Set(snapshot.scripts.map(scriptKey));
+  const removedScripts =
+    grantedScripts === undefined
+      ? undefined
+      : [...grantedScripts.keys()]
+          .filter((key) => !current.has(key))
+          .map((key) => {
+            const [pkg, name] = JSON.parse(key) as [string, string];
+            return { package: pkg, name };
+          });
   return {
     canonicalPath: snapshot.canonicalPath,
     state: inspection.state,
@@ -163,7 +271,8 @@ export function toStatus(
     scriptsChanged: inspection.scriptsChanged,
     lockfileChanged: inspection.lockfileChanged,
     trustedAt: inspection.state === 'trusted' ? (record?.trustedAt ?? null) : null,
-    scripts: snapshot.scripts.map((script) => ({ ...script, body: redact(script.body) })),
+    scripts,
     launchPlan,
+    ...(removedScripts === undefined ? {} : { removedScripts }),
   };
 }

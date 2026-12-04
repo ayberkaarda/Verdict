@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -32,6 +32,21 @@ afterEach(() => {
 });
 
 const store = (): WorkspaceTrustStore => new WorkspaceTrustStore(db, () => (clock += 1));
+
+function canSymlink(): boolean {
+  const dir = mkdtempSync(join(tmpdir(), 'verdict-link-'));
+  try {
+    writeFileSync(join(dir, 'a'), 'a');
+    symlinkSync(join(dir, 'a'), join(dir, 'b'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const symlinks = canSymlink();
 
 describe('WorkspaceTrustStore', () => {
   it('starts untrusted and is trusted after a grant', async () => {
@@ -138,5 +153,69 @@ describe('WorkspaceTrustStore', () => {
     await expect(policy.prepare({ pm: 'pnpm', verb: 'dev', cwd: '.' })).rejects.toMatchObject({
       code: 'workspace_untrusted',
     });
+  });
+
+  it.runIf(symlinks)(
+    'hashes a linked lockfile through its target inside the workspace',
+    async () => {
+      rmSync(join(root, 'pnpm-lock.yaml'));
+      mkdirSync(join(root, 'locks'));
+      const target = join(root, 'locks', 'pnpm-lock.yaml');
+      writeFileSync(target, "lockfileVersion: '9.0'\n");
+      symlinkSync(target, join(root, 'pnpm-lock.yaml'), 'file');
+      const trust = store();
+      await trust.grant(root);
+      const granted = await trust.inspect(root);
+      expect(granted.state).toBe('trusted');
+      expect(granted.snapshot.lockfileHash).toMatch(/^sha256:/);
+      writeFileSync(target, "lockfileVersion: '9.0'\npackages: {}\n");
+      expect(await trust.inspect(root)).toMatchObject({ state: 'changed', lockfileChanged: true });
+      expect(await trust.isTrusted(root)).toBe(false);
+    },
+  );
+
+  it.runIf(symlinks)('refuses a lockfile that links outside the workspace or nowhere', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'verdict-trust-outside-'));
+    try {
+      writeFileSync(join(outside, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      const trust = store();
+      await trust.grant(root);
+      rmSync(join(root, 'pnpm-lock.yaml'));
+      symlinkSync(join(outside, 'pnpm-lock.yaml'), join(root, 'pnpm-lock.yaml'), 'file');
+      await expect(trust.inspect(root)).rejects.toThrow(/lockfile/);
+      expect(await trust.isTrusted(root)).toBe(false);
+      await expect(trust.grant(root)).rejects.toThrow(/lockfile/);
+
+      unlinkSync(join(root, 'pnpm-lock.yaml'));
+      symlinkSync(join(root, 'missing.yaml'), join(root, 'pnpm-lock.yaml'), 'file');
+      await expect(trust.inspect(root)).rejects.toThrow(/lockfile/);
+      expect(await trust.isTrusted(root)).toBe(false);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('marks the scripts that changed since the grant and lists removed ones', async () => {
+    writeManifest({ dev: 'node server.js', test: 'vitest', lint: 'eslint .' });
+    const trust = store();
+    await trust.grant(root);
+    expect((await trust.status(root)).scripts.every((script) => script.changed === false)).toBe(
+      true,
+    );
+    writeManifest({ dev: 'node server.js --inspect', test: 'vitest', build: 'tsc' });
+    const status = await trust.status(root);
+    expect(status.state).toBe('changed');
+    expect(status.scripts.map((script) => [script.name, script.changed] as const)).toEqual([
+      ['build', true],
+      ['dev', true],
+      ['test', false],
+    ]);
+    expect(status.removedScripts).toEqual([{ package: '', name: 'lint' }]);
+  });
+
+  it('leaves change marks out for a folder that was never trusted', async () => {
+    const status = await store().status(root);
+    expect(status.scripts.every((script) => script.changed === undefined)).toBe(true);
+    expect(status.removedScripts).toBeUndefined();
   });
 });
