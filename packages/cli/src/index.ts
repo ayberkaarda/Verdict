@@ -1,10 +1,18 @@
 import { Command } from 'commander';
-import { ENGINE_VERSION } from '@verdict/core';
-import { checkDatabase } from './db-check.js';
+import { createEngineHandlers, ENGINE_VERSION } from '@verdict/core';
+import { redirectConsoleToStderr } from './console-guard.js';
+import { checkDatabase, openDataDirDatabase } from './db-check.js';
 import { runEngine } from './engine.js';
 
 export { runEngine, type EngineIo } from './engine.js';
-export { checkDatabase, DATABASE_FILE_NAME } from './db-check.js';
+export { redirectConsoleToStderr } from './console-guard.js';
+export {
+  checkDatabase,
+  databasePath,
+  DATABASE_FILE_NAME,
+  listTables,
+  openDataDirDatabase,
+} from './db-check.js';
 export const CLI_VERSION = ENGINE_VERSION;
 
 export function createProgram(): Command {
@@ -18,7 +26,18 @@ export function createProgram(): Command {
     .command('engine')
     .description('run the engine')
     .requiredOption('--stdio', 'serve NDJSON JSON-RPC over stdin/stdout')
-    .action(async () => {
+    .requiredOption('--data-dir <dir>', 'directory holding the database file')
+    .action(async (options: { dataDir: string }) => {
+      // main.ts already did this before loading dependencies; repeat for programmatic callers.
+      redirectConsoleToStderr();
+      let database;
+      try {
+        database = openDataDirDatabase(options.dataDir);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`engine: cannot open the database: ${detail}\n`);
+        process.exit(1);
+      }
       const controller = new AbortController();
       process.once('SIGTERM', () => {
         controller.abort();
@@ -26,13 +45,18 @@ export function createProgram(): Command {
       process.once('SIGINT', () => {
         controller.abort();
       });
-      const code = await runEngine({
-        stdin: process.stdin,
-        stdout: process.stdout,
-        stderr: process.stderr,
-        engineVersion: ENGINE_VERSION,
-        signal: controller.signal,
-      });
+      let code: number;
+      try {
+        code = await runEngine({
+          stdin: process.stdin,
+          stdout: process.stdout,
+          stderr: process.stderr,
+          handlers: createEngineHandlers({ db: database, engineVersion: ENGINE_VERSION }),
+          signal: controller.signal,
+        });
+      } finally {
+        database.close();
+      }
       process.exit(code);
     });
 
