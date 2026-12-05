@@ -8,6 +8,10 @@
  * - `speed`: playback speed of runs started from the Dashboard
  * - `empty`: start without seeded History and projects
  * - `noroles`: start with no model for either role
+ * - `finding`: open a page-owned finding (a visual change) of `run` in TestDetail
+ * - `mode`: quick | standard | deep for the demo run played with `at` (adaptive rounds)
+ * - `openapi`: the run played with `at` is an attach run whose reused api asks for an OpenAPI
+ *   operation approval
  * - `ask`: start without the OpenAI consent and let the Analyzer pick this profile id, which
  *   opens the cloud consent dialog
  */
@@ -59,7 +63,12 @@ export function startPreview(params: URLSearchParams): {
   });
 
   if (at !== null) {
-    playDemoRunFrom(store, Number(at) * 1000, { planner: !params.has('noroles') });
+    const mode = params.get('mode');
+    playDemoRunFrom(store, Number(at) * 1000, {
+      planner: !params.has('noroles'),
+      mode: mode === 'standard' || mode === 'deep' ? mode : 'quick',
+      openapi: params.has('openapi'),
+    });
   }
 
   const project = params.get('project');
@@ -83,6 +92,14 @@ export function startPreview(params: URLSearchParams): {
     useNav
       .getState()
       .openTest({ runId, resultId: result, from: view === 'history' ? 'history' : 'run' });
+  } else if (run !== null && params.get('finding') !== null) {
+    useNav.getState().openHistoryRun(run);
+    useNav.getState().openTest({
+      runId: run,
+      resultId: null,
+      findingId: params.get('finding') ?? '',
+      from: 'run',
+    });
   } else if (run !== null) {
     useNav.getState().openHistoryRun(run);
   } else if (view !== null && VIEWS.has(view)) {

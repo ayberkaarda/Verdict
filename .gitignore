@@ -20,3 +20,5 @@ apps/desktop/src-tauri/gen/schemas/
 .DS_Store
 Thumbs.db
 !.env.example
+.verdict-export-tests/
+test-results/

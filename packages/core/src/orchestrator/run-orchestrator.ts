@@ -1,18 +1,24 @@
 // RunOrchestrator (SPEC §3.1, §4.6, §4.7): drives one run through
 // IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING → RUNNING → ANALYZING →
-// REPORTING → DONE, or ends it as CANCELLED / FAILED. Kept specs run first (regression, SPEC §3.4),
-// smoke specs run while the crawl is still going, planning starts after the first five pages, and
-// generated specs run as they stream in. Every spec gets the flaky retry (SPEC §9.1) and self-heal
-// from its last passing fingerprints (SPEC §9.2); failures are analyzed after RUNNING (SPEC §8). It enforces the global deadline and the phase
-// sub-budgets, threads an AbortSignal through every stage, tears down only the processes it
-// started, and redacts every event before it is persisted or fanned out (SPEC §11.1).
+// [ADAPTING → RUNNING → ANALYZING]* → REPORTING → DONE, or ends it as CANCELLED / FAILED. Kept
+// specs run first (regression, SPEC §3.4), smoke specs run while the crawl is still going,
+// planning starts after the first five pages, and generated specs run as they stream in. Every
+// spec gets the flaky retry (SPEC §9.1) and self-heal from its last passing fingerprints
+// (SPEC §9.2); failures are analyzed after RUNNING (SPEC §8). Standard and Deep runs then adapt:
+// each round asks for follow-up specs from the analysis and runs them (SPEC §4.7). It enforces
+// the global deadline and the phase sub-budgets, threads an AbortSignal through every stage,
+// tears down only the processes it started, and redacts every event before it is persisted or
+// fanned out (SPEC §11.1).
 
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { basename, join } from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
   RunEventSchema,
+  type AdaptiveStopReason,
+  type AdaptiveSummary,
   RunOptionsSchema,
   TestSpecSchema,
   isDiagnosticEvent,
@@ -20,6 +26,7 @@ import {
   type Finding,
   type FindingSummary,
   type HealthScore,
+  type OpenApiApprovalRequest,
   type PartialReason,
   type RunEvent,
   type RunLlmInfo,
@@ -37,6 +44,7 @@ import {
   type TestPriority,
   type TestResultStatus,
   type TestSpec,
+  type VisualSummary,
   type WorkspaceTrustStatus,
 } from '@verdict/shared';
 import { computeHealthScore, type ScorePage } from '../analysis/scorer.js';
@@ -53,7 +61,7 @@ import type { CrawlResult, HealRecord, StepFingerprint } from '../browser/index.
 import { defaultWorkerCount } from '../browser/pool.js';
 import type { DatabaseService } from '../db/database.js';
 import { SpecStore, type KeptSpec, type SpecIdentity } from '../memory/index.js';
-import { OriginSet } from '../network/origin-set.js';
+import { normaliseOrigin, OriginSet } from '../network/origin-set.js';
 import {
   declineAll,
   type ConfirmationPort,
@@ -63,6 +71,8 @@ import { PathPolicy } from '../policy/path-policy.js';
 import type { PlannedPage } from '../ai/planner.js';
 import type { LaunchPlan } from '../project/types.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
+import { buildVisualFinding, compareWithBaseline } from '../visual/check.js';
+import { DEFAULT_VISUAL_VIEWPORT } from '../visual/capture.js';
 import { toStatus, WorkspaceTrustStore } from '../trust/trust-store.js';
 import { readWorkspaceSecrets } from '../trust/workspace-secrets.js';
 import {
@@ -89,8 +99,22 @@ import {
   PLAN_AFTER_PAGES,
   type PhaseBudgets,
 } from './budgets.js';
-import { FailureAnalysis, type AnalysisCandidate } from './failure-analysis.js';
+import {
+  ADAPTIVE_MIN_REMAINING_MS,
+  ADAPTIVE_STOP_MESSAGES,
+  AdaptiveGate,
+  adaptiveRequestSize,
+  buildAdaptivePlan,
+  type AdaptiveFailure,
+} from './adaptive.js';
+import { FailureAnalysis, pinnedFetchOptions, type AnalysisCandidate } from './failure-analysis.js';
 import { LlmFallbackDeclined, LlmRun, type LlmRunHost } from './llm-run.js';
+import {
+  apiGetOrigin,
+  apiResultAsSpecResult,
+  isApiGetSpec,
+  OpenApiRunStage,
+} from './openapi-stage.js';
 import {
   acceptsConnection,
   AttachUrlError,
@@ -120,6 +144,12 @@ import type {
 const TEARDOWN_REPORT_MARGIN_MS = 200;
 /** Least time teardown gets when a cancel arrives with its budget already spent. */
 const MIN_TEARDOWN_MS = 500;
+
+/** How long a run whose other work is done still waits for OpenAPI documents (SPEC §9.4). */
+const OPENAPI_LOCATE_GRACE_MS = 2_000;
+
+/** One visual capture (navigation plus screenshot) gets at most this long (SPEC §9.5). */
+const VISUAL_CAPTURE_TIMEOUT_MS = 15_000;
 
 /** How long a run waits for LLM preparation to stop once the pipeline has ended. */
 const LLM_STOP_WAIT_MS = 1_000;
@@ -155,6 +185,17 @@ export interface RunPrompts {
    * LLM-free and reports why.
    */
   confirmLlmFallback?(message: string, remainingMs: number): Promise<boolean>;
+  /**
+   * The GET operations of an attached or reused service have no stored approval (SPEC §9.4): the
+   * approved operation keys (stored for the project and origin), or `null` to call none of them in
+   * this run. Asked while the run's other tests keep running; the question is withdrawn when
+   * nothing else is left to do. Without this prompt nothing is called and the next run asks again.
+   */
+  approveOpenApi?(
+    request: OpenApiApprovalRequest,
+    remainingMs: number,
+    context: { readonly runId: string; readonly signal: AbortSignal },
+  ): Promise<readonly string[] | null>;
 }
 
 export type RunEventListener = (event: RunEvent, seq: number, runId: string) => void;
@@ -495,6 +536,12 @@ class RunExecution {
   private readonly deferred: QueuedSpec[] = [];
   /** Specs that require authentication, waiting for the login. */
   private readonly authWaiting: QueuedSpec[] = [];
+  /** Kept `api_get` specs waiting until the OpenAPI documents of this run are known. */
+  private readonly apiWaiting: QueuedSpec[] = [];
+  /** OpenAPI smoke of this run (SPEC §9.4); undefined until the crawl starts. */
+  private openapi: OpenApiRunStage | undefined;
+  /** Visual regression counts (SPEC §9.5); undefined when no kept page was checked. */
+  private visual: { -readonly [K in keyof VisualSummary]: VisualSummary[K] } | undefined;
   private readonly inFlight = new Set<QueuedSpec>();
   /** Tests accepted under the run's one cap, smoke and generated together. */
   private acceptedTests = 0;
@@ -535,6 +582,14 @@ class RunExecution {
   private readonly blockedIdentities = new BlockedIdentities();
   /** Failed results waiting for ANALYZING. */
   private readonly candidates: AnalysisCandidate[] = [];
+  /** Every spec admitted in this run, any origin: ADAPTING must not repeat one (SPEC §4.7). */
+  private readonly runSpecs: Pick<TestSpec, 'slug' | 'title' | 'steps' | 'origin'>[] = [];
+  /** Failed results of the run, the first focus areas of ADAPTING. */
+  private readonly failures: AdaptiveFailure[] = [];
+  /** Where the run's specs execute, kept for the ADAPTING rounds. */
+  private execution: { readonly baseUrl: string; readonly evidence: EvidenceWriter } | undefined;
+  /** ADAPTING counts; undefined for modes without adaptive rounds. */
+  private adaptive: { -readonly [K in keyof AdaptiveSummary]: AdaptiveSummary[K] } | undefined;
   private readonly findings: FindingSummary[] = [];
   private readonly regression: { -readonly [K in keyof RegressionSummary]: number } = {
     kept: 0,
@@ -708,11 +763,13 @@ class RunExecution {
       this.skipPhase('starting_app');
       entryUrl = await this.checkAttach();
     }
-    this.init.store.setOrigins(this.init.runId, this.origins.list());
+    this.init.store.setOrigins(this.init.runId, this.origins.list(), entryUrl);
     if (entryUrl === undefined) return;
     this.work.throwIfAborted();
     await this.crawlAndRun(entryUrl);
+    await this.checkVisual();
     await this.analyzeFailures();
+    await this.adaptRounds();
   }
 
   private async discover(paths: PathPolicy): Promise<void> {
@@ -964,6 +1021,9 @@ class RunExecution {
     );
     this.pool = pool;
     const baseUrl = new URL(entryUrl).origin;
+    this.execution = { baseUrl, evidence };
+    const openapi = this.createOpenApiStage(baseUrl);
+    this.openapi = openapi;
     const maxTests = BUDGETS[this.init.mode].maxTests;
     let capLogged = false;
     let lifecycleLogged = false;
@@ -1030,6 +1090,7 @@ class RunExecution {
       }
       this.slugs.add(spec.slug);
       this.acceptedTests += 1;
+      this.runSpecs.push(specIdentity(spec));
       return true;
     };
 
@@ -1079,7 +1140,15 @@ class RunExecution {
         resolveAuth();
       });
     };
+    let undecidedOrigins: Set<string> | undefined;
     const route = (item: QueuedSpec): void => {
+      if (isApiGetSpec(item.spec)) {
+        const origin = apiGetOrigin(item.spec);
+        if (origin !== null && (undecidedOrigins === undefined || undecidedOrigins.has(origin))) {
+          this.apiWaiting.push(item);
+          return;
+        }
+      }
       if (item.spec.requiresAuth) {
         this.authWaiting.push(item);
         resolveAuth();
@@ -1095,8 +1164,60 @@ class RunExecution {
     for (const kept of this.loadKeptSpecs()) {
       if (!admit(kept.spec, true)) continue;
       this.regression.kept += 1;
+      if (isApiGetSpec(kept.spec)) openapi.admitted();
       route({ spec: kept.spec, settled: false, kept: { revisionId: kept.revisionId } });
     }
+
+    // OpenAPI smoke runs beside the crawl: documents are located at once, origins without a
+    // stored approval wait for an answer while the other tests keep running (SPEC §9.4).
+    const approvals = new AbortController();
+    const locating = new AbortController();
+    let markLocated: () => void = () => undefined;
+    const located = new Promise<void>((resolve) => {
+      markLocated = resolve;
+    });
+    const releaseKept = (): void => {
+      if (runSignal.aborted) return;
+      for (const item of this.apiWaiting.splice(0)) route(item);
+      notify();
+    };
+    const openapiTask = openapi
+      .prepare({
+        locateSignal: AbortSignal.any([
+          runSignal,
+          locating.signal,
+          AbortSignal.timeout(this.budgets.openapiMs),
+        ]),
+        runSignal,
+        approvalSignal: AbortSignal.any([runSignal, approvals.signal]),
+        located: (origins) => {
+          undecidedOrigins = new Set(origins);
+          markLocated();
+          releaseKept();
+        },
+        decided: (origin) => {
+          undecidedOrigins?.delete(origin);
+          releaseKept();
+        },
+        onCandidates: (candidates) => {
+          if (this.work.aborted || runSignal.aborted) return;
+          for (const candidate of candidates) {
+            if (!admit(candidate.spec)) continue;
+            openapi.admitted();
+            route({ spec: candidate.spec, settled: false });
+          }
+          pump();
+          notify();
+        },
+      })
+      .catch((error: unknown) => {
+        if (!runSignal.aborted) this.log('warn', `OpenAPI smoke failed: ${message(error)}`);
+      })
+      .finally(() => {
+        undecidedOrigins = new Set();
+        markLocated();
+        releaseKept();
+      });
 
     if (llm !== undefined) {
       void llm.ready().then((ready) => {
@@ -1203,6 +1324,8 @@ class RunExecution {
       else if (!result.cancelled) this.retireGoneRoutes(result);
     } catch (error) {
       if (this.work.aborted) {
+        locating.abort();
+        approvals.abort();
         this.skipQueued('run stopped');
         throw error;
       }
@@ -1239,15 +1362,41 @@ class RunExecution {
       this.authWaiting.length > 0 ||
       this.inFlight.size > 0 ||
       !llmDone;
-    while (!runSignal.aborted && pending()) {
+    const drain = async (): Promise<void> => {
+      while (!runSignal.aborted && pending()) {
+        await Promise.race([
+          stopped,
+          new Promise<void>((resolve) => {
+            wake = resolve;
+          }),
+        ]);
+        wake = undefined;
+      }
+    };
+    await drain();
+    // Nothing else is left. Locating OpenAPI documents gets a short grace (an unreachable origin
+    // must not hold the run), then a question still open is withdrawn: nothing is called for that
+    // origin and the next run asks again. An answer that arrived just before still runs.
+    if (!runSignal.aborted) {
+      let timer: NodeJS.Timeout | undefined;
       await Promise.race([
+        located,
         stopped,
         new Promise<void>((resolve) => {
-          wake = resolve;
+          timer = setTimeout(resolve, OPENAPI_LOCATE_GRACE_MS);
         }),
       ]);
-      wake = undefined;
+      clearTimeout(timer);
     }
+    locating.abort();
+    if (!runSignal.aborted) {
+      // Give a just-settled answer time to release its specs before withdrawing open questions.
+      await Promise.race([nextTurn(), stopped]);
+      await drain();
+    }
+    approvals.abort();
+    await raceAbort(openapiTask, runSignal).catch(() => undefined);
+    await drain();
     if (runSignal.aborted) {
       const skipped = this.skipQueued(this.work.aborted ? 'run stopped' : 'run budget exhausted');
       if (!this.work.aborted) {
@@ -1333,6 +1482,10 @@ class RunExecution {
       this.runningEntered = true;
       this.enterPhase('running');
     }
+    if (isApiGetSpec(spec)) {
+      await this.executeApiSpec(item, baseUrl, signal);
+      return;
+    }
     const revisionId = this.revisionFor(item);
     // Self-heal starts from the last passing fingerprints of this revision (SPEC §9.2).
     const healFingerprints = this.healFingerprints(spec, revisionId);
@@ -1392,6 +1545,143 @@ class RunExecution {
       return;
     }
     this.recordRun(item, revisionId, result, baseUrl);
+  }
+
+  /**
+   * One `api_get` spec (SPEC §9.4): no browser context; the runner re-checks its origin and the
+   * current approval first and skips it with the reason when either is missing.
+   */
+  private async executeApiSpec(
+    item: QueuedSpec,
+    baseUrl: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { spec } = item;
+    const revisionId = this.revisionFor(item);
+    this.emit({ type: 'test_started', testId: spec.slug, title: spec.title });
+    const openapi = this.openapi;
+    let outcome: Awaited<ReturnType<OpenApiRunStage['run']>> | undefined;
+    let retry: Awaited<ReturnType<OpenApiRunStage['run']>> | undefined;
+    let retried = false;
+    let failure: string | undefined;
+    if (openapi === undefined) {
+      failure = 'no OpenAPI document is available in this run';
+    } else {
+      try {
+        outcome = await raceAbort(openapi.run(spec, signal), signal);
+        const first = interruptedRetry(apiResultAsSpecResult(outcome));
+        if (first !== null && !item.settled && !signal.aborted) {
+          item.firstFailure = { result: first, baseUrl: outcome.origin ?? baseUrl };
+          retried = true;
+          retry = await raceAbort(openapi.run(spec, signal), signal);
+        }
+      } catch (error) {
+        failure = signal.aborted ? 'stopped before it finished' : message(error);
+      }
+    }
+    if (item.settled) return;
+    item.settled = true;
+    if (outcome === undefined || outcome.cancelled) {
+      const skipped = outcome?.cancelled === true || signal.aborted;
+      this.recordResult(
+        item,
+        revisionId,
+        emptyResult(
+          skipped || openapi === undefined ? 'skipped' : 'failed',
+          failure ?? 'stopped before it finished',
+        ),
+        [],
+      );
+      return;
+    }
+    if (outcome.status === 'skipped') {
+      this.recordResult(
+        item,
+        revisionId,
+        {
+          ...emptyResult('skipped', outcome.errorMessage),
+          actionHistory: outcome.actionHistory,
+        },
+        [],
+      );
+      return;
+    }
+    const first = apiResultAsSpecResult(outcome);
+    const second = retry === undefined ? undefined : apiResultAsSpecResult(retry);
+    const finishedRetry =
+      second === undefined || second.cancelled || second.status === 'skipped' ? undefined : second;
+    const final = finishedRetry ?? first;
+    this.recordRun(
+      item,
+      revisionId,
+      {
+        ...final,
+        status: finishedRetry?.status === 'passed' ? 'flaky' : final.status,
+        attempts: retried ? 2 : 1,
+        attemptResults: second === undefined ? [first] : [first, second],
+        durationMs: first.durationMs + (second?.durationMs ?? 0),
+        actionHistory: [...first.actionHistory, ...(second?.actionHistory ?? [])],
+        runnerFinding: null,
+      },
+      outcome.origin ?? baseUrl,
+    );
+  }
+
+  /** The OpenAPI stage of this run, over its origins, services and stored approvals. */
+  private createOpenApiStage(baseUrl: string): OpenApiRunStage {
+    const managed = new Set<string>();
+    const serviceOrigins: string[] = [];
+    const plannedApi = this.launchPlan?.services.find((service) => !service.servesHtml);
+    let apiOrigin: string | null = null;
+    for (const [name, service] of this.services) {
+      if (service.url === null || (service.status !== 'up' && service.status !== 'reused')) {
+        continue;
+      }
+      let origin: string;
+      try {
+        origin = normaliseOrigin(service.url);
+      } catch {
+        continue;
+      }
+      if (!this.origins.has(origin)) continue;
+      serviceOrigins.push(origin);
+      // Only a service this run launched from the trusted workspace runs every eligible GET.
+      if (this.init.target.kind === 'managed' && service.status === 'up') managed.add(origin);
+      if (plannedApi?.name === name) apiOrigin = origin;
+    }
+    serviceOrigins.push(baseUrl);
+    const prompts = this.init.prompts;
+    return new OpenApiRunStage({
+      db: this.init.orchestrator.db,
+      projectId: this.init.projectId,
+      origins: this.origins,
+      paths: this.init.preflight.paths,
+      loopbackOnly: this.init.preflight.attach?.loopback ?? true,
+      fetch: pinnedFetchOptions(this.hostPins),
+      managedOrigins: managed,
+      serviceOrigins,
+      workspaceOrigin: plannedApi === undefined ? baseUrl : apiOrigin,
+      redact: (text) => this.redactor.redact(text),
+      log: (level, text, approval) => {
+        this.log(level, text, approval);
+      },
+      ...(prompts.approveOpenApi === undefined
+        ? {}
+        : {
+            approve: async (request: OpenApiApprovalRequest, signal: AbortSignal) => {
+              const answer: unknown = await prompts.approveOpenApi?.(request, this.remainingMs(), {
+                runId: this.init.runId,
+                signal,
+              });
+              // Front ends may be untyped: only a list of strings is an answer.
+              return Array.isArray(answer) &&
+                answer.every((entry): entry is string => typeof entry === 'string')
+                ? answer
+                : null;
+            },
+          }),
+      now: this.init.now,
+    });
   }
 
   /** Records a spec's (possibly retried) run with its evidence. */
@@ -1537,6 +1827,7 @@ class RunExecution {
       ...this.llmQueue.splice(0),
       ...this.deferred.splice(0),
       ...this.authWaiting.splice(0),
+      ...this.apiWaiting.splice(0),
       ...this.inFlight,
     ];
     let skipped = 0;
@@ -1588,7 +1879,11 @@ class RunExecution {
             redactDeep(evidence, this.redactor),
           )
         : [];
-    if (result.status !== 'skipped' && spec.origin === 'llm' && item.kept === undefined) {
+    if (
+      result.status !== 'skipped' &&
+      (spec.origin === 'llm' || spec.origin === 'adaptive') &&
+      item.kept === undefined
+    ) {
       this.executedSpecs += 1;
     }
     this.results.push({ priority: spec.priority, status: result.status });
@@ -1639,6 +1934,10 @@ class RunExecution {
       !run.result.cancelled
     ) {
       const target = specTarget(spec, run.baseUrl);
+      this.failures.push({
+        title: spec.title,
+        urlPath: pathOf(target ?? run.result.finalUrl) ?? '/',
+      });
       this.candidates.push({
         resultId,
         spec,
@@ -1739,6 +2038,126 @@ class RunExecution {
     });
   }
 
+  // ---------------------------------------------------------------- visual regression
+
+  /**
+   * Visual regression of kept pages (SPEC §9.5). A kept page is a page this run crawled whose
+   * path (path and query of its final URL) is the first `goto` of a spec of the project that was
+   * `kept` when the run started. Each is captured at the fixed viewport and compared with its
+   * approved baseline; the first capture becomes the baseline. A change above 1 % gives a
+   * `visual` finding owned by the page with the diff image as its `visual_diff` evidence. Bounded
+   * by the visual sub-budget and the deadline; never fatal.
+   */
+  private async checkVisual(): Promise<void> {
+    const browser = this.init.orchestrator.stages.browser;
+    const pool = this.pool;
+    if (browser.captureVisual === undefined || pool === undefined) return;
+    const keptPaths = new Set<string>();
+    for (const spec of this.keptIdentities) {
+      const first = spec.steps[0];
+      if (first?.action !== 'goto') continue;
+      const path = pagePathOf(first.path);
+      if (path !== null) keptPaths.add(path);
+    }
+    if (keptPaths.size === 0) return;
+    const targets = new Map<string, { readonly id: string; readonly url: string }>();
+    for (const { id, page } of this.pages) {
+      const path = pagePathOf(page.url);
+      if (path !== null && keptPaths.has(path) && !targets.has(path)) {
+        targets.set(path, { id, url: page.url });
+      }
+    }
+    if (targets.size === 0) return;
+    const summary = { checked: 0, baselinesCreated: 0, changed: 0, notCaptured: 0 };
+    this.visual = summary;
+    const budget = Math.min(this.budgets.visualMs, this.remainingMs());
+    const signal = this.phaseSignal(budget);
+    const expiresAt = performance.now() + budget;
+    const stopped = (): boolean => signal.aborted || performance.now() >= expiresAt;
+    const viewport = DEFAULT_VISUAL_VIEWPORT;
+    for (const [pagePath, target] of targets) {
+      if (stopped()) {
+        summary.notCaptured += 1;
+        continue;
+      }
+      let png: Buffer | null;
+      try {
+        png = await raceAbort(
+          browser.captureVisual(pool, {
+            url: target.url,
+            originSet: this.origins,
+            viewport,
+            timeoutMs: Math.min(VISUAL_CAPTURE_TIMEOUT_MS, budget),
+            signal,
+          }),
+          signal,
+        );
+      } catch {
+        png = null;
+      }
+      if (png === null || stopped()) {
+        summary.notCaptured += 1;
+        continue;
+      }
+      try {
+        signal.throwIfAborted();
+        const input = {
+          projectId: this.init.projectId,
+          pagePath,
+          viewport,
+          runId: this.init.runId,
+          pageId: target.id,
+          png,
+          now: this.init.now(),
+          signal,
+        };
+        const result = await raceAbort(
+          compareWithBaseline(this.init.orchestrator.db, this.init.orchestrator.dataDir, input),
+          signal,
+        );
+        if (stopped()) {
+          summary.notCaptured += 1;
+          continue;
+        }
+        summary.checked += 1;
+        if (result.status === 'baseline_created') summary.baselinesCreated += 1;
+        if (result.status !== 'changed') continue;
+        summary.changed += 1;
+        const [diffEvidenceId] = this.init.store.insertEvidence(
+          this.init.runId,
+          'page',
+          target.id,
+          [{ kind: 'visual_diff', pathOrJson: result.diffImagePath }],
+        );
+        if (diffEvidenceId === undefined) continue;
+        this.reportFinding(
+          buildVisualFinding({
+            runId: this.init.runId,
+            pageId: target.id,
+            pagePath,
+            result,
+            diffEvidenceId,
+          }),
+          pagePath,
+        );
+      } catch (error) {
+        summary.notCaptured += 1;
+        if (!signal.aborted) {
+          this.log('warn', `visual check of ${pagePath} failed: ${message(error)}`);
+        }
+      }
+    }
+    if (summary.notCaptured > 0) this.incomplete = true;
+    if (summary.notCaptured > 0 && stopped() && !this.work.aborted) {
+      this.log('warn', `visual checks stopped at their ${seconds(budget)} budget`);
+    }
+    this.work.throwIfAborted();
+    this.log(
+      'info',
+      `visual regression: ${String(summary.checked)} kept page(s) compared, ${String(summary.baselinesCreated)} new baseline(s), ${String(summary.changed)} changed`,
+    );
+  }
+
   // ---------------------------------------------------------------- analyzing
 
   /**
@@ -1781,9 +2200,11 @@ class RunExecution {
       report: (finding, location) => {
         this.reportFinding(finding, location);
       },
-      analyze: async (input) => (llm === undefined ? null : await llm.analyze(input)),
+      analyze: async (input) =>
+        llm === undefined ? null : await llm.analyze(input, this.adaptiveReserve()),
+      // One call per adaptive round still to come stays reserved for ADAPTING (SPEC §3.2).
       analysisAvailability: async () =>
-        llm === undefined ? 'no_model' : await llm.analysisAvailability(),
+        llm === undefined ? 'no_model' : await llm.analysisAvailability(this.adaptiveReserve()),
       services: () => {
         try {
           return this.app?.output?.() ?? [];
@@ -1825,6 +2246,269 @@ class RunExecution {
     }
     this.work.throwIfAborted();
     this.donePhase('analyzing', llm?.info());
+  }
+
+  // ---------------------------------------------------------------- adapting
+
+  /**
+   * ADAPTING (SPEC §3.1, §4.7): while adaptive rounds remain and the call counter, the one test
+   * cap and the run's time allow, each round requests at most N new specs aimed at the analysis
+   * (failures, findings, uncovered pages), admits only new and relevant ones as `adaptive`, runs
+   * them (RUNNING) and analyzes their failures (ANALYZING). Without a usable planner model it is
+   * skipped, deterministically. The deadline ends it like any other phase: a partial report.
+   */
+  private async adaptRounds(): Promise<void> {
+    const rounds = BUDGETS[this.init.mode].adaptiveRounds;
+    if (rounds < 1) return;
+    const summary: { -readonly [K in keyof AdaptiveSummary]: AdaptiveSummary[K] } = {
+      rounds: 0,
+      requested: 0,
+      accepted: 0,
+      duplicates: 0,
+      irrelevant: 0,
+      stopReason: null,
+    };
+    this.adaptive = summary;
+    const llm = this.llm;
+    const pool = this.pool;
+    const execution = this.execution;
+    const targeted = new Set<string>();
+    let gate: AdaptiveGate | undefined;
+    for (let round = 1; ; round += 1) {
+      this.work.throwIfAborted();
+      const stop =
+        round > rounds
+          ? 'round_cap'
+          : llm === undefined || pool === undefined || execution === undefined
+            ? 'no_llm'
+            : await this.adaptiveStop(llm);
+      if (stop !== null) {
+        summary.stopReason = stop;
+        if (round === 1) this.skipPhase('adapting', llm?.info());
+        this.log('info', ADAPTIVE_STOP_MESSAGES[stop]);
+        return;
+      }
+      // Checked above; repeated for the type checker.
+      if (llm === undefined || pool === undefined || execution === undefined) return;
+      gate ??= this.adaptiveGate(execution.baseUrl);
+
+      this.enterPhase('adapting');
+      const maxTests = BUDGETS[this.init.mode].maxTests;
+      const size = adaptiveRequestSize(
+        maxTests - this.acceptedTests,
+        await llm.calibratedMaxTests(),
+      );
+      const plan = buildAdaptivePlan({
+        failures: this.failures,
+        findings: this.findings,
+        routes: this.routes,
+        pageUrls: this.pageUrls,
+        specs: this.runSpecs,
+        targeted,
+        limit: size,
+      });
+      if (plan.tests.length === 0) {
+        this.donePhase('adapting');
+        summary.stopReason = 'no_targets';
+        this.log('info', ADAPTIVE_STOP_MESSAGES.no_targets);
+        return;
+      }
+      summary.rounds += 1;
+      summary.requested += size;
+      const accepted: TestSpec[] = [];
+      let duplicates = 0;
+      let irrelevant = 0;
+      const admitted = (): QueuedSpec[] => this.admitAdaptive(accepted, maxTests);
+      try {
+        const outcome = await llm.adapt({
+          context: {
+            mode: this.init.mode,
+            maxTests: size,
+            projectName: this.projectName,
+            routes: this.routes,
+            pages: [...this.plannedPages],
+          },
+          plan,
+          maxTests: size,
+          routes: this.routes,
+          pageUrls: [...this.pageUrls],
+          existing: this.existingIdentities(),
+          signal: this.phaseSignal(this.budgets.generateMs),
+          phaseMs: this.budgets.generateMs,
+          onSpec: (generated) => {
+            const spec: TestSpec = { ...generated, origin: 'adaptive' };
+            const verdict = this.isBlockedIdentity(spec) ? 'duplicate' : gate?.check(spec);
+            if (verdict === 'duplicate') duplicates += 1;
+            else if (verdict === 'irrelevant') irrelevant += 1;
+            else accepted.push(spec);
+          },
+        });
+        duplicates +=
+          (outcome.rejected.duplicate_slug ?? 0) +
+          (outcome.rejected.duplicate_steps ?? 0) +
+          (outcome.rejected.duplicate_title ?? 0);
+        irrelevant += outcome.rejected.unknown_route ?? 0;
+        summary.duplicates += duplicates;
+        summary.irrelevant += irrelevant;
+        this.donePhase('adapting', llm.info());
+        if (outcome.status === 'unavailable') {
+          summary.stopReason = 'no_llm';
+          this.log('info', ADAPTIVE_STOP_MESSAGES.no_llm);
+          return;
+        }
+      } catch (error) {
+        // Stopped mid-request: what was accepted is still listed, as skipped (SPEC §3.5).
+        if (this.work.aborted) {
+          for (const item of admitted()) this.skipItem(item, 'run stopped');
+        }
+        throw error;
+      }
+      const items = admitted();
+      this.log(
+        'info',
+        `adaptive round ${String(round)}: requested ${String(size)} spec(s) for ${String(plan.tests.length)} focus area(s); ${String(items.length)} accepted, ${String(duplicates)} duplicate(s), ${String(irrelevant)} irrelevant`,
+      );
+      if (items.length === 0) {
+        summary.stopReason = 'nothing_new';
+        this.log('info', ADAPTIVE_STOP_MESSAGES.nothing_new);
+        return;
+      }
+      await this.runAdaptive(items, pool, execution);
+      await this.analyzeFailures();
+    }
+  }
+
+  /**
+   * LLM calls failure analysis leaves for the adaptive rounds still to come: one per round of the
+   * mode not yet run. Zero once ADAPTING has stopped.
+   */
+  private adaptiveReserve(): number {
+    const rounds = BUDGETS[this.init.mode].adaptiveRounds;
+    if (rounds < 1 || (this.adaptive !== undefined && this.adaptive.stopReason !== null)) {
+      return 0;
+    }
+    return Math.max(0, rounds - (this.adaptive?.rounds ?? 0));
+  }
+
+  /** Why no further round can start now, or null when one can (SPEC §3.1, §3.2). */
+  private async adaptiveStop(llm: LlmRun): Promise<AdaptiveStopReason | null> {
+    const availability = await llm.adaptAvailability();
+    if (availability === 'no_model') return 'no_llm';
+    if (availability === 'no_calls') return 'llm_calls';
+    if (BUDGETS[this.init.mode].maxTests - this.acceptedTests < 1) return 'test_cap';
+    if (this.remainingMs() < ADAPTIVE_MIN_REMAINING_MS) return 'time';
+    return null;
+  }
+
+  /** The admission gate, knowing every spec of the run and the project's kept ones. */
+  private adaptiveGate(baseUrl: string): AdaptiveGate {
+    const gate = new AdaptiveGate({
+      routes: this.routes,
+      pageUrls: this.pageUrls,
+      origins: this.origins,
+      baseUrl,
+    });
+    for (const spec of this.keptIdentities) gate.remember(spec.slug, spec.steps);
+    for (const spec of this.runSpecs) gate.remember(spec.slug, spec.steps);
+    return gate;
+  }
+
+  /** What the adaptive request must not repeat: this run's specs, then the project's kept ones. */
+  private existingIdentities(): SpecIdentity[] {
+    const out: SpecIdentity[] = [];
+    const seen = new Set<string>();
+    for (const spec of [...this.runSpecs, ...this.keptIdentities]) {
+      if (seen.has(spec.slug)) continue;
+      seen.add(spec.slug);
+      out.push({ slug: spec.slug, title: spec.title, steps: spec.steps });
+    }
+    return out;
+  }
+
+  /** Admits the accepted adaptive specs under the one test cap; empties `accepted`. */
+  private admitAdaptive(accepted: TestSpec[], maxTests: number): QueuedSpec[] {
+    const items: QueuedSpec[] = [];
+    for (const spec of accepted.splice(0)) {
+      if (this.slugs.has(spec.slug) || this.acceptedTests >= maxTests) continue;
+      this.slugs.add(spec.slug);
+      this.acceptedTests += 1;
+      this.acceptedSpecs += 1;
+      this.runSpecs.push(specIdentity(spec));
+      items.push({ spec, settled: false });
+    }
+    if (this.adaptive !== undefined) this.adaptive.accepted += items.length;
+    return items;
+  }
+
+  /**
+   * RUNNING for one adaptive batch, on the run's pool, within the run sub-budget and the time left.
+   * A spec that requires authentication uses the run's one login, or is skipped with its reason.
+   */
+  private async runAdaptive(
+    items: readonly QueuedSpec[],
+    pool: BrowserPool,
+    execution: { readonly baseUrl: string; readonly evidence: EvidenceWriter },
+  ): Promise<void> {
+    const window = new RunWindow(Math.min(this.budgets.runMs, this.remainingMs()), this.work);
+    const signal = window.signal;
+    this.runningEntered = true;
+    this.enterPhase('running');
+    // The run's one login, if no earlier spec needed it yet (SPEC §3.3).
+    const stage = this.init.orchestrator.stages.auth;
+    if (this.auth.status === 'idle' && items.some((item) => item.spec.requiresAuth)) {
+      const login =
+        stage?.loginSpec === undefined
+          ? this.generatedLogin
+          : resolveLoginSpec(stage.loginSpec, execution.baseUrl);
+      if (stage === undefined) this.auth = { status: 'skip', reason: NO_CREDENTIALS };
+      else if (login !== null) this.auth = await this.login(stage, pool, login, signal);
+    }
+    const queue = [...items];
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (signal.aborted) return;
+        const item = queue.shift();
+        if (item === undefined) return;
+        if (item.spec.requiresAuth) {
+          const state = this.auth;
+          if (state.status !== 'ok') {
+            this.skipItem(item, state.status === 'skip' ? state.reason : NO_CREDENTIALS);
+            continue;
+          }
+          item.storageState = state.storageState;
+        }
+        this.inFlight.add(item);
+        try {
+          await this.executeSpec(pool, item, execution.baseUrl, execution.evidence, signal);
+        } finally {
+          this.inFlight.delete(item);
+        }
+      }
+    };
+    try {
+      await Promise.all(
+        Array.from({ length: Math.max(1, Math.min(this.workers, queue.length)) }, worker),
+      );
+    } finally {
+      window.close();
+    }
+    if (signal.aborted) {
+      let skipped = 0;
+      for (const item of items) {
+        if (this.skipItem(item, this.work.aborted ? 'run stopped' : 'run budget exhausted')) {
+          skipped += 1;
+        }
+      }
+      if (!this.work.aborted) {
+        const text = `adaptive tests stopped at the ${seconds(window.budgetMs)} run budget; ${String(skipped)} accepted test(s) skipped`;
+        this.incomplete = true;
+        this.partialReason ??= 'run_budget';
+        this.diagnosis.push(text);
+        this.log('warn', text);
+      }
+    }
+    this.work.throwIfAborted();
+    this.donePhase('running');
   }
 
   private recordPage(raw: CrawledPage): void {
@@ -1977,6 +2661,9 @@ class RunExecution {
       ...(this.llm === undefined ? {} : { llm: this.llm.info() }),
       findings: [...this.findings],
       regression: { ...this.regression },
+      ...(this.adaptive === undefined ? {} : { adaptive: { ...this.adaptive } }),
+      ...(this.openapi?.summary() === undefined ? {} : { openapi: this.openapi.summary() }),
+      ...(this.visual === undefined ? {} : { visual: { ...this.visual } }),
     };
     this.setPhase(terminal);
     this.emit({ type: 'phase', phase: terminal, status: 'done', elapsedMs: this.elapsed() });
@@ -2029,6 +2716,7 @@ class RunExecution {
     const app = this.app;
     this.pool = undefined;
     this.app = undefined;
+    if (this.openapi !== undefined) tasks.push(this.openapi.close());
     // The authenticated state lives only as long as the run.
     this.auth = { status: 'idle' };
     if (this.init.orchestrator.stages.auth !== undefined) {
@@ -2148,8 +2836,17 @@ class RunExecution {
     return event;
   }
 
-  private log(level: 'info' | 'warn' | 'error', text: string): void {
-    this.emit({ type: 'log', level, message: text });
+  private log(
+    level: 'info' | 'warn' | 'error',
+    text: string,
+    openapiApproval?: OpenApiApprovalRequest,
+  ): void {
+    this.emit({
+      type: 'log',
+      level,
+      message: text,
+      ...(openapiApproval === undefined ? {} : { openapiApproval }),
+    });
   }
 
   private enterPhase(phase: RunPhase, llm?: RunLlmInfo): void {
@@ -2455,10 +3152,20 @@ function pageEvidence(page: CrawledPage): EvidenceRecord[] {
   return rows;
 }
 
+function specIdentity(spec: TestSpec): Pick<TestSpec, 'slug' | 'title' | 'steps' | 'origin'> {
+  return { slug: spec.slug, title: spec.title, steps: spec.steps, origin: spec.origin };
+}
+
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 function seconds(ms: number): string {
   return `${String(Math.round(ms / 1000))} s`;
+}
+
+/** Path and query of an app path or absolute URL: the key of a kept page (SPEC §9.5). */
+function pagePathOf(value: string): string | null {
+  const parsed = URL.parse(value, 'http://localhost');
+  return parsed === null ? null : `${parsed.pathname}${parsed.search}`;
 }

@@ -15,7 +15,7 @@ English | [Türkçe](README.tr.md)
 
 </div>
 
-> **Pre-alpha.** The specification, phase plan and architecture decisions are complete; Phase 0 (the skeleton) is in progress. The screenshots are design mockups, and the desktop app does not run a project end to end yet. See [Project status](#project-status).
+> **Pre-release.** Phases 0 to 4 are implemented: `verdict run`, `verdict export` and `verdict mcp` work end to end and the desktop app runs. Installers come in Phase 7, and the screenshots are still design mockups. See [Project status](#project-status).
 
 **Worth a look:**
 
@@ -28,7 +28,7 @@ English | [Türkçe](README.tr.md)
 
 ## Features
 
-Everything below is specified and planned; the [roadmap](#project-status) shows which phase delivers it. Only the Phase 0 skeleton exists today.
+Phases 0 to 4 are implemented; the [roadmap](#project-status) shows which phase delivers the rest (security scanner and probes, installers).
 
 - **Managed launch and attach mode.** Verdict detects JavaScript and TypeScript projects (`npm`, `pnpm`, `yarn`, `bun`, including multi-service workspaces), shows the launch plan and starts every service. Any app already running on a local URL, whatever its stack, can be tested in attach mode.
 - **Deterministic discovery.** Framework, package manager and dev command detection, route extraction (Next.js, React Router, Express, Fastify, NestJS, Vue Router), a same-origin crawler with page errors, console errors, HTTP errors, axe results and Web Vitals, and one smoke test per discovered page.
@@ -38,6 +38,10 @@ Everything below is specified and planned; the [roadmap](#project-status) shows 
 - **Health score.** Functional, stability and accessibility sub-scores (security from Phase 5) with a p0 cap and `n/a` instead of a fake 100 ([SPEC §7](docs/SPEC.md#7-health-score)).
 - **Standard and Deep modes.** Adaptive rounds, OpenAPI GET smoke tests, visual regression, a static security scanner, and active security probes that run only against loopback origins of the run.
 - **Local and cloud model providers.** Ollama and OpenAI-compatible local servers (LM Studio, llama.cpp, vLLM) by default; with your own API key and consent, Anthropic and OpenAI-compatible cloud endpoints such as OpenAI, Google Gemini, Groq, OpenRouter and Mistral. Planner and analyzer roles can use different providers.
+- **Standard mode.** Up to two adaptive rounds of eight follow-up tests each, aimed at failures, findings and pages without a functional test, then the same failure analysis.
+- **OpenAPI smoke.** GET operations of a discovered OpenAPI document are called and their responses validated against the schema. Attached services need your approval per operation; nothing unapproved is called, redirects are not followed and non-GET methods are never sent.
+- **Visual regression.** Kept pages are compared with an approved baseline; a changed page yields a finding with the diff image, and you approve the new look explicitly.
+- **Spec export.** `verdict export` turns a run's specs into Playwright `.spec.ts` files you can keep in your own repository.
 - **Three front ends, one engine.** The desktop app, a CLI for pipelines (`verdict run --json`, exit codes) and an MCP server (`verdict mcp`), all running the same `packages/cli` entry point over `@verdict/core`.
 
 ## Architecture
@@ -113,6 +117,24 @@ The provider origin, what leaves the machine, the redaction caveat and the persi
 
 ![Cloud consent dialog mockup](docs/images/design/07-cloud-consent.png)
 
+### Standard mode
+
+The mode picker with adaptive rounds, and the Adapt segments of the phase bar.
+
+![Standard mode mockup](docs/images/design/p4-standard-mode.png)
+
+### OpenAPI approval
+
+The checklist of GET operations of an attached service; parameterless operations are pre-checked.
+
+![OpenAPI approval dialog mockup](docs/images/design/p4-openapi-approval.png)
+
+### Visual baseline
+
+The approved baseline next to the changed page, with the share of changed pixels.
+
+![Visual baseline mockup](docs/images/design/p4-visual-baseline.png)
+
 ## Tech stack
 
 | Component | Path | Stack |
@@ -127,7 +149,7 @@ The provider origin, what leaves the machine, the redaction caveat and the persi
 
 ## Quick start
 
-Verdict is pre-alpha. The steps below build the workspace and run the gates; they do not give you a working desktop app yet.
+Verdict is pre-release: there are no installers yet (Phase 7). The steps below build the workspace and run the gates; the CLI works from the build output (see [Command line](#command-line)).
 
 **Requirements:**
 
@@ -164,6 +186,22 @@ echo '{"jsonrpc":"2.0","id":1,"method":"engine.ping","params":{"message":"hello"
 
 `node packages/cli/dist/main.js --version` prints the engine version, and `node packages/cli/dist/main.js db check --data-dir <dir>` opens and migrates a database in `<dir>` and prints its tables as JSON.
 
+## Command line
+
+```sh
+# Standard run against a running app; exit 1 when a p1 or p0 test fails
+node packages/cli/dist/main.js run --attach http://localhost:3000 --mode standard --fail-on p1 \
+  --approve-openapi "GET /api/items"
+
+# Export the latest run's specs as Playwright tests
+node packages/cli/dist/main.js export --latest --out ./verdict-tests
+
+# MCP server over stdio; the client may only test these folders and attach to these origins
+node packages/cli/dist/main.js mcp --root ./my-app --origin http://localhost:3000
+```
+
+Exit codes of `verdict run`: `0` clean, `1` a failed test at or above `--fail-on` (`p0` by default), `2` startup, crawl or usage error, `130` cancelled. `--approve-openapi-all-parameterless` approves every parameter-free GET operation of an attached service. The MCP server exposes `run_verdict`, `get_findings` and `get_failure_bundle`, and never waits for OpenAPI approval: unapproved operations are skipped.
+
 ## Testing and quality gates
 
 | Gate | Command (from the repository root) | What it runs |
@@ -196,20 +234,20 @@ These are design commitments from the specification; the phase that implements e
 
 | Phase | Scope | Status |
 |---|---|---|
-| 0 | Skeleton: pnpm workspace, engine contract with `ping`, CLI `engine --stdio`, Rust shell proxy and sidecar supervision, Drizzle schema and migration, `SecretStore`, strict lint, tests, CI on Windows and Ubuntu | In progress |
-| 1 | Workspace trust, discovery, multi-service launch and attach mode, policy layer, crawler, Web Vitals, smoke tests, redaction, scorer, CLI `run`, fixtures and evaluation harness v0 | Planned |
-| 2 | Local and cloud model providers, consent, hardware calibration, planning, streamed spec generation, Settings | Planned |
-| 3 | Known-failure catalog, source-map stack mapping, failure analysis, deterministic critic, regression memory, flaky retry, approved self-heal | Planned |
-| 4 | Standard mode with adaptive rounds, spec export to `.spec.ts`, OpenAPI smoke, visual regression, MCP server | Planned |
+| 0 | Skeleton: pnpm workspace, engine contract with `ping`, CLI `engine --stdio`, Rust shell proxy and sidecar supervision, Drizzle schema and migration, `SecretStore`, strict lint, tests, CI on Windows and Ubuntu | Done |
+| 1 | Workspace trust, discovery, multi-service launch and attach mode, policy layer, crawler, Web Vitals, smoke tests, redaction, scorer, CLI `run`, fixtures and evaluation harness v0 | Done |
+| 2 | Local and cloud model providers, consent, hardware calibration, planning, streamed spec generation, Settings | Done |
+| 3 | Known-failure catalog, source-map stack mapping, failure analysis, deterministic critic, regression memory, flaky retry, approved self-heal | Done |
+| 4 | Standard mode with adaptive rounds, spec export to `.spec.ts`, OpenAPI smoke, visual regression, MCP server | Done |
 | 5 | Static security scanner and opt-in dependency audit | Planned |
 | 6 | Active security probes, loopback only | Planned |
 | 7 | Verdict's own end-to-end tests, Windows and Linux installers, first-run provisioning, demo | Planned |
 
-Phase 0 so far: the workspace, tooling and CI; the engine contract (`engine.ping`, `engine.shutdown`, `shell.pickFolder`) with NDJSON framing, dispatch and the generated allowlist; the CLI's `engine --stdio` server; the Drizzle schema with its first migration, the database service, `SecretStore`, and the shared domain enums with row mappers. The Rust side of the engine proxy and sidecar supervision is being built; until it lands, the desktop shell's `engine_call` does not reach the sidecar. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates will be published from the evaluation harness once Phases 1 and 3 land.
+Phases 0 to 4 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export and the MCP server. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates will be published from the evaluation harness once Phases 1 and 3 land.
 
 ### Known limitations
 
-- **Not usable yet:** there is no way to run a project through Verdict today; the desktop app is a skeleton.
+- **No installers yet:** run the CLI or the desktop app from a source build; installers and first-run provisioning arrive in Phase 7.
 - **Not a sandbox:** managed launch runs the project's scripts and dependencies with your privileges, as a terminal would. The policies limit what Verdict itself does, not what your app does ([SPEC §1.1](docs/SPEC.md#11-scope)).
 - **Redaction is best effort:** secrets are masked by pattern and by known values before anything is stored or sent, but text inside images cannot be redacted reliably, and no pattern set catches everything ([SPEC §11.1](docs/SPEC.md#111-redaction)).
 - **Process containment has gaps:** a descendant that detaches between two 500 ms samples can be missed by the engine; on Linux, processes that left the sidecar's process group can survive a crash of the sidecar or the shell. An owned cgroup and a Job Object helper for the CLI are follow-ups ([ADR-0004](docs/adr/0004-process-supervision.md)).

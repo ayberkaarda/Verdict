@@ -135,6 +135,9 @@ export function signalsFor(bug: SeededBug, signals: readonly Signal[]): Signal[]
 
 /** Scores the default run: scenario-only manifest entries are not part of it. */
 export function scoreSignals(allBugs: readonly SeededBug[], signals: readonly Signal[]): Score {
+  // The OpenAPI smoke runs in the default run too, so its seeded mismatch is expected there even
+  // though the manifest lists it under a scenario.
+  const mismatches = allBugs.filter((bug) => bug.kind === 'schema_mismatch');
   const bugs = allBugs.filter((bug) => bug.scenario === undefined);
   const detected: string[] = [];
   const missed: string[] = [];
@@ -146,11 +149,13 @@ export function scoreSignals(allBugs: readonly SeededBug[], signals: readonly Si
   for (const signal of signals) {
     const key = `${signal.kind}:${signal.path}`;
     if (seen.has(key)) continue;
-    const expected = bugs.some((bug) =>
-      signal.kind === 'other'
-        ? bug.path === signal.path || effectivePath(bug) === signal.path
-        : bug.kind === signal.kind && effectivePath(bug) === signal.path,
-    );
+    const expected =
+      bugs.some((bug) =>
+        signal.kind === 'other'
+          ? bug.path === signal.path || effectivePath(bug) === signal.path
+          : bug.kind === signal.kind && effectivePath(bug) === signal.path,
+      ) ||
+      (signal.kind === 'other' && mismatches.some((bug) => bug.path === signal.path));
     if (expected) continue;
     seen.add(key);
     falsePositives.push(signal);

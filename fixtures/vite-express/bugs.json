@@ -44,5 +44,12 @@
       "VX_API_DOWN": "1"
     },
     "expectedSource": "catalog"
+  },
+  {
+    "id": "vx-schema-mismatch-catalog",
+    "kind": "schema_mismatch",
+    "path": "/api/catalog",
+    "detail": "GET /api/catalog sends price as a string while the OpenAPI document promises a number",
+    "scenario": "openapi"
   }
 ]

@@ -4,6 +4,31 @@ import { Presence } from '../motion/Presence';
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** What a key press in an open dialog does (pure, so the trap is testable without a DOM). */
+export function dialogKeyAction(input: {
+  key: string;
+  shiftKey: boolean;
+  /** Escape and a scrim click close the dialog. */
+  dismissible: boolean;
+  /** Focus is on the first focusable item, or on the panel itself (where focus starts). */
+  atStart: boolean;
+  atEnd: boolean;
+}): 'close' | 'wrap-to-last' | 'wrap-to-first' | null {
+  if (input.key === 'Escape') {
+    return input.dismissible ? 'close' : null;
+  }
+  if (input.key !== 'Tab') {
+    return null;
+  }
+  if (input.shiftKey && input.atStart) {
+    return 'wrap-to-last';
+  }
+  if (!input.shiftKey && input.atEnd) {
+    return 'wrap-to-first';
+  }
+  return null;
+}
+
 /**
  * Modal dialog: scrim plus a centred panel that enters and leaves through Presence (the scrim
  * only fades). Focus moves into the dialog, stays there while it is open, and returns to where
@@ -20,6 +45,7 @@ export function Dialog({
   initialFocus,
   width = 680,
   testId,
+  dismissible = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -32,13 +58,20 @@ export function Dialog({
   initialFocus?: RefObject<HTMLElement | null>;
   width?: number;
   testId?: string;
+  /**
+   * Escape and a scrim click call `onClose` (default). A question whose answer has consequences
+   * (the OpenAPI approval) turns this off: only its own buttons answer it.
+   */
+  dismissible?: boolean;
 }) {
   const titleId = useId();
   const descriptionId = useId();
   const panel = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
+  const dismissibleRef = useRef(dismissible);
   useEffect(() => {
     onCloseRef.current = onClose;
+    dismissibleRef.current = dismissible;
   });
 
   useEffect(() => {
@@ -50,24 +83,27 @@ export function Dialog({
     target?.focus();
 
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onCloseRef.current();
-        return;
-      }
-      if (event.key !== 'Tab' || panel.current === null) {
+      if (panel.current === null) {
         return;
       }
       const items = Array.from(panel.current.querySelectorAll<HTMLElement>(FOCUSABLE));
       const first = items[0];
       const last = items.at(-1);
-      if (first === undefined || last === undefined) {
-        return;
-      }
-      if (event.shiftKey && document.activeElement === first) {
+      const active = document.activeElement;
+      const action = dialogKeyAction({
+        key: event.key,
+        shiftKey: event.shiftKey,
+        dismissible: dismissibleRef.current,
+        atStart: active === panel.current || (first !== undefined && active === first),
+        atEnd: last !== undefined && active === last,
+      });
+      if (action === 'close') {
+        event.preventDefault();
+        onCloseRef.current();
+      } else if (action === 'wrap-to-last' && last !== undefined) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
+      } else if (action === 'wrap-to-first' && first !== undefined) {
         event.preventDefault();
         first.focus();
       }
@@ -86,7 +122,9 @@ export function Dialog({
           aria-hidden
           className="size-full"
           onClick={() => {
-            onClose();
+            if (dismissible) {
+              onClose();
+            }
           }}
         />
       </Presence>
@@ -99,6 +137,7 @@ export function Dialog({
           aria-describedby={description === undefined ? undefined : descriptionId}
           tabIndex={-1}
           data-testid={testId}
+          data-dismissible={dismissible}
           className="mx-auto overflow-hidden rounded-dialog border border-line-2 bg-bg-1 shadow-dialog outline-none"
           style={{ maxWidth: width }}
         >

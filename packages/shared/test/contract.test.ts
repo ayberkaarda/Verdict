@@ -37,6 +37,12 @@ describe('engine contract', () => {
       | 'engine.run.start'
       | 'engine.run.cancel'
       | 'engine.run.llmFallback.answer'
+      | 'engine.run.openapiApproval.answer'
+      | 'engine.openapi.approvals.list'
+      | 'engine.openapi.approvals.set'
+      | 'engine.openapi.approvals.clear'
+      | 'engine.visual.approve'
+      | 'engine.visual.images'
       | 'engine.workspace.trustStatus'
       | 'engine.workspace.trust'
       | 'engine.providers.list'
@@ -102,6 +108,20 @@ describe('engine contract', () => {
     expect(answer.params.safeParse({ runId: '', proceed: true }).success).toBe(false);
     expect(answer.params.safeParse({ runId: 'r1', proceed: true, extra: 1 }).success).toBe(false);
     expect(answer.result.safeParse({ accepted: true }).success).toBe(true);
+  });
+
+  it('requires a run id and one image kind for visual review', () => {
+    const review = { runId: 'run', findingId: 'finding' };
+    const approve = contract['engine.visual.approve'];
+    const images = contract['engine.visual.images'];
+    expect(approve.params.parse(review)).toEqual(review);
+    expect(approve.params.safeParse({ findingId: review.findingId }).success).toBe(false);
+    for (const kind of ['baseline', 'candidate', 'diff']) {
+      expect(images.params.parse({ ...review, kind })).toEqual({ ...review, kind });
+    }
+    expect(images.params.safeParse(review).success).toBe(false);
+    expect(images.params.safeParse({ ...review, kind: 'all' }).success).toBe(false);
+    expect(images.result.parse({ found: true, image: null })).toEqual({ found: true, image: null });
   });
 
   it('exposes the run history methods to the renderer with path-free ids', () => {

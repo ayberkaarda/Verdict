@@ -1,6 +1,6 @@
 {
   "fixture": "vite-express",
-  "date": "2026-12-04",
+  "date": "2026-12-05",
   "ok": true,
   "error": null,
   "runStatus": "completed",
@@ -17,17 +17,96 @@
     "missed": [],
     "falsePositives": []
   },
+  "bugs": [
+    {
+      "id": "vx-server-error-report",
+      "kind": "server_error",
+      "detected": true,
+      "sources": [
+        "smoke",
+        "runner"
+      ],
+      "patchStatus": "none",
+      "critic": null,
+      "location": {
+        "expected": "api/src/server.ts:20",
+        "found": [
+          "api/src/server.ts:20"
+        ],
+        "ok": true
+      }
+    },
+    {
+      "id": "vx-server-error-stats",
+      "kind": "server_error",
+      "detected": true,
+      "sources": [
+        "smoke",
+        "runner"
+      ],
+      "patchStatus": "none",
+      "critic": null,
+      "location": {
+        "expected": "unknown",
+        "found": [],
+        "ok": true
+      }
+    },
+    {
+      "id": "vx-page-error-profile",
+      "kind": "page_error",
+      "detected": true,
+      "sources": [
+        "smoke",
+        "runner"
+      ],
+      "patchStatus": "none",
+      "critic": null,
+      "location": null
+    },
+    {
+      "id": "vx-broken-link-archive",
+      "kind": "broken_link",
+      "detected": true,
+      "sources": [
+        "smoke"
+      ],
+      "patchStatus": null,
+      "critic": null,
+      "location": null
+    },
+    {
+      "id": "vx-a11y-profile",
+      "kind": "a11y",
+      "detected": true,
+      "sources": [
+        "other"
+      ],
+      "patchStatus": "none",
+      "critic": null,
+      "location": null
+    }
+  ],
+  "findings": {
+    "total": 6,
+    "bySource": {
+      "scanner": 1,
+      "runner": 5
+    },
+    "catalogShare": null
+  },
   "times": {
-    "totalMs": 9743,
+    "totalMs": 11490,
     "firstDiagnosticMs": 29,
     "phaseMs": {
       "discovering": 26,
-      "starting_app": 1851,
-      "crawling": 5381,
-      "running": 6016,
-      "reporting": 289
+      "starting_app": 2023,
+      "crawling": 4646,
+      "running": 8706,
+      "analyzing": 44,
+      "reporting": 390
     },
-    "wallMs": 11039
+    "wallMs": 13068
   },
   "eventTail": []
 }

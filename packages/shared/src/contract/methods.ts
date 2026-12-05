@@ -705,6 +705,60 @@ export const RunExportSchema = z.object({
   ),
 });
 
+/** One operation of an OpenAPI approval checklist (SPEC §9.4): method + path. */
+export const OpenApiChecklistEntrySchema = z.object({
+  /** `GET /items/{id}`: the identity an approval stores. */
+  key: z.string(),
+  method: z.string(),
+  path: z.string(),
+  operationId: z.string().nullable(),
+  /** The path has parameters or the operation needs a required parameter. */
+  hasParameters: z.boolean(),
+  /** Pre-checked: an eligible GET without parameters. Everything else starts unchecked. */
+  defaultChecked: z.boolean(),
+  /** Why no `api_get` spec can be built (`not_get`, `parameter_without_value`, ...); null if eligible. */
+  ineligible: z.string().nullable(),
+});
+export type OpenApiChecklistEntry = z.infer<typeof OpenApiChecklistEntrySchema>;
+
+/**
+ * A run asks to approve the GET operations of an attached or reused service (SPEC §9.4). It is
+ * carried by a `log` event; the answer is `engine.run.openapiApproval.answer`.
+ */
+export const OpenApiApprovalRequestSchema = z.object({
+  /** The service origin the operations would be called on. */
+  origin: z.string(),
+  checklist: z.array(OpenApiChecklistEntrySchema),
+});
+export type OpenApiApprovalRequest = z.infer<typeof OpenApiApprovalRequestSchema>;
+
+/** Approved operation keys: GET only, at most the document's operation limit. */
+const OpenApiOperationKeys = z
+  .array(
+    z
+      .string()
+      .max(2048)
+      .regex(/^GET \//),
+  )
+  .max(2000);
+
+/** The stored approval of one project and service origin. */
+export const OpenApiApprovalInfoSchema = z.object({
+  projectId: z.string(),
+  origin: z.string(),
+  operations: z.array(z.string()),
+  approvedAt: HistoryEpoch,
+});
+export type OpenApiApprovalInfo = z.infer<typeof OpenApiApprovalInfoSchema>;
+
+/** A PNG of a visual check (SPEC §9.5), base64-encoded. */
+export const VisualImageSchema = z.object({
+  mimeType: z.literal('image/png'),
+  base64: z.string(),
+  bytes: HistoryCount,
+});
+export type VisualImage = z.infer<typeof VisualImageSchema>;
+
 const ProfileRef = z.strictObject({ profileId: ProfileIdParam });
 const ProfileModelRef = z.strictObject({ profileId: ProfileIdParam, model: ModelName });
 const OriginRef = z.strictObject({ origin: OriginParam });
@@ -769,6 +823,75 @@ export const contract = Object.freeze({
   'engine.run.llmFallback.answer': defineMethod('engine.run.llmFallback.answer', {
     params: z.strictObject({ runId: ContractIdSchema, proceed: z.boolean() }),
     result: z.object({ accepted: z.boolean() }),
+    exposure: 'renderer',
+  }),
+  /**
+   * The answer to a run's OpenAPI approval request (SPEC §9.4): the approved operation keys of
+   * `origin`, stored for the project and used at once; `null` skips the operations for this run
+   * (nothing is stored, the next attach run asks again). `accepted` is `false` when the run is not
+   * waiting for that origin.
+   */
+  'engine.run.openapiApproval.answer': defineMethod('engine.run.openapiApproval.answer', {
+    params: z.strictObject({
+      runId: ContractIdSchema,
+      origin: OriginParam,
+      operations: OpenApiOperationKeys.nullable(),
+    }),
+    result: z.object({ accepted: z.boolean() }),
+    exposure: 'renderer',
+  }),
+  /** The stored OpenAPI approvals of a project, by service origin. */
+  'engine.openapi.approvals.list': defineMethod('engine.openapi.approvals.list', {
+    params: z.strictObject({ projectId: HistoryIdSchema }),
+    result: z.object({ approvals: z.array(OpenApiApprovalInfoSchema) }),
+    exposure: 'renderer',
+  }),
+  /** Reduces an existing approval to the supplied subset (an empty list revokes all operations). */
+  'engine.openapi.approvals.set': defineMethod('engine.openapi.approvals.set', {
+    params: z.strictObject({
+      projectId: HistoryIdSchema,
+      origin: OriginParam,
+      operations: OpenApiOperationKeys,
+    }),
+    result: OpenApiApprovalInfoSchema,
+    exposure: 'renderer',
+  }),
+  /** Forgets the approval; the next run on that origin asks again. */
+  'engine.openapi.approvals.clear': defineMethod('engine.openapi.approvals.clear', {
+    params: z.strictObject({ projectId: HistoryIdSchema, origin: OriginParam }),
+    result: z.object({ cleared: z.boolean() }),
+    exposure: 'renderer',
+  }),
+  /**
+   * Approves the image a `visual` finding was raised for as the page's new baseline (SPEC §9.5).
+   * The image is copied out of the run folder, so it survives deleting the run.
+   */
+  'engine.visual.approve': defineMethod('engine.visual.approve', {
+    params: z.strictObject({ findingId: HistoryIdSchema, runId: HistoryIdSchema }),
+    result: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true), baselineId: z.string() }),
+      z.object({
+        ok: z.literal(false),
+        code: z.enum(['not_found', 'not_visual', 'unavailable']),
+        message: z.string(),
+      }),
+    ]),
+    exposure: 'renderer',
+  }),
+  /**
+   * One image of a visual finding in the requested run. Missing, unreadable and oversized
+   * images return `null`. A finding outside the requested run returns `found: false`.
+   */
+  'engine.visual.images': defineMethod('engine.visual.images', {
+    params: z.strictObject({
+      findingId: HistoryIdSchema,
+      runId: HistoryIdSchema,
+      kind: z.enum(['baseline', 'candidate', 'diff']),
+    }),
+    result: z.object({
+      found: z.boolean(),
+      image: VisualImageSchema.nullable(),
+    }),
     exposure: 'renderer',
   }),
   'engine.workspace.trustStatus': defineMethod('engine.workspace.trustStatus', {

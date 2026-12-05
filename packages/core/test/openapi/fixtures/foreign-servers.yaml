@@ -1,0 +1,24 @@
+openapi: 3.0.3
+info:
+  title: Foreign servers
+  version: 1.0.0
+servers:
+  - url: __FOREIGN__
+  - url: __FOREIGN__/v1
+paths:
+  /api/health:
+    servers:
+      - url: __FOREIGN__/path-level
+    get:
+      servers:
+        - url: __FOREIGN__/operation-level
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }

@@ -7,6 +7,7 @@
 import type {
   FindingSummary,
   HealthScore,
+  OpenApiChecklistEntry,
   RunEvent,
   RunLlmInfo,
   RunMode,
@@ -75,7 +76,42 @@ export interface DemoVariant {
   mode?: RunMode;
   /** Outcome overrides for generated specs, by title. */
   outcomes?: Readonly<Record<string, 'passed' | 'failed' | 'flaky'>>;
+  /**
+   * Standard or Deep behaviour: ANALYZING runs, then adaptive rounds (two, or skipped without a
+   * planner), before the report.
+   */
+  adaptive?: boolean;
+  /** The api service is reused and its OpenAPI document asks for an operation approval. */
+  openapi?: boolean;
+  /** Kept pages are compared with their baselines: /checkout changed, /account/orders resized. */
+  visual?: boolean;
 }
+
+/** The demo's visual findings, owned by pages (SPEC §9.5). */
+export const DEMO_VISUAL_FINDINGS: readonly FindingSummary[] = [
+  {
+    id: 'f-visual-checkout',
+    source: 'visual',
+    category: 'visual',
+    severity: 'low',
+    confidence: 1,
+    title: 'Visual change on /checkout (3.4 % of pixels)',
+    target: '/checkout',
+    resultId: null,
+    patchStatus: 'none',
+  },
+  {
+    id: 'f-visual-orders',
+    source: 'visual',
+    category: 'visual',
+    severity: 'medium',
+    confidence: 1,
+    title: 'Visual change on /account/orders (100.0 % of pixels)',
+    target: '/account/orders',
+    resultId: null,
+    patchStatus: 'none',
+  },
+];
 
 interface GeneratedSpec {
   title: string;
@@ -270,9 +306,12 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   at(4200, { type: 'phase', phase: 'discovering', status: 'done', elapsedMs: 4200 });
   at(4200, { type: 'phase', phase: 'starting_app', status: 'started', elapsedMs: 4200 });
   const planner = variant.planner === true;
-  const skipped = planner
-    ? (['analyzing', 'scanning'] as const)
-    : (['planning', 'generating', 'analyzing', 'scanning'] as const);
+  const adaptive = variant.adaptive === true;
+  const skipped = (
+    planner
+      ? (['analyzing', 'scanning'] as const)
+      : (['planning', 'generating', 'analyzing', 'scanning'] as const)
+  ).filter((phase) => !(adaptive && phase === 'analyzing'));
   for (const phase of skipped) {
     at(4250, { type: 'phase', phase, status: 'skipped', elapsedMs: 4250 });
   }
@@ -323,7 +362,25 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
     return events;
   }
 
-  at(9800, { type: 'service_status', service: 'api', status: 'up', url: API });
+  at(9800, {
+    type: 'service_status',
+    service: 'api',
+    status: variant.openapi === true ? 'reused' : 'up',
+    url: API,
+  });
+  if (variant.openapi === true) {
+    at(19_600, {
+      type: 'log',
+      level: 'info',
+      message: `OpenAPI document found at ${API}/openapi.json with ${String(DEMO_OPENAPI_CHECKLIST.length)} operation(s)`,
+    });
+    at(19_700, {
+      type: 'log',
+      level: 'warn',
+      message: `the OpenAPI operations of ${API} need approval before any is called (${String(DEMO_OPENAPI_CHECKLIST.filter((entry) => entry.ineligible === null).length)} testable GET operation(s))`,
+      openapiApproval: { origin: API, checklist: [...DEMO_OPENAPI_CHECKLIST] },
+    });
+  }
   at(12_600, { type: 'service_status', service: 'web', status: 'up', url: WEB });
   at(12_700, { type: 'phase', phase: 'starting_app', status: 'done', elapsedMs: 12_700 });
   at(12_700, { type: 'phase', phase: 'crawling', status: 'started', elapsedMs: 12_700 });
@@ -555,23 +612,37 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   at(crawlDone, { type: 'phase', phase: 'crawling', status: 'done', elapsedMs: crawlDone });
   const runDone = Math.max(lastEnd, crawlDone) + 300;
   at(runDone, { type: 'phase', phase: 'running', status: 'done', elapsedMs: runDone });
-  at(runDone, { type: 'phase', phase: 'reporting', status: 'started', elapsedMs: runDone });
-  at(runDone + 1800, {
+  const checkedAt = adaptive ? adaptiveRounds(at, finished, runDone, planner) : runDone;
+  const visual = variant.visual === true;
+  if (visual) {
+    at(checkedAt + 1200, {
+      type: 'log',
+      level: 'info',
+      message: 'visual regression: 4 kept page(s) compared, 1 new baseline(s), 2 changed',
+    });
+    for (const finding of DEMO_VISUAL_FINDINGS) {
+      at(checkedAt + 1200, { type: 'finding', finding });
+      findings.push({ atMs: checkedAt + 1200, finding });
+    }
+  }
+  const reportAt = visual ? checkedAt + 1300 : checkedAt;
+  at(reportAt, { type: 'phase', phase: 'reporting', status: 'started', elapsedMs: reportAt });
+  at(reportAt + 1800, {
     type: 'phase',
     phase: 'reporting',
     status: 'done',
-    elapsedMs: runDone + 1800,
+    elapsedMs: reportAt + 1800,
   });
 
   const count = (status: TestResultSummary['status']) =>
     finished.filter((test) => test.status === status).length;
-  at(runDone + 1900, {
+  at(reportAt + 1900, {
     type: 'run_finished',
     partial: false,
     summary: summary(
       {
         startedAt,
-        durationMs: runDone + 1900,
+        durationMs: reportAt + 1900,
         partial: false,
         target: variant.target,
         mode: variant.mode,
@@ -588,11 +659,200 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
         },
         score: demoScore(finished, PAGES.length, pageErrors, axeSerious),
         findings: findings.map((entry) => entry.finding),
+        ...(visual
+          ? { visual: { checked: 4, baselinesCreated: 1, changed: 2, notCaptured: 0 } }
+          : {}),
+        ...(adaptive
+          ? {
+              adaptive: planner
+                ? {
+                    rounds: 2,
+                    requested: 16,
+                    accepted: 9,
+                    duplicates: 1,
+                    irrelevant: 1,
+                    stopReason: 'round_cap' as const,
+                  }
+                : {
+                    rounds: 0,
+                    requested: 0,
+                    accepted: 0,
+                    duplicates: 0,
+                    irrelevant: 0,
+                    stopReason: 'no_llm' as const,
+                  },
+            }
+          : {}),
       },
     ),
   });
 
   return events.sort((a, b) => a.atMs - b.atMs);
+}
+
+/** The checklist the demo's reused api asks about (SPEC §9.4). */
+const op = (
+  path: string,
+  operationId: string,
+  options: { method?: string; params?: boolean; ineligible?: string } = {},
+): OpenApiChecklistEntry => {
+  const method = options.method ?? 'GET';
+  const ineligible = method === 'GET' ? (options.ineligible ?? null) : 'not_get';
+  const hasParameters = options.params ?? path.includes('{');
+  return {
+    key: `${method} ${path}`,
+    method,
+    path,
+    operationId,
+    hasParameters,
+    defaultChecked: ineligible === null && !hasParameters,
+    ineligible,
+  };
+};
+
+export const DEMO_OPENAPI_CHECKLIST: readonly OpenApiChecklistEntry[] = [
+  op('/health', 'getHealth'),
+  op('/api/categories', 'listCategories'),
+  op('/api/cart', 'getCart'),
+  op('/api/stores', 'listStores'),
+  op('/api/products', 'listProducts', { params: true }),
+  op('/api/products/{sku}', 'getProduct'),
+  op('/api/products/{sku}/reviews', 'listProductReviews'),
+  op('/api/orders/{orderId}', 'getOrder'),
+  op('/api/shipping/quote', 'quoteShipping', { params: true }),
+  op('/api/search', 'searchProducts', { params: true }),
+  op('/api/users/{userId}/invoices', 'listUserInvoices', {
+    ineligible: 'parameter_without_value',
+  }),
+  op('/api/cart/items', 'addCartItem', { method: 'POST' }),
+  op('/api/cart/items/{sku}', 'updateCartItem', { method: 'PUT' }),
+  op('/api/cart/items/{sku}', 'removeCartItem', { method: 'DELETE' }),
+  op('/api/orders', 'placeOrder', { method: 'POST' }),
+  op('/api/auth/login', 'signIn', { method: 'POST' }),
+];
+
+/** Specs the demo planner proposes in the adaptive rounds, with their outcome. */
+const ADAPTIVE_SPECS: readonly (readonly {
+  title: string;
+  priority: TestPriority;
+  durationMs: number;
+  error?: string;
+}[])[] = [
+  [
+    { title: 'Checkout › guest order with saved address', priority: 'p0', durationMs: 4200 },
+    {
+      title: 'Checkout › promo code rejected',
+      priority: 'p1',
+      durationMs: 3100,
+      error: 'expect_text: no "Code not valid" message after 5000 ms',
+    },
+    { title: 'Orders › empty order history', priority: 'p1', durationMs: 2300 },
+    { title: 'Team › anchor link scrolls', priority: 'p2', durationMs: 1500 },
+    { title: 'Cart › remove last item', priority: 'p1', durationMs: 2600 },
+    { title: 'Search › filters by category', priority: 'p2', durationMs: 2900 },
+  ],
+  [
+    { title: 'Checkout › promo code accepted', priority: 'p1', durationMs: 3300 },
+    { title: 'Checkout › shipping quote updates', priority: 'p1', durationMs: 3800 },
+    { title: 'Account › reorder from history', priority: 'p2', durationMs: 4100 },
+  ],
+];
+
+/**
+ * ANALYZING and the adaptive rounds of a Standard run after the first RUNNING (SPEC §4.7):
+ * round 1 adds six specs (one duplicate and one off-run page dropped), round 2 adds three, then
+ * the round cap ends ADAPTING. Without a planner ADAPTING is skipped. Returns when the report
+ * starts.
+ */
+function adaptiveRounds(
+  at: (atMs: number, event: RunEvent) => void,
+  finished: { priority: TestPriority; status: TestResultSummary['status']; endMs: number }[],
+  start: number,
+  planner: boolean,
+): number {
+  at(start, { type: 'phase', phase: 'analyzing', status: 'started', elapsedMs: start });
+  at(start + 6000, {
+    type: 'log',
+    level: 'info',
+    message: 'analyze done · 3 failure groups, 2 explained by the catalog',
+  });
+  at(start + 6000, { type: 'phase', phase: 'analyzing', status: 'done', elapsedMs: start + 6000 });
+  if (!planner) {
+    at(start + 6100, {
+      type: 'phase',
+      phase: 'adapting',
+      status: 'skipped',
+      elapsedMs: start + 6100,
+    });
+    at(start + 6100, {
+      type: 'log',
+      level: 'info',
+      message: 'adapting skipped: no planner model can be used',
+    });
+    return start + 6200;
+  }
+  let t = start + 6100;
+  const asks = [
+    { requested: 8, focus: 5, duplicates: 1, irrelevant: 1 },
+    { requested: 8, focus: 3, duplicates: 0, irrelevant: 0 },
+  ];
+  ADAPTIVE_SPECS.forEach((specs, index) => {
+    const round = index + 1;
+    const ask = asks[index] ?? { requested: 8, focus: 1, duplicates: 0, irrelevant: 0 };
+    at(t, { type: 'phase', phase: 'adapting', status: 'started', elapsedMs: t });
+    const asked = t + 22_000;
+    at(asked, {
+      type: 'log',
+      level: 'info',
+      message: `adaptive round ${String(round)}: requested ${String(ask.requested)} spec(s) for ${String(ask.focus)} focus area(s); ${String(specs.length)} accepted, ${String(ask.duplicates)} duplicate(s), ${String(ask.irrelevant)} irrelevant`,
+    });
+    at(asked, { type: 'phase', phase: 'adapting', status: 'done', elapsedMs: asked });
+    at(asked + 100, { type: 'phase', phase: 'running', status: 'started', elapsedMs: asked + 100 });
+    let last = asked;
+    specs.forEach((spec, offset) => {
+      const testId = `adapt-${String(round)}-${String(offset + 1)}`;
+      const begin = asked + 300 + offset * 1400;
+      const end = begin + spec.durationMs;
+      last = Math.max(last, end);
+      at(begin, { type: 'test_started', testId, title: spec.title });
+      const status = spec.error === undefined ? 'passed' : 'failed';
+      at(end, {
+        type: 'test_finished',
+        testId,
+        result: {
+          slug: spec.title.toLowerCase().replace(/\W+/g, '-'),
+          status,
+          priority: spec.priority,
+          durationMs: spec.durationMs,
+          failedStepIndex: status === 'failed' ? 3 : null,
+          errorMessage: spec.error ?? null,
+        },
+      });
+      finished.push({ priority: spec.priority, status, endMs: end });
+    });
+    const ran = last + 300;
+    at(ran, { type: 'phase', phase: 'running', status: 'done', elapsedMs: ran });
+    at(ran, {
+      type: 'log',
+      level: 'info',
+      message: `round ${String(round)} done · ${String(specs.filter((spec) => spec.error === undefined).length)} passed, ${String(specs.filter((spec) => spec.error !== undefined).length)} failed`,
+    });
+    const failed = specs.some((spec) => spec.error !== undefined);
+    if (failed) {
+      at(ran, { type: 'phase', phase: 'analyzing', status: 'started', elapsedMs: ran });
+      at(ran + 4000, { type: 'phase', phase: 'analyzing', status: 'done', elapsedMs: ran + 4000 });
+      t = ran + 4100;
+    } else {
+      at(ran, { type: 'phase', phase: 'analyzing', status: 'skipped', elapsedMs: ran });
+      t = ran + 100;
+    }
+  });
+  at(t, {
+    type: 'log',
+    level: 'info',
+    message: 'adapting ended: every adaptive round of this mode ran',
+  });
+  return t + 100;
 }
 
 export const DEMO_TARGET: RunTarget = { kind: 'managed', projectPath: DEMO_PROJECT_PATH };
@@ -670,7 +930,9 @@ export function demoHistoryRuns(now: number, latest = true): RunState[] {
     replay('36', now - 3 * DAY - 1 * HOUR, { fixed: ['page_error', 'server_error', 'not_found'] }),
     replay('35', now - 3 * DAY - 9 * HOUR, { apiFails: true }),
   ];
-  return latest ? [replay('42', now - 28 * 60_000, { planner: true }), ...runs] : runs;
+  return latest
+    ? [replay('42', now - 28 * 60_000, { planner: true, visual: true }), ...runs]
+    : runs;
 }
 
 /** Seed History and recent projects for the preview, relative to `now`. */

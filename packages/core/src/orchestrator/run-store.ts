@@ -22,6 +22,7 @@ import type {
 } from '@verdict/shared';
 import { TestSpecSchema } from '@verdict/shared';
 import type { DatabaseService } from '../db/database.js';
+import { normaliseOrigin } from '../network/origin-set.js';
 import {
   aiRuns,
   evidence,
@@ -172,10 +173,16 @@ export class RunStore {
     this.db.update(runs).set({ phase }).where(eq(runs.id, runId)).run();
   }
 
-  setOrigins(runId: string, origins: readonly string[]): void {
+  /** The execution entry comes first for export. All other verified origins follow it. */
+  setOrigins(runId: string, origins: readonly string[], entryUrl?: string): void {
+    const entry = entryUrl === undefined ? undefined : normaliseOrigin(entryUrl);
+    const ordered =
+      entry !== undefined && origins.includes(entry)
+        ? [entry, ...origins.filter((origin) => origin !== entry)]
+        : origins;
     this.db
       .update(runs)
-      .set({ originsJson: JSON.stringify(origins) })
+      .set({ originsJson: JSON.stringify(ordered) })
       .where(eq(runs.id, runId))
       .run();
   }
@@ -387,6 +394,48 @@ export class RunStore {
       .run();
   }
 
+  /** The most recently started run, or null when there is none. */
+  latestRunId(): string | null {
+    return (
+      this.db
+        .select({ id: runs.id })
+        .from(runs)
+        .orderBy(desc(runs.startedAt), desc(runs.id))
+        .limit(1)
+        .get()?.id ?? null
+    );
+  }
+
+  /**
+   * The specs a run executed (any origin, at the revision it ran, as stored: redacted), ordered by
+   * slug, and the origin they ran against; null for an unknown run. For `verdict export`.
+   */
+  runSpecs(runId: string): { readonly baseUrl: string | null; readonly specs: TestSpec[] } | null {
+    const run = this.db
+      .select({ origins: runs.originsJson, target: runs.targetJson })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .get();
+    if (run === undefined) return null;
+    const rows = this.db
+      .select({ slug: testSpecs.slug, json: specRevisions.specJson })
+      .from(testResults)
+      .innerJoin(specRevisions, eq(specRevisions.id, testResults.specRevisionId))
+      .innerJoin(testSpecs, eq(testSpecs.id, specRevisions.specId))
+      .where(eq(testResults.runId, runId))
+      .all();
+    const bySlug = new Map<string, TestSpec>();
+    for (const row of rows) {
+      if (bySlug.has(row.slug)) continue;
+      const spec = TestSpecSchema.safeParse(parseJson(row.json));
+      if (spec.success) bySlug.set(row.slug, spec.data);
+    }
+    const specs = [...bySlug.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, spec]) => spec);
+    return { baseUrl: runBaseUrl(run.origins, run.target), specs };
+  }
+
   /** One `ai_runs` row (SPEC §3.5): hashes and counters, never prompts or keys. */
   insertAiRun(row: AiRun): void {
     this.db
@@ -394,4 +443,25 @@ export class RunStore {
       .values({ ...row })
       .run();
   }
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+/** The attach URL's origin, or the persisted entry (first verified origin for older runs). */
+function runBaseUrl(originsJson: string, targetJson: string): string | null {
+  const target = parseJson(targetJson);
+  if (typeof target === 'object' && target !== null && 'url' in target) {
+    const url = typeof target.url === 'string' ? URL.parse(target.url) : null;
+    if (url !== null && (url.protocol === 'http:' || url.protocol === 'https:')) return url.origin;
+  }
+  const origins = parseJson(originsJson);
+  if (!Array.isArray(origins)) return null;
+  const first: unknown = origins[0];
+  return typeof first === 'string' ? first : null;
 }

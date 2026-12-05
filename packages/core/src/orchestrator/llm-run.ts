@@ -4,6 +4,7 @@
 // run's single LlmCallBudget by the provider gate, recorded in `ai_runs` (redacted), and its text
 // is emitted as `llm_token` events through a streaming redactor at line boundaries. When the
 // provider cannot be used, the run continues LLM-free with a clear message.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AiRun, LlmRoleUsage, RunEvent, RunLlmInfo, RunMode, RunPhase } from '@verdict/shared';
 import { LlmCallBudget } from '../ai/budget.js';
@@ -12,7 +13,13 @@ import {
   calibratedMaxTests,
   type CalibrationOutcome,
 } from '../ai/calibrator.js';
-import { SpecGenerator, type GeneratedSpec, type GenerateResult } from '../ai/generator.js';
+import {
+  ADAPTIVE_PROMPTS,
+  SpecGenerator,
+  type GeneratedSpec,
+  type GenerateResult,
+  type RejectionCounts,
+} from '../ai/generator.js';
 import {
   classifyLlmError,
   isProviderUnavailable,
@@ -21,6 +28,7 @@ import {
   type LlmCallRecord,
   type LlmFailure,
   type PlanningContext,
+  type TestPlan,
 } from '../ai/planner.js';
 import { DEFAULT_IDLE_TIMEOUT_MS } from '../ai/providers/http.js';
 import type { LlmPurpose } from '../ai/provider.js';
@@ -35,6 +43,15 @@ import { SpecValidator } from '../testing/spec-validator.js';
 import { BUDGETS, type PhaseBudgets } from './budgets.js';
 import type { LlmBinding, LlmStage } from './llm-stage.js';
 import { raceAbort } from './run-helpers.js';
+
+/** Applies the analysis reserve at the gate's debit, including provider-side fallback requests. */
+class RunCallBudget extends LlmCallBudget {
+  readonly analysisReserve = new AsyncLocalStorage<number>();
+
+  override tryDebit(purpose: LlmPurpose | null): boolean {
+    return this.remaining > (this.analysisReserve.getStore() ?? 0) && super.tryDebit(purpose);
+  }
+}
 
 /** `llm_token` text is flushed at line boundaries or every this many characters (SPEC §3.6). */
 export const LLM_TOKEN_FLUSH_CHARS = 256;
@@ -115,6 +132,33 @@ export interface AnalyzeInput extends FailureContextInput {
   readonly phaseStart: number;
 }
 
+/** One ADAPTING request (SPEC §4.7). */
+export interface AdaptInput {
+  /** The project summary and inventory (the `maxTests` field is replaced by {@link maxTests}). */
+  readonly context: PlanningContext;
+  /** The round's focus areas. */
+  readonly plan: TestPlan;
+  /** Specs requested this round (N, SPEC §3.1). */
+  readonly maxTests: number;
+  readonly routes: readonly string[];
+  readonly pageUrls: readonly string[];
+  /** Every spec the run has and the project's kept ones: none may be repeated. */
+  readonly existing: readonly SpecIdentity[];
+  /** The ADAPTING sub-budget and the run's work signal. */
+  readonly signal: AbortSignal;
+  readonly phaseMs: number;
+  readonly onSpec: (spec: GeneratedSpec) => void;
+}
+
+export interface AdaptOutcome {
+  /** `unavailable`: no planner model can be used now (nothing accepted). */
+  readonly status: 'done' | 'unavailable';
+  readonly generated: number;
+  readonly accepted: number;
+  readonly rejected: RejectionCounts;
+  readonly failure: LlmFailure | null;
+}
+
 /**
  * Thrown into the run when the user declined to continue without the LLM; the run then ends as
  * cancelled with this (redacted) reason.
@@ -133,7 +177,7 @@ function counts(purposes: readonly (LlmPurpose | null)[]): Record<string, number
 }
 
 export class LlmRun {
-  readonly budget: LlmCallBudget;
+  readonly budget: RunCallBudget;
   private readonly stage: LlmStage;
   private readonly host: LlmRunHost;
   private readonly stopController = new AbortController();
@@ -155,7 +199,7 @@ export class LlmRun {
   constructor(stage: LlmStage, host: LlmRunHost) {
     this.stage = stage;
     this.host = host;
-    this.budget = new LlmCallBudget(BUDGETS[host.mode].llmCalls);
+    this.budget = new RunCallBudget(BUDGETS[host.mode].llmCalls);
   }
 
   /** Starts preparation (roles, keys, calibration or warm-up) in parallel with discovery. */
@@ -570,14 +614,83 @@ export class LlmRun {
   }
 
   /**
-   * Whether failure analysis can call a model now (SPEC §3.2): `ready` with the LLM ready and a
+   * Whether ADAPTING can request specs now (SPEC §3.2, §4.7): `ready` with the planner ready and a
    * call left on the counter. Never rejects.
    */
-  async analysisAvailability(): Promise<'ready' | 'no_model' | 'no_calls'> {
+  async adaptAvailability(): Promise<'ready' | 'no_model' | 'no_calls'> {
+    return this.analysisAvailability();
+  }
+
+  /** The calibrated estimate of generated tests, or null when the LLM is not ready. */
+  async calibratedMaxTests(): Promise<number | null> {
+    if (this.prepared === null) return null;
+    const prepared = await this.prepared;
+    return prepared.status === 'ready' ? prepared.maxTests : null;
+  }
+
+  /**
+   * One ADAPTING request (SPEC §4.7): a generate call with the adaptive prompt whose plan is the
+   * round's focus areas, streamed and validated like generation (`SpecValidator`: schema, known
+   * routes, no repeat of `existing`). Accepted specs go to `onSpec` as they validate; the caller
+   * runs them after the call. Debited by the gate like every inference request. Rejects only when
+   * the run was stopped (deadline, cancel); a provider failure is reported, never thrown.
+   */
+  async adapt(input: AdaptInput): Promise<AdaptOutcome> {
+    const prepared = this.prepared === null ? null : await this.prepared;
+    if (prepared?.status !== 'ready' || this.status !== 'ready') {
+      return { status: 'unavailable', generated: 0, accepted: 0, rejected: {}, failure: null };
+    }
+    const { planner } = prepared;
+    const start = performance.now();
+    const validator = new SpecValidator({
+      routes: input.routes.map((path) => ({ path })),
+      pages: input.pageUrls.map((requestedUrl) => ({ requestedUrl })),
+      existingSpecs: input.existing,
+    });
+    const result = await this.generator.generate({
+      ...this.callContext(planner, input.signal, input.phaseMs, start),
+      context: { ...input.context, maxTests: input.maxTests },
+      plan: input.plan,
+      validator,
+      existing: input.existing,
+      overlap: planner.overlap,
+      fatal: this.host.work,
+      prompts: ADAPTIVE_PROMPTS,
+      onSpec: (spec) => {
+        input.onSpec(spec);
+      },
+    });
+    this.generatedSpecs += result.generated;
+    this.host.work.throwIfAborted();
+    const failure = result.failure;
+    const unavailable = failure !== null && isProviderUnavailable(failure);
+    if (failure !== null) {
+      this.host.log(
+        'warn',
+        unavailable
+          ? `adaptive request failed: ${this.providerMessage(planner, failure)}`
+          : `adaptive request ended early (${failure.message}); ${String(result.accepted)} spec(s) accepted`,
+      );
+    }
+    return {
+      status: unavailable && result.accepted === 0 ? 'unavailable' : 'done',
+      generated: result.generated,
+      accepted: result.accepted,
+      rejected: result.rejected,
+      failure: result.failure,
+    };
+  }
+
+  /**
+   * Whether failure analysis can call a model now (SPEC §3.2): `ready` with the LLM ready and a
+   * call left on the counter beyond `reserve` (calls kept for later adaptive rounds; analysis
+   * never borrows them, nor anything beyond the counter). Never rejects.
+   */
+  async analysisAvailability(reserve = 0): Promise<'ready' | 'no_model' | 'no_calls'> {
     if (this.prepared === null) return 'no_model';
     const prepared = await this.prepared;
     if (prepared.status !== 'ready' || this.status !== 'ready') return 'no_model';
-    return this.budget.remaining >= 1 ? 'ready' : 'no_calls';
+    return this.budget.remaining >= 1 + Math.max(0, reserve) ? 'ready' : 'no_calls';
   }
 
   /** The analyzer role's usage, for logs. */
@@ -594,16 +707,19 @@ export class LlmRun {
    * (SPEC §8.1). Debited by the gate; recorded in `ai_runs`; its text is streamed as `llm_token`.
    * Null when no model can be used: the caller takes the deterministic fallback.
    */
-  async analyze(input: AnalyzeInput): Promise<AnalyzeOutcome | null> {
+  async analyze(input: AnalyzeInput, reserve: number): Promise<AnalyzeOutcome | null> {
     const prepared = this.prepared === null ? null : await this.prepared;
     if (prepared?.status !== 'ready' || this.status !== 'ready') return null;
-    return analyzeGroup({
-      ...this.callContext(prepared.analyzer, input.signal, input.phaseMs, input.phaseStart),
-      group: input.group,
-      locations: input.locations,
-      excerpts: input.excerpts,
-      frameworkNotes: input.frameworkNotes,
-    });
+    return this.budget.analysisReserve.run(reserve, () =>
+      analyzeGroup({
+        ...this.callContext(prepared.analyzer, input.signal, input.phaseMs, input.phaseStart),
+        reserveAfter: reserve,
+        group: input.group,
+        locations: input.locations,
+        excerpts: input.excerpts,
+        frameworkNotes: input.frameworkNotes,
+      }),
+    );
   }
 
   private providerMessage(planner: LlmBinding, failure: LlmFailure): string {

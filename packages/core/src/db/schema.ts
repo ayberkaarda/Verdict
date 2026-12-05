@@ -285,6 +285,25 @@ export const visualBaselines = sqliteTable(
   (t) => [index('visual_baselines_project_page_idx').on(t.projectId, t.pagePath)],
 );
 
+/**
+ * The approved OpenAPI operation set of an attached or reused service (SPEC §9.4), one row per
+ * project and service origin. `operations_json` is a JSON array of operation keys
+ * (`GET /items/{id}`); an empty array is an explicit "approve nothing".
+ */
+export const openapiApprovals = sqliteTable(
+  'openapi_approvals',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    origin: text('origin').notNull(),
+    operationsJson: text('operations_json').notNull(),
+    approvedAt: integer('approved_at').notNull(),
+  },
+  (t) => [uniqueIndex('openapi_approvals_project_origin_unique').on(t.projectId, t.origin)],
+);
+
 export const findings = sqliteTable(
   'findings',
   {

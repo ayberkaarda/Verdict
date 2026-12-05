@@ -28,6 +28,7 @@ export type {
   HealStepInfo,
   HistoryDiff,
   HistoryDiffEntry,
+  OpenApiApprovalInfo,
   PatchStatus,
   PendingHealInfo,
   RunDiffResult,
@@ -41,7 +42,17 @@ export type {
   SpecStatus,
   TestPriority,
   TestResultStatus,
+  VisualImage,
 } from '@verdict/shared';
+
+/** Which image of a visual finding to read (SPEC §9.5). */
+export type VisualImageKind = Shared.ParamsOf<'engine.visual.images'>['kind'];
+
+/** One image of a visual finding; `image` is `null` when it is missing, unreadable or too big. */
+export type VisualImageResult = Shared.ResultOf<'engine.visual.images'>;
+
+/** `engine.visual.approve`: the finding's capture became the page's baseline, or why not. */
+export type VisualApproveResult = Shared.ResultOf<'engine.visual.approve'>;
 
 /** One row of `engine.runs.list`. */
 export type RunListItem = Shared.RunListItem & {

@@ -24,6 +24,12 @@ export interface FindingRow {
   readonly resultId: string | null;
 }
 
+export interface VisualFindingRow {
+  readonly id: string;
+  readonly pagePath: string | null;
+  readonly evidenceKinds: readonly string[];
+}
+
 export interface SeedSpec {
   readonly slug: string;
   readonly title: string;
@@ -98,6 +104,61 @@ export class EvalDb {
       .prepare("select slug from test_specs where status = 'kept'")
       .all()
       .map((row) => String(row['slug']));
+  }
+
+  /** Findings of the `visual` source, the path of the page that owns each and its evidence kinds. */
+  visualFindings(runId: string): VisualFindingRow[] {
+    return this.db
+      .prepare(
+        `select f.id, p.url
+           from findings f
+           left join pages p on p.id = f.page_id
+          where f.run_id = ? and f.source = 'visual'`,
+      )
+      .all(runId)
+      .map((row): VisualFindingRow => {
+        const kinds = this.db
+          .prepare(
+            `select e.kind from evidence e
+              where e.run_id = ? and e.owner_kind = 'page'
+                and e.owner_id = (select page_id from findings where id = ?)`,
+          )
+          .all(runId, String(row['id']))
+          .map((item) => String(item['kind']));
+        let pagePath: string | null = null;
+        if (row['url'] !== null) {
+          try {
+            pagePath = new URL(String(row['url'])).pathname;
+          } catch {
+            pagePath = null;
+          }
+        }
+        return { id: String(row['id']), pagePath, evidenceKinds: kinds };
+      });
+  }
+
+  baselineCount(): number {
+    const row = this.db.prepare('select count(*) as n from visual_baselines').get();
+    return Number(row?.['n'] ?? 0);
+  }
+
+  /** The newest baseline's stored image path and approving run (`null` when none). */
+  latestBaseline(): { imagePath: string; approvedRunId: string | null } | null {
+    const row = this.db
+      .prepare(
+        'select image_path, approved_run_id from visual_baselines order by created_at desc, rowid desc limit 1',
+      )
+      .get();
+    if (row === undefined) return null;
+    return {
+      imagePath: String(row['image_path']),
+      approvedRunId: row['approved_run_id'] === null ? null : String(row['approved_run_id']),
+    };
+  }
+
+  /** Deletes a run and everything that hangs off it (the run's rows cascade). */
+  deleteRun(runId: string): void {
+    this.db.prepare('delete from runs where id = ?').run(runId);
   }
 
   results(runId: string): ResultRow[] {

@@ -15,7 +15,7 @@
 
 </div>
 
-> **Alfa öncesi.** Teknik şartname, aşama planı ve mimari kararlar tamamlandı; 0. Aşama (iskelet) sürüyor. Ekran görüntüleri tasarım taslağıdır ve masaüstü uygulaması henüz bir projeyi baştan sona çalıştırmıyor. Bkz. [Proje durumu](#project-status).
+> **Sürüm öncesi.** 0. ile 4. Aşamalar tamamlandı: `verdict run`, `verdict export` ve `verdict mcp` baştan sona çalışıyor ve masaüstü uygulaması çalışıyor. Kurulum paketleri 7. Aşamada gelecek; ekran görüntüleri hâlâ tasarım taslağıdır. Bkz. [Proje durumu](#project-status).
 
 **Öne çıkanlar:**
 
@@ -28,7 +28,7 @@
 
 ## Özellikler
 
-Aşağıdakilerin tümü şartnamede tanımlanmış ve planlanmıştır; hangi aşamada sunulacaklarını [yol haritası](#project-status) gösterir. Şu an yalnızca 0. Aşama iskeleti mevcut.
+0. ile 4. Aşamalar tamamlandı; kalanların (güvenlik tarayıcısı ve sondaları, kurulum paketleri) hangi aşamada geleceğini [yol haritası](#project-status) gösterir.
 
 - **Yönetilen başlatma ve attach modu.** Verdict, JavaScript ve TypeScript projelerini (`npm`, `pnpm`, `yarn`, `bun`; çok servisli workspace'ler dâhil) algılar, başlatma planını gösterir ve tüm servisleri başlatır. Yerel URL'de zaten çalışan, teknoloji yığınından bağımsız her uygulama attach modunda test edilebilir.
 - **Deterministik keşif.** Framework, paket yöneticisi ve geliştirme komutu algılama; rota çıkarımı (Next.js, React Router, Express, Fastify, NestJS, Vue Router); sayfa hataları, konsol hataları, HTTP hataları, axe sonuçları ve Web Vitals toplayan aynı origin'le sınırlı tarayıcı; keşfedilen her sayfa için bir temel test.
@@ -38,6 +38,10 @@ Aşağıdakilerin tümü şartnamede tanımlanmış ve planlanmıştır; hangi a
 - **Sağlık puanı.** İşlevsellik, kararlılık ve erişilebilirlik alt puanları (5. Aşamadan itibaren güvenlik puanı), p0 üst sınırı ve sahte 100 yerine `n/a` ([SPEC §7](docs/SPEC.md#7-health-score)).
 - **Standard ve Deep modları.** Uyarlamalı turlar, OpenAPI GET temel testleri, görsel regresyon, statik güvenlik tarayıcısı ve yalnızca çalıştırmanın loopback origin'lerinde çalışan etkin güvenlik sondaları.
 - **Yerel ve bulut model sağlayıcıları.** Varsayılan olarak Ollama ve OpenAI uyumlu yerel sunucular (LM Studio, llama.cpp, vLLM); kendi API anahtarınız ve onayınızla Anthropic ve OpenAI uyumlu OpenAI, Google Gemini, Groq, OpenRouter ve Mistral gibi bulut uç noktaları. Planlayıcı ve analiz rollerinde farklı sağlayıcılar kullanılabilir.
+- **Standard modu.** Her biri sekiz takip testinden oluşan en fazla iki uyarlamalı tur; hatalara, bulgulara ve işlevsel testi olmayan sayfalara yönelir, ardından aynı hata analizi çalışır.
+- **OpenAPI temel testleri.** Bulunan OpenAPI belgesindeki GET işlemleri çağrılır ve yanıtlar şemaya göre doğrulanır. Attach edilen servislerde her işlem için onayınız gerekir; onaylanmayan hiçbir şey çağrılmaz, yönlendirmeler izlenmez ve GET dışındaki yöntemler asla gönderilmez.
+- **Görsel regresyon.** Saklanan sayfalar onaylı bir referansla karşılaştırılır; değişen sayfa, fark görüntüsüyle bir bulgu üretir ve yeni görünümü siz açıkça onaylarsınız.
+- **Spec dışa aktarma.** `verdict export`, bir çalıştırmanın spec'lerini kendi deponuzda tutabileceğiniz Playwright `.spec.ts` dosyalarına dönüştürür.
 - **Üç arayüz, tek engine.** Masaüstü uygulaması, pipeline'lar için CLI (`verdict run --json`, çıkış kodları) ve MCP sunucusu (`verdict mcp`); hepsi `@verdict/core` üzerinden aynı `packages/cli` giriş noktasını kullanır.
 
 ## Mimari
@@ -113,6 +117,24 @@ Sağlayıcının origin'i, makineden gönderilecekler, redaction uyarısı ve ka
 
 ![Bulut onay penceresi taslağı](docs/images/design/07-cloud-consent.png)
 
+### Standard modu
+
+Uyarlamalı turlarla mod seçici ve aşama çubuğundaki Adapt bölümleri.
+
+![Standard modu taslağı](docs/images/design/p4-standard-mode.png)
+
+### OpenAPI onayı
+
+Attach edilen servisin GET işlemlerinin denetim listesi; parametresiz işlemler önceden işaretlidir.
+
+![OpenAPI onay penceresi taslağı](docs/images/design/p4-openapi-approval.png)
+
+### Görsel referans
+
+Onaylı referans ile değişen sayfa yan yana, değişen piksel oranıyla birlikte.
+
+![Görsel referans taslağı](docs/images/design/p4-visual-baseline.png)
+
 ## Teknoloji yığını
 
 | Bileşen | Yol | Teknoloji |
@@ -127,7 +149,7 @@ Sağlayıcının origin'i, makineden gönderilecekler, redaction uyarısı ve ka
 
 ## Hızlı başlangıç
 
-Verdict alfa öncesi aşamadadır. Aşağıdaki adımlar workspace'i derler ve kalite kapılarını çalıştırır; henüz çalışan bir masaüstü uygulaması sağlamaz.
+Verdict sürüm öncesi aşamadadır: henüz kurulum paketi yok (7. Aşama). Aşağıdaki adımlar workspace'i derler ve kalite kapılarını çalıştırır; CLI derleme çıktısından çalışır ([Komut satırı](#komut-satırı)).
 
 **Gereksinimler:**
 
@@ -164,6 +186,22 @@ echo '{"jsonrpc":"2.0","id":1,"method":"engine.ping","params":{"message":"hello"
 
 `node packages/cli/dist/main.js --version` engine sürümünü yazdırır. `node packages/cli/dist/main.js db check --data-dir <dir>` ise `<dir>` içindeki veritabanını açıp migration'ları uygular ve tablolarını JSON olarak yazdırır.
 
+## Komut satırı
+
+```sh
+# Çalışan bir uygulamaya Standard çalıştırma; p1 veya p0 test başarısız olursa çıkış kodu 1
+node packages/cli/dist/main.js run --attach http://localhost:3000 --mode standard --fail-on p1 \
+  --approve-openapi "GET /api/items"
+
+# Son çalıştırmanın spec'lerini Playwright testleri olarak dışa aktarma
+node packages/cli/dist/main.js export --latest --out ./verdict-tests
+
+# stdio üzerinden MCP sunucusu; istemci yalnızca bu klasörleri test edebilir ve bu origin'lere bağlanabilir
+node packages/cli/dist/main.js mcp --root ./my-app --origin http://localhost:3000
+```
+
+`verdict run` çıkış kodları: `0` temiz, `1` `--fail-on` düzeyinde veya üstünde başarısız test (varsayılan `p0`), `2` başlatma, tarama veya kullanım hatası, `130` iptal. `--approve-openapi-all-parameterless`, attach edilen servisin parametresiz tüm GET işlemlerini onaylar. MCP sunucusu `run_verdict`, `get_findings` ve `get_failure_bundle` araçlarını sunar; OpenAPI onayını asla beklemez, onaylanmamış işlemler atlanır.
+
 ## Testler ve kalite kapıları
 
 | Kapı | Komut (depo kök dizininde) | Çalıştırdığı |
@@ -196,20 +234,20 @@ Bunlar şartnamedeki tasarım taahhütleridir; her birini uygulayan aşamada, bu
 
 | Aşama | Kapsam | Durum |
 |---|---|---|
-| 0 | İskelet: pnpm workspace, `ping` içeren engine sözleşmesi, CLI `engine --stdio`, Rust shell proxy ve sidecar gözetimi, Drizzle şeması ve migration, `SecretStore`, katı lint, testler, Windows ve Ubuntu'da CI | Sürüyor |
-| 1 | Workspace güveni, keşif, çok servisli başlatma ve attach modu, politika katmanı, tarayıcı, Web Vitals, temel testler, redaction, puanlayıcı, CLI `run`, fixture'lar ve değerlendirme düzeneği v0 | Planlandı |
-| 2 | Yerel ve bulut model sağlayıcıları, onay, donanım kalibrasyonu, planlama, akışlı spec üretimi, Settings | Planlandı |
-| 3 | Bilinen hata kataloğu, source map üzerinden stack eşleme, hata analizi, deterministik eleştirmen, regresyon belleği, kararsızlık için yeniden deneme, onaylı self-heal | Planlandı |
-| 4 | Uyarlamalı turlarla Standard modu, spec'i `.spec.ts` dosyasına aktarma, OpenAPI temel testleri, görsel regresyon, MCP sunucusu | Planlandı |
+| 0 | İskelet: pnpm workspace, `ping` içeren engine sözleşmesi, CLI `engine --stdio`, Rust shell proxy ve sidecar gözetimi, Drizzle şeması ve migration, `SecretStore`, katı lint, testler, Windows ve Ubuntu'da CI | Tamamlandı |
+| 1 | Workspace güveni, keşif, çok servisli başlatma ve attach modu, politika katmanı, tarayıcı, Web Vitals, temel testler, redaction, puanlayıcı, CLI `run`, fixture'lar ve değerlendirme düzeneği v0 | Tamamlandı |
+| 2 | Yerel ve bulut model sağlayıcıları, onay, donanım kalibrasyonu, planlama, akışlı spec üretimi, Settings | Tamamlandı |
+| 3 | Bilinen hata kataloğu, source map üzerinden stack eşleme, hata analizi, deterministik eleştirmen, regresyon belleği, kararsızlık için yeniden deneme, onaylı self-heal | Tamamlandı |
+| 4 | Uyarlamalı turlarla Standard modu, spec'i `.spec.ts` dosyasına aktarma, OpenAPI temel testleri, görsel regresyon, MCP sunucusu | Tamamlandı |
 | 5 | Statik güvenlik tarayıcısı ve isteğe bağlı bağımlılık denetimi | Planlandı |
 | 6 | Etkin güvenlik sondaları, yalnızca loopback | Planlandı |
 | 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri, ilk çalıştırma hazırlığı, demo | Planlandı |
 
-0. Aşamada şimdiye kadar: workspace, araçlar ve CI; NDJSON çerçeveleme, dispatch ve oluşturulmuş izin listesiyle engine sözleşmesi (`engine.ping`, `engine.shutdown`, `shell.pickFolder`); CLI'ın `engine --stdio` sunucusu; ilk migration'ı içeren Drizzle şeması, veritabanı servisi, `SecretStore` ve satır eşleyicileriyle paylaşılan domain enum'ları tamamlandı. Engine proxy'sinin Rust tarafı ve sidecar gözetimi geliştiriliyor; tamamlanana kadar masaüstü shell'inin `engine_call` komutu sidecar'a ulaşmıyor. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Ölçülen çalışma süreleri ve algılama oranları, 1. ve 3. Aşamalar tamamlandığında değerlendirme düzeneğinden yayımlanacak.
+0. ile 4. Aşamalar birleştirildi: workspace ve CI, engine sözleşmesi ve sidecar, keşif, başlatma ve attach, tarayıcı ve temel testler, model sağlayıcıları, hata analizi ve regresyon belleği, Standard modu, OpenAPI temel testleri, görsel regresyon, dışa aktarma ve MCP sunucusu. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Ölçülen çalışma süreleri ve algılama oranları, 1. ve 3. Aşamalar tamamlandığında değerlendirme düzeneğinden yayımlanacak.
 
 ### Bilinen sınırlamalar
 
-- **Henüz kullanılamaz:** bugün Verdict üzerinden proje çalıştırmanın yolu yok; masaüstü uygulaması bir iskeletten ibaret.
+- **Henüz kurulum paketi yok:** CLI'ı veya masaüstü uygulamasını kaynaktan derlenmiş hâliyle çalıştırın; kurulum paketleri ve ilk çalıştırma hazırlığı 7. Aşamada gelecek.
 - **Sandbox değildir:** yönetilen başlatma, projenin script'lerini ve bağımlılıklarını terminal gibi sizin yetkilerinizle çalıştırır. Politikalar Verdict'in yaptıklarını sınırlar, uygulamanızın yaptıklarını değil ([SPEC §1.1](docs/SPEC.md#11-scope)).
 - **Redaction en iyi çabadır:** herhangi bir şey saklanmadan veya gönderilmeden önce gizli bilgiler kalıplara ve bilinen değerlere göre maskelenir. Ancak görüntülerdeki metin güvenilir biçimde arındırılamaz ve hiçbir kalıp kümesi her şeyi yakalayamaz ([SPEC §11.1](docs/SPEC.md#111-redaction)).
 - **Süreçleri kapsamanın açıkları var:** iki adet 500 ms örnekleme arasında ayrılan bir alt süreç engine tarafından kaçırılabilir; Linux'ta sidecar'ın süreç grubundan ayrılan süreçler sidecar veya shell çöktüğünde çalışmayı sürdürebilir. Sahip olunan bir cgroup ve CLI için Job Object yardımcısı sonraki işler arasındadır ([ADR-0004](docs/adr/0004-process-supervision.md)).

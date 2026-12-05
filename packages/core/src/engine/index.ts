@@ -9,7 +9,10 @@ export {
   type EngineRunStagesOptions,
   type LlmFallbackDecision,
   type LlmFallbackRequest,
+  type OpenApiApprovalDecision,
+  type OpenApiApprovalQuestion,
 } from './handlers.js';
+export { VisualReview } from './visual-review.js';
 export {
   DEFAULT_MODELS_SETTINGS_KEY,
   displayOrigin,

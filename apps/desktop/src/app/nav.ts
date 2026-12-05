@@ -2,12 +2,22 @@ import { create } from 'zustand';
 
 export type ViewName = 'dashboard' | 'run' | 'history' | 'settings' | 'test';
 
-/** A test result opened in TestDetail, and where Back returns to. */
+/**
+ * A test result opened in TestDetail, and where Back returns to. A finding owned by a page (a
+ * visual change) has no result: it opens by `findingId` with `resultId` null.
+ */
 export interface TestTarget {
   runId: string;
-  resultId: string;
+  resultId: string | null;
+  /** A page-owned finding to show instead of a result's failure bundle. */
+  findingId?: string;
   /** The screen it was opened from; Back goes there. */
   from: 'run' | 'history';
+}
+
+/** The ViewTransition key of a TestDetail target. */
+export function testKeyOf(test: TestTarget | null): string {
+  return test === null ? '' : (test.resultId ?? `finding:${test.findingId ?? ''}`);
 }
 
 interface NavState {

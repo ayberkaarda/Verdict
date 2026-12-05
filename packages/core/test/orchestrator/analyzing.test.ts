@@ -3,7 +3,7 @@
 // the analyzer role, while the run's counter allows. Model drafts pass the FindingCritic.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import type { Finding, RunEvent, RunSummary } from '@verdict/shared';
 import {
@@ -17,6 +17,7 @@ import { findingMapper } from '../../src/db/mappers/index.js';
 import { aiRuns, evidence, findings } from '../../src/db/schema.js';
 import type { ProviderProfile } from '../../src/ai/profiles/types.js';
 import { RunOrchestrator, type LlmStage, type RunStages } from '../../src/orchestrator/index.js';
+import { LlmRun } from '../../src/orchestrator/llm-run.js';
 import { WorkspaceTrustStore } from '../../src/trust/index.js';
 import { startMockServer, type MockServer } from '../ai/providers/mock-server.js';
 import {
@@ -135,6 +136,7 @@ function failed(
 }
 
 interface RunInput {
+  readonly standard?: boolean;
   readonly pages?: readonly CrawledPage[];
   readonly specResult: (slug: string) => SpecResult;
   readonly llm?: LlmStage;
@@ -158,7 +160,10 @@ async function run(input: RunInput): Promise<{
   });
   const events: RunEvent[] = [];
   const handle = await orchestrator.start(
-    { target: { kind: 'managed', projectPath: project.root } },
+    {
+      target: { kind: 'managed', projectPath: project.root },
+      mode: input.standard === true ? 'standard' : 'quick',
+    },
     (event) => events.push(event),
   );
   const summary = await handle.done;
@@ -291,6 +296,32 @@ describe('ANALYZING', () => {
     const event = events.find((candidate) => candidate.type === 'finding');
     expect(event?.type === 'finding' ? event.finding.id : null).toBe(finding?.id);
     expect(summary.llm?.calls).toMatchObject({ analyze_failure: 1 });
+  });
+
+  it('keeps adaptive calls reserved when the analyzer receives invalid JSON', async () => {
+    routeOllama(server, { analyze: [ndjsonDone('invalid'), ndjsonDone('still invalid')] });
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- re-invoked below with the spied receiver via `.call(this, ...)`.
+    const availability = LlmRun.prototype.analysisAvailability;
+    const spy = vi.spyOn(LlmRun.prototype, 'analysisAvailability').mockImplementationOnce(
+      function (this: LlmRun, reserve) {
+        while (this.budget.remaining > 3) this.budget.debit('generate');
+        return availability.call(this, reserve);
+      },
+    );
+    try {
+      const { summary } = await run({
+        standard: true,
+        llm: withAnalyzer(),
+        specResult: (slug) =>
+          slug === smokeSlug('/about')
+            ? failed(slug, '/about', Date.now(), {})
+            : fakeResult(slug, 'passed'),
+      });
+      expect(inferenceKinds(server).filter((kind) => kind === 'analyze')).toHaveLength(1);
+      expect(summary.llm?.calls).toMatchObject({ analyze_failure: 1 });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('stops calling the model when the counter is exhausted and reports the rest from evidence', async () => {

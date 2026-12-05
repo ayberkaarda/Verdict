@@ -60,5 +60,15 @@
       "REGRESSION": "1",
       "FIXED": "1"
     }
+  },
+  {
+    "id": "next-visual-cart",
+    "kind": "visual",
+    "path": "/cart",
+    "detail": "VISUAL_CHANGE=1 adds a tall coloured banner above the cart: a changed page against its approved baseline, with visual_diff evidence",
+    "scenario": "visual",
+    "env": {
+      "VISUAL_CHANGE": "1"
+    }
   }
 ]

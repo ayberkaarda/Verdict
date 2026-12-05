@@ -1,0 +1,501 @@
+// `verdict mcp`: an MCP server over the same engine as the desktop sidecar and `verdict run`
+// (SPEC §4.1, §4.8). Three tools: `run_verdict`, `get_findings` and `get_failure_bundle`, with
+// Zod-validated inputs. The client may be steered by untrusted content, so authority never comes
+// from tool arguments:
+//
+// - roots and origins come from the launch configuration or the client's roots (grants.ts);
+// - every lookup goes through the core GrantScope; foreign and unknown ids are both "not found";
+// - managed launch and deep runs (active probes) need the user's approval through MCP elicitation,
+//   and are refused when the client offers none; attach runs on granted origins need no approval;
+// - cloud LLM origins are allowed only by the launch configuration (`--allow-cloud-provider`).
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  RootsListChangedNotificationSchema,
+  type CallToolResult,
+  type ServerNotification,
+  type ServerRequest,
+} from '@modelcontextprotocol/sdk/types.js';
+import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import { z } from 'zod';
+import {
+  createDefaultStages,
+  createEngineHandlers,
+  ENGINE_VERSION,
+  findingWithoutSource,
+  GrantScope,
+  hasWorkspaceGrant,
+  isOriginGranted,
+  isPathGranted,
+  resolveGrantedProjectPath,
+  runDetailWithoutSource,
+  type DatabaseService,
+  type EngineHandlerOptions,
+  type GrantSet,
+} from '@verdict/core';
+import type { RunEvent, RunSummary, RunTarget } from '@verdict/shared';
+import { childEnvironment, buildLlmStage, type LlmFlags } from '../llm.js';
+import { clientRootFolders, effectiveGrants, type LaunchGrants } from './grants.js';
+
+type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
+type ConfirmationPort = NonNullable<EngineRunOptions['confirm']>;
+type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
+
+/** A function, so callers re-read the signal after each `await`. */
+function isAborted(signal: AbortSignal): boolean {
+  return signal.aborted;
+}
+
+export const MCP_SERVER_NAME = 'verdict';
+
+/** The answer for an unknown run or result and for one outside the grants alike. */
+export const NOT_FOUND = 'not found';
+
+/** How long shutdown waits for active runs to finish their teardown. */
+const SHUTDOWN_WAIT_MS = 3_000;
+
+export interface McpServerOptions {
+  readonly db: DatabaseService;
+  readonly dataDir: string;
+  readonly grants: LaunchGrants;
+  /** LLM roles and cloud origins from the launch configuration. */
+  readonly llm: LlmFlags;
+  /** Diagnostics; never stdout, which carries the protocol. */
+  readonly stderr: NodeJS.WritableStream;
+  /** The process environment (default `process.env`). */
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Overrides for tests and tuning (stages, budgets, workers). */
+  readonly engine?:
+    | Partial<Omit<EngineRunOptions, 'dataDir' | 'onEvent' | 'onRunDone' | 'confirm' | 'signal'>>
+    | undefined;
+}
+
+export interface VerdictMcpServer {
+  readonly server: McpServer;
+  /** Current host-configured roots and origins. Projects must also be trusted. */
+  grants(): GrantSet;
+  /** Cancels active runs and waits (bounded) for their teardown. */
+  close(): Promise<void>;
+}
+
+const IdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/, 'not a valid id');
+
+const RunVerdictInput = z.strictObject({
+  url: z
+    .string()
+    .max(2048)
+    .optional()
+    .describe('Attach to an app that is already running at this URL; its origin must be granted.'),
+  projectPath: z
+    .string()
+    .min(1)
+    .max(4096)
+    .optional()
+    .describe(
+      'Project folder inside a granted root: launched (managed run, needs approval) without url, read-only source context with url.',
+    ),
+  mode: z.enum(['quick', 'standard', 'deep']).default('quick'),
+  wait: z
+    .boolean()
+    .default(true)
+    .describe('Wait for the run to finish (default) or return its id at once.'),
+});
+
+const GetFindingsInput = z.strictObject({
+  runId: IdSchema.optional().describe('Omit to list the visible runs, newest first.'),
+  limit: z.int().min(1).max(100).default(20),
+});
+
+const GetFailureBundleInput = z.strictObject({
+  resultId: IdSchema.describe('A test result id from run_verdict or get_findings.'),
+});
+
+function json(value: unknown): CallToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+}
+
+function refused(message: string): CallToolResult {
+  return { content: [{ type: 'text', text: message }], isError: true };
+}
+
+/** Builds the MCP server; connect it to a transport with `server.connect(transport)`. */
+export async function createVerdictMcpServer(
+  options: McpServerOptions,
+): Promise<VerdictMcpServer | { readonly error: string }> {
+  const { db, stderr } = options;
+  const env = options.env ?? process.env;
+  const llm = await buildLlmStage(db, options.llm, { env, stderr, ask: undefined });
+  if ('error' in llm) return { error: llm.error };
+
+  const server = new McpServer(
+    { name: MCP_SERVER_NAME, version: ENGINE_VERSION },
+    {
+      capabilities: { tools: {} },
+      instructions:
+        'Verdict tests web apps. Folders and origins are granted by the server configuration, not by tool arguments.',
+    },
+  );
+
+  // --- Grants -------------------------------------------------------------------------------
+  let clientRoots: string[] = [];
+  const grants = (): GrantSet => effectiveGrants(options.grants, clientRoots);
+  const refreshRoots = async (signal: AbortSignal): Promise<void> => {
+    try {
+      const listed = await server.server.listRoots(undefined, { signal });
+      if (signal.aborted) return;
+      const roots = await clientRootFolders(listed.roots.map((root) => root.uri));
+      // Re-read through a call: the signal can abort while the roots are resolved.
+      if (!isAborted(signal)) clientRoots = roots;
+    } catch (error) {
+      if (signal.aborted) return;
+      // Fail closed: a roots list that cannot be read grants nothing.
+      clientRoots = [];
+      stderr.write(
+        `verdict mcp: cannot read the client's roots: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+    }
+  };
+  let rootsReady: Promise<void> = Promise.resolve();
+  let rootsRefresh: AbortController | undefined;
+  const rootsChanged = (): void => {
+    if (
+      options.grants.roots.length > 0 ||
+      server.server.getClientCapabilities()?.roots === undefined
+    ) {
+      return;
+    }
+    clientRoots = [];
+    rootsRefresh?.abort();
+    rootsRefresh = new AbortController();
+    rootsReady = refreshRoots(rootsRefresh.signal);
+  };
+  const waitForRoots = async (): Promise<void> => {
+    let pending: Promise<void>;
+    do {
+      pending = rootsReady;
+      await pending;
+    } while (pending !== rootsReady);
+  };
+  server.server.oninitialized = rootsChanged;
+  server.server.setNotificationHandler(RootsListChangedNotificationSchema, rootsChanged);
+
+  // --- Host-mediated approval -----------------------------------------------------------------
+  const canElicit = (): boolean => {
+    const elicitation = server.server.getClientCapabilities()?.elicitation;
+    if (elicitation === undefined) return false;
+    // A client that declares only URL-mode elicitation cannot show the approval form.
+    return elicitation.form !== undefined || elicitation.url === undefined;
+  };
+  const approve = async (message: string): Promise<boolean> => {
+    if (!canElicit()) return false;
+    try {
+      const answer = await server.server.elicitInput({
+        mode: 'form',
+        message,
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            approve: { type: 'boolean', title: 'Approve', description: 'Allow this for one run' },
+          },
+          required: ['approve'],
+        },
+      });
+      return answer.action === 'accept' && answer.content?.['approve'] === true;
+    } catch {
+      return false;
+    }
+  };
+  // Highlighted scripts and the reuse of an unidentified listener during a run: the same approval
+  // channel, declined without one.
+  const confirm: ConfirmationPort = {
+    confirm: (request) =>
+      request.kind === 'reuse-listener'
+        ? approve(
+            `Port ${String(request.port)} for service "${request.service}" is held by a process Verdict cannot identify. Reuse the app on that port for this run?`,
+          )
+        : approve(
+            `Script "${request.script}" in ${request.cwd} contains ${request.markers.join(', ')}:\n${request.body}\nRun it?`,
+          ),
+  };
+
+  // --- Engine -------------------------------------------------------------------------------
+  const done = new Map<string, RunSummary>();
+  const waiters = new Map<string, ((summary: RunSummary) => void)[]>();
+  const listeners = new Map<string, (event: RunEvent) => void>();
+  const active = new Set<string>();
+  const runsStop = new AbortController();
+  const baseStages =
+    options.engine?.stages ?? createDefaultStages({ db, env: childEnvironment(env) });
+  const stages = {
+    ...baseStages,
+    ...(llm.stage === undefined || baseStages.llm !== undefined ? {} : { llm: llm.stage }),
+  };
+  const handlers = createEngineHandlers({
+    db,
+    runs: {
+      ...options.engine,
+      stages,
+      dataDir: options.dataDir,
+      confirm,
+      signal: runsStop.signal,
+      onEvent: (event, _seq, runId) => {
+        if (event.type !== 'run_finished') active.add(runId);
+        listeners.get(runId)?.(event);
+      },
+      onRunDone: (runId, summary) => {
+        active.delete(runId);
+        listeners.delete(runId);
+        const waiting = waiters.get(runId);
+        waiters.delete(runId);
+        if (waiting === undefined) done.set(runId, summary);
+        else for (const resolve of waiting) resolve(summary);
+      },
+    },
+  });
+  const scope = new GrantScope({ db, history: handlers, grants, requireWorkspaceTrust: true });
+  const whenDone = (runId: string): Promise<RunSummary> => {
+    const summary = done.get(runId);
+    if (summary !== undefined) return Promise.resolve(summary);
+    return new Promise((resolve) => {
+      waiters.set(runId, [...(waiters.get(runId) ?? []), resolve]);
+    });
+  };
+
+  const runReport = async (runId: string, summary: RunSummary) => {
+    await waitForRoots();
+    const detail = await scope.getRun(runId);
+    const findings = await scope.findings(runId);
+    await waitForRoots();
+    const access = scope.access(runId);
+    if (detail === null || findings === null || !access.visible) return null;
+    const visibleDetail = access.sourceEvidence ? detail : runDetailWithoutSource(detail);
+    const visibleFindings = access.sourceEvidence
+      ? findings
+      : findings.map((finding) => findingWithoutSource(finding));
+    return {
+      runId,
+      status: summary.status,
+      partial: summary.partial,
+      partialReason: summary.partialReason,
+      tests: summary.tests,
+      score: access.sourceEvidence ? summary.score : visibleDetail.summary.score,
+      diagnosis: access.sourceEvidence ? summary.diagnosis : [],
+      error: access.sourceEvidence ? summary.error : null,
+      failedResults: visibleDetail.results
+        .filter((result) => result.status !== 'passed' && result.status !== 'skipped')
+        .map((result) => ({
+          resultId: result.id,
+          slug: result.slug,
+          status: result.status,
+          errorMessage: result.errorMessage,
+        })),
+      findings: visibleFindings.map((finding) => ({
+        id: finding.id,
+        resultId: finding.resultId,
+        severity: finding.severity,
+        source: finding.source,
+        title: finding.title,
+      })),
+    };
+  };
+
+  // --- Tools --------------------------------------------------------------------------------
+  server.registerTool(
+    'run_verdict',
+    {
+      title: 'Run Verdict',
+      description:
+        'Test a web app: attach to a running app on a granted origin (url), or launch a trusted project inside a granted root (projectPath, needs approval in the client). Returns the run summary with failed result ids for get_failure_bundle.',
+      inputSchema: RunVerdictInput,
+    },
+    async (args, extra: ToolExtra) => {
+      await waitForRoots();
+      const current = grants();
+      let projectPath: string | undefined;
+      if (args.projectPath !== undefined) {
+        projectPath = (await resolveGrantedProjectPath(current, args.projectPath)) ?? undefined;
+        if (projectPath === undefined) {
+          return refused('projectPath is outside the granted roots');
+        }
+      }
+
+      let target: RunTarget;
+      let approvedTrust: { scriptsHash: string; lockfileHash: string | null } | undefined;
+      if (args.url !== undefined) {
+        if (!isOriginGranted(current, args.url)) {
+          return refused('the url is not on a granted origin');
+        }
+        target = {
+          kind: 'attach',
+          url: args.url,
+          ...(projectPath === undefined ? {} : { projectPath }),
+        };
+      } else {
+        if (projectPath === undefined) return refused('give url (attach) or projectPath (launch)');
+        if (!canElicit()) {
+          return refused(
+            'managed launch needs approval in the client, and this client offers no approval channel (elicitation); attach to a running app on a granted origin instead',
+          );
+        }
+        // Intersected with Verdict's trust store: MCP never grants workspace trust.
+        const status = await handlers['engine.workspace.trustStatus']({ path: projectPath });
+        if (status.state !== 'trusted' || status.canonicalPath !== projectPath) {
+          return refused(
+            `${projectPath} is not a trusted workspace (or changed since it was trusted); trust it in Verdict first`,
+          );
+        }
+        const plan = (status.launchPlan?.services ?? [])
+          .map((service) => `  ${service.name}: ${service.command} (in ${service.cwd})`)
+          .join('\n');
+        const approved = await approve(
+          `Launch ${projectPath} for a Verdict ${args.mode} run? Install and launch run this project's code with your privileges; Verdict does not sandbox it.${plan === '' ? '' : `\nLaunch plan:\n${plan}`}`,
+        );
+        if (!approved) return refused('the launch was not approved');
+        approvedTrust = status;
+        target = { kind: 'managed', projectPath };
+      }
+      if (args.mode === 'deep') {
+        // Deep mode sends active probes; they need their own approval, never from arguments.
+        const where = target.kind === 'attach' ? target.url : target.projectPath;
+        if (!canElicit()) {
+          return refused(
+            'deep mode sends active probes, which need approval in the client, and this client offers no approval channel (elicitation)',
+          );
+        }
+        if (!(await approve(`Allow active security probes against ${where} for this run?`))) {
+          return refused('active probes were not approved');
+        }
+      }
+
+      if (projectPath !== undefined) {
+        await waitForRoots();
+        const currentRoots = grants();
+        if (!isPathGranted(currentRoots, projectPath)) {
+          return refused('projectPath is outside the granted roots');
+        }
+        if ((await resolveGrantedProjectPath(currentRoots, projectPath)) !== projectPath) {
+          return refused('the folder changed while it was being approved; run again');
+        }
+        if (approvedTrust !== undefined) {
+          const trust = await handlers['engine.workspace.trustStatus']({ path: projectPath });
+          if (
+            trust.state !== 'trusted' ||
+            trust.canonicalPath !== projectPath ||
+            trust.scriptsHash !== approvedTrust.scriptsHash ||
+            trust.lockfileHash !== approvedTrust.lockfileHash
+          ) {
+            return refused('workspace trust changed while approval was pending; run again');
+          }
+        }
+      }
+      await waitForRoots();
+      const latest = grants();
+      if (projectPath !== undefined) {
+        if (!isPathGranted(latest, projectPath)) {
+          return refused('projectPath is outside the granted roots');
+        }
+        if (!hasWorkspaceGrant(db, projectPath)) {
+          return refused('projectPath is not a trusted workspace');
+        }
+      }
+      if (target.kind === 'attach' && !isOriginGranted(latest, target.url)) {
+        return refused('the url is not on a granted origin');
+      }
+      const started = await handlers['engine.run.start']({ target, mode: args.mode });
+      if (!started.ok) return refused(started.message);
+      const { runId } = started;
+      if (!args.wait) return json({ runId, status: 'running' });
+
+      const progressToken = extra._meta?.progressToken;
+      let progress = 0;
+      if (progressToken !== undefined) {
+        listeners.set(runId, (event) => {
+          if (event.type !== 'phase' || event.status !== 'started') return;
+          progress += 1;
+          void extra
+            .sendNotification({
+              method: 'notifications/progress',
+              params: { progressToken, progress, message: event.phase },
+            })
+            .catch(() => undefined);
+        });
+      }
+      const cancel = (): void => {
+        void handlers['engine.run.cancel']({ runId });
+      };
+      extra.signal.addEventListener('abort', cancel, { once: true });
+      try {
+        const report = await runReport(runId, await whenDone(runId));
+        return report === null ? refused(NOT_FOUND) : json(report);
+      } finally {
+        extra.signal.removeEventListener('abort', cancel);
+      }
+    },
+  );
+
+  server.registerTool(
+    'get_findings',
+    {
+      title: 'Get findings',
+      description:
+        'Findings and test results of a run visible under the grants; without runId, the visible runs newest first.',
+      inputSchema: GetFindingsInput,
+    },
+    async (args) => {
+      await waitForRoots();
+      if (args.runId === undefined) return json({ runs: await scope.listRuns(args.limit) });
+      const detail = await scope.getRun(args.runId);
+      const findings = await scope.findings(args.runId);
+      const access = scope.access(args.runId);
+      if (detail === null || findings === null || !access.visible) return refused(NOT_FOUND);
+      const visibleDetail = access.sourceEvidence ? detail : runDetailWithoutSource(detail);
+      return json({
+        run: visibleDetail.summary,
+        results: visibleDetail.results.map((result) => ({
+          resultId: result.id,
+          slug: result.slug,
+          status: result.status,
+          errorMessage: result.errorMessage,
+          findings: result.findings,
+        })),
+        findings: access.sourceEvidence
+          ? findings
+          : findings.map((finding) => findingWithoutSource(finding)),
+      });
+    },
+  );
+
+  server.registerTool(
+    'get_failure_bundle',
+    {
+      title: 'Get failure bundle',
+      description:
+        'The failure bundle of one test result: steps, failing step, findings, mapped locations and the evidence index.',
+      inputSchema: GetFailureBundleInput,
+    },
+    async (args) => {
+      await waitForRoots();
+      const bundle = await scope.bundle(args.resultId);
+      return bundle === null ? refused(NOT_FOUND) : json(bundle);
+    },
+  );
+
+  return {
+    server,
+    grants,
+    async close() {
+      rootsRefresh?.abort();
+      runsStop.abort();
+      if (active.size > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, SHUTDOWN_WAIT_MS);
+          const pending = [...active];
+          void Promise.all(pending.map((runId) => whenDone(runId))).then(() => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      }
+      await server.close();
+    },
+  };
+}

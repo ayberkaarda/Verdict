@@ -1,11 +1,13 @@
 import { createInterface } from 'node:readline/promises';
-import { Command, Option } from 'commander';
-import { createEngineHandlers, ENGINE_VERSION } from '@verdict/core';
+import { Command, CommanderError, Option } from 'commander';
+import { createEngineHandlers, ENGINE_VERSION, exportSpecs } from '@verdict/core';
 import { ENGINE_EVENT_METHOD, encodeFrame, type RunEvent } from '@verdict/shared';
 import { redirectConsoleToStderr } from './console-guard.js';
 import { checkDatabase, openDataDirDatabase } from './db-check.js';
 import { runEngine, STDIO_LLM_FALLBACK, warnNoFallbackAnswer } from './engine.js';
-import { defaultDataDir, runCommand } from './run.js';
+import { defaultDataDir, RUN_EXIT_CODES, runCommand } from './run.js';
+import { registerExportCommand } from './export.js';
+import { registerMcpCommand } from './mcp/index.js';
 
 export { runEngine, STDIO_LLM_FALLBACK, warnNoFallbackAnswer, type EngineIo } from './engine.js';
 export { redirectConsoleToStderr } from './console-guard.js';
@@ -18,12 +20,23 @@ export {
 } from './db-check.js';
 export {
   defaultDataDir,
+  FAIL_ON_VALUES,
   RUN_EXIT_CODES,
   runCommand,
+  runExitCode,
+  type FailOn,
   type RunCommandIo,
   type RunCommandOptions,
   type RunStages,
 } from './run.js';
+export {
+  EXPORT_EXIT_CODES,
+  exportCommand,
+  registerExportCommand,
+  type ExportCommandIo,
+  type ExportCommandOptions,
+  type SpecExporter,
+} from './export.js';
 export {
   buildLlmStage,
   childEnvironment,
@@ -120,6 +133,7 @@ export function createProgram(): Command {
               // with a warning on stderr.
               confirmLlmFallback: STDIO_LLM_FALLBACK,
               onLlmFallbackTimeout: warnNoFallbackAnswer(process.stderr),
+              openApiApproval: 'answer',
               onEvent: (event, seq, runId) => {
                 runs.onEvent(event, runId);
                 // Run events are JSON-RPC notifications; each frame is one write, so frames
@@ -146,6 +160,10 @@ export function createProgram(): Command {
 
   program
     .command('run')
+    .exitOverride((error) => {
+      const code = error.exitCode === 0 ? 0 : RUN_EXIT_CODES.failed;
+      throw new CommanderError(code, error.code, error.message);
+    })
     .description(
       'discover, launch, crawl and smoke-test a project, or an app that is already running',
     )
@@ -188,6 +206,21 @@ export function createProgram(): Command {
       '--login-spec <path>',
       'JSON login page for tests that require authentication; credentials come from VERDICT_TEST_USERNAME and VERDICT_TEST_PASSWORD',
     )
+    .option(
+      '--fail-on <priority>',
+      'exit with 1 when a test of this priority or higher fails: p0 or p1',
+      'p0',
+    )
+    .option(
+      '--approve-openapi <operation>',
+      'approve this OpenAPI GET operation ("GET /path") of an attached or reused service (repeat for each)',
+      (value: string, previous: string[]) => [...previous, value],
+      [] as string[],
+    )
+    .option(
+      '--approve-openapi-all-parameterless',
+      'approve every OpenAPI GET operation without parameters of an attached or reused service',
+    )
     .option('--data-dir <dir>', 'directory holding the database and run evidence')
     .action(
       async (
@@ -206,6 +239,9 @@ export function createProgram(): Command {
           allowCloudProvider: string[];
           llm: boolean;
           loginSpec?: string;
+          failOn: string;
+          approveOpenapi: string[];
+          approveOpenapiAllParameterless?: boolean;
         },
       ) => {
         const interactive = process.stdin.isTTY;
@@ -244,6 +280,9 @@ export function createProgram(): Command {
               allowCloudProvider: options.allowCloudProvider,
               noLlm: !options.llm,
               loginSpec: options.loginSpec,
+              failOn: options.failOn,
+              approveOpenApi: options.approveOpenapi,
+              approveOpenApiParameterless: options.approveOpenapiAllParameterless === true,
             },
             {
               stdout: process.stdout,
@@ -265,6 +304,9 @@ export function createProgram(): Command {
         process.exit(code);
       },
     );
+
+  registerMcpCommand(program);
+  registerExportCommand(program, exportSpecs);
 
   const db = program.command('db').description('database tools');
   db.command('check')

@@ -1,9 +1,124 @@
-import type { RunState } from '../engine/run-state';
+import { type RunState, adaptiveKnown, adaptiveOf } from '../engine/run-state';
+import { adaptStopWord } from '../ui/adaptive';
 import { clock } from '../ui/format';
-import { type ModelRoles, PHASE_SLOTS, skipReason } from '../ui/modes';
-import { CheckIcon } from './icons';
+import { type ModelRoles, PHASE_SLOTS, modeInfo, skipReason } from '../ui/modes';
+import { CheckIcon, RefreshIcon } from './icons';
 
 type SegmentState = 'done' | 'active' | 'skipped' | 'pending';
+
+/** One bar segment: a phase, or one adaptive round. */
+export interface PhaseSegment {
+  key: string;
+  label: string;
+  /** Flex weight: the sub-budget (SPEC §3.1). */
+  weightMs: number;
+  state: SegmentState;
+  /** Time spent: the done duration, or the active time so far. */
+  spentMs: number;
+  /** The line under a skipped segment. */
+  reason: string;
+  /** Extra after the time of a done segment (`+6` specs added by an adaptive round). */
+  doneNote?: string;
+  /** Adaptive rounds use the loop glyph while active and a narrower minimum width. */
+  adaptive?: boolean;
+}
+
+/**
+ * The phase bar's segments in run order: the fixed phases, with one Adapt segment per adaptive
+ * round of the mode between Analyze and Scan (SPEC §3.1). Without a planner model the rounds
+ * collapse into one skipped Adapt segment.
+ */
+export function phaseSegments(run: RunState, elapsed: number, models?: ModelRoles): PhaseSegment[] {
+  const finished = run.status !== 'running';
+  const mode = modeInfo(run.mode);
+  const segments: PhaseSegment[] = [];
+  for (const slot of PHASE_SLOTS) {
+    const phase = run.phases[slot.phase];
+    let state: SegmentState = phase?.status ?? 'pending';
+    if (finished && state === 'pending') {
+      state = 'skipped';
+    }
+    const started = phase?.startedMs ?? 0;
+    const spentMs =
+      state === 'done'
+        ? (phase?.endedMs ?? started) - started
+        : state === 'active'
+          ? Math.max(0, elapsed - started)
+          : 0;
+    segments.push({
+      key: slot.phase,
+      label: slot.label,
+      weightMs: slot.quickBudgetMs,
+      state,
+      spentMs,
+      reason: skipReason(slot, run.mode, run.target.kind === 'attach', models),
+    });
+    if (slot.phase === 'analyzing' && mode.adaptiveRounds > 0) {
+      segments.push(...adaptSegments(run, elapsed, models));
+    }
+  }
+  return segments;
+}
+
+function adaptSegments(run: RunState, elapsed: number, models?: ModelRoles): PhaseSegment[] {
+  const mode = modeInfo(run.mode);
+  const adaptive = adaptiveOf(run);
+  const finished = run.status !== 'running';
+  const single = (state: SegmentState, reason: string): PhaseSegment[] => [
+    {
+      key: 'adapt',
+      label: 'Adapt',
+      weightMs: mode.adaptRoundMs,
+      state,
+      spentMs: 0,
+      reason,
+      adaptive: true,
+    },
+  ];
+  if (!adaptiveKnown(run)) {
+    // A stored run without round details: no claim either way.
+    return single('pending', '');
+  }
+  const word = adaptStopWord(adaptive.stop);
+  const noModel =
+    models !== undefined && !models.planner && run.phases.planning?.status === 'skipped';
+  if (adaptive.rounds.length === 0 && (adaptive.skipped || adaptive.stop !== null || noModel)) {
+    return single('skipped', `skipped · ${word ?? (noModel ? 'no model' : 'not run')}`);
+  }
+  const count = Math.max(mode.adaptiveRounds, adaptive.rounds.length);
+  const segments: PhaseSegment[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const round = adaptive.rounds[index];
+    const label = `Adapt ${String(index + 1)}`;
+    if (round === undefined) {
+      segments.push({
+        key: `adapt-${String(index + 1)}`,
+        label,
+        weightMs: mode.adaptRoundMs,
+        state: finished || adaptive.stop !== null ? 'skipped' : 'pending',
+        spentMs: 0,
+        reason: word ?? 'not run',
+        adaptive: true,
+      });
+      continue;
+    }
+    const done = round.stage === 'done';
+    const spentMs = done
+      ? (round.endedMs ?? round.startedMs) - round.startedMs
+      : Math.max(0, elapsed - round.startedMs);
+    segments.push({
+      key: `adapt-${String(round.round)}`,
+      label,
+      weightMs: mode.adaptRoundMs,
+      state: done ? 'done' : 'active',
+      spentMs,
+      reason: '',
+      ...(round.accepted === undefined ? {} : { doneNote: `+${String(round.accepted)}` }),
+      adaptive: true,
+    });
+  }
+  return segments;
+}
 
 /**
  * Phase progress: segments weighted by their sub-budget (SPEC §3.1). Done segments are full,
@@ -19,40 +134,46 @@ export function PhaseBar({
   /** Which roles have a model, for the reason under a skipped model phase. */
   models?: ModelRoles;
 }) {
-  const finished = run.status !== 'running';
+  const segments = phaseSegments(run, elapsed, models);
+  const many = segments.filter((segment) => segment.adaptive === true).length > 3;
   return (
-    <ol aria-label="Run phases" className="flex w-full gap-1.5">
-      {PHASE_SLOTS.map((slot) => {
-        const phase = run.phases[slot.phase];
-        let state: SegmentState = phase?.status ?? 'pending';
-        if (finished && state === 'pending') {
-          state = 'skipped';
-        }
-        const started = phase?.startedMs ?? 0;
-        const spent =
-          state === 'done'
-            ? (phase?.endedMs ?? started) - started
-            : state === 'active'
-              ? Math.max(0, elapsed - started)
-              : 0;
-        const fill =
-          state === 'done' ? 1 : state === 'active' ? Math.min(1, spent / slot.quickBudgetMs) : 0;
-        const reason = skipReason(slot, run.mode, run.target.kind === 'attach', models);
+    <ol aria-label="Run phases" className="flex w-full gap-1.5" data-testid="phase-bar">
+      {segments.map((segment) => {
+        const { state, spentMs: spent } = segment;
+        const budget = segment.weightMs;
+        const fill = state === 'done' ? 1 : state === 'active' ? Math.min(1, spent / budget) : 0;
         const stateWord =
           state === 'done'
-            ? `done in ${clock(spent)}`
+            ? `done in ${clock(spent)}${segment.doneNote === undefined ? '' : `, ${segment.doneNote} specs`}`
             : state === 'active'
-              ? `running, ${clock(spent)} of ${clock(slot.quickBudgetMs)}`
+              ? `running, ${clock(spent)} of ${clock(budget)}`
               : state === 'skipped'
-                ? `skipped, ${reason}`
+                ? `skipped, ${segment.reason}`
                 : 'pending';
+        // Deep has five rounds: the bar compacts so all its segments fit at 1024 px. Space goes
+        // by need: the active round is wide, done rounds show their time, pending ones a number.
+        const adaptive = segment.adaptive === true;
+        const [minWidth, grow] = !many
+          ? ['min-w-[92px]', budget]
+          : !adaptive
+            ? ['min-w-[76px]', 10]
+            : state === 'active'
+              ? ['min-w-[92px]', 12]
+              : state === 'done'
+                ? ['min-w-[40px]', 5]
+                : ['min-w-[28px]', 3];
+        const round = /^Adapt (\d+)$/.exec(segment.label)?.[1];
+        const label = many && round !== undefined && state !== 'active' ? round : segment.label;
+        const note = many ? undefined : segment.doneNote;
         return (
           <li
-            key={slot.phase}
-            className="min-w-[92px]"
-            style={{ flexGrow: slot.quickBudgetMs, flexBasis: 0 }}
-            aria-label={`${slot.label}: ${stateWord}`}
+            key={segment.key}
+            className={minWidth}
+            style={{ flexGrow: grow, flexBasis: 0 }}
+            aria-label={`${segment.label}: ${stateWord}`}
             aria-current={state === 'active' ? 'step' : undefined}
+            data-segment={segment.key}
+            data-state={state}
           >
             <div
               aria-hidden
@@ -78,18 +199,21 @@ export function PhaseBar({
                 }`}
               >
                 {state === 'done' ? <CheckIcon className="size-3 shrink-0 text-text-2" /> : null}
-                <span className="truncate">{slot.label}</span>
+                {state === 'active' && segment.adaptive === true ? (
+                  <RefreshIcon className="size-3 shrink-0 text-accent" strokeWidth={2.2} />
+                ) : null}
+                <span className="truncate">{label}</span>
               </div>
               <div
                 className={`mt-0.5 truncate font-mono text-mono tabular-nums ${state === 'active' ? 'text-text' : 'text-text-3'}`}
               >
                 {state === 'done'
-                  ? clock(spent)
+                  ? `${clock(spent)}${note === undefined ? '' : ` · ${note}`}`
                   : state === 'active'
-                    ? `${clock(spent)} / ${clock(slot.quickBudgetMs)}`
+                    ? `${clock(spent)} / ${clock(budget)}`
                     : state === 'skipped'
-                      ? reason
-                      : ' '}
+                      ? segment.reason
+                      : ' '}
               </div>
             </div>
           </li>

@@ -59,6 +59,10 @@ export interface PhaseBudgets {
   readonly generateMs: number;
   /** ANALYZING (Phase 3). */
   readonly analyzeMs: number;
+  /** Locating and parsing OpenAPI documents (SPEC §9.4); approvals wait on the run budget. */
+  readonly openapiMs: number;
+  /** Visual captures and comparisons of kept pages (SPEC §9.5). */
+  readonly visualMs: number;
   /** Time reserved after the deadline-bound work for teardown and the report. */
   readonly reportMs: number;
 }
@@ -72,6 +76,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     planMs: 45_000,
     generateMs: 60_000,
     analyzeMs: 45_000,
+    openapiMs: 15_000,
+    visualMs: 30_000,
     reportMs: 10_000,
   },
   standard: {
@@ -82,6 +88,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     planMs: 60_000,
     generateMs: 180_000,
     analyzeMs: 120_000,
+    openapiMs: 20_000,
+    visualMs: 60_000,
     reportMs: 15_000,
   },
   deep: {
@@ -92,6 +100,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     planMs: 90_000,
     generateMs: 300_000,
     analyzeMs: 300_000,
+    openapiMs: 30_000,
+    visualMs: 120_000,
     reportMs: 30_000,
   },
 };

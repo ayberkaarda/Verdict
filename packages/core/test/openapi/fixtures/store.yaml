@@ -1,0 +1,123 @@
+openapi: 3.0.3
+info:
+  title: Store
+  version: 1.0.0
+paths:
+  /api/items:
+    get:
+      operationId: listItems
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer }
+      responses:
+        '200':
+          description: All items
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Item' }
+    post:
+      operationId: createItem
+      responses:
+        '201': { description: Created }
+  /api/items/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ItemId'
+    get:
+      operationId: getItem
+      responses:
+        '200':
+          description: One item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '404': { description: Missing }
+    delete:
+      operationId: deleteItem
+      responses:
+        '204': { description: Deleted }
+  /api/search:
+    get:
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, default: blue pen }
+      responses:
+        '200':
+          description: Results
+          content:
+            application/vnd.store+json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Item' }
+  /api/secure:
+    get:
+      parameters:
+        - name: X-Token
+          in: header
+          required: true
+          example: abc
+      responses:
+        '200': { description: ok }
+  /api/orders/{orderId}:
+    get:
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: ok }
+  /api/tree:
+    get:
+      responses:
+        '200':
+          description: A recursive structure
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Node' }
+  /api/text:
+    get:
+      responses:
+        '200':
+          description: Plain text
+          content:
+            text/plain:
+              schema: { type: string }
+  /api/created:
+    get:
+      responses:
+        '201':
+          description: Odd but documented
+        default:
+          description: Anything else
+  /api/nothing:
+    get:
+      responses:
+        default: { description: Only a default }
+components:
+  parameters:
+    ItemId:
+      name: id
+      in: path
+      required: true
+      schema: { type: integer, example: 7 }
+  schemas:
+    Item:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        note: { type: string, nullable: true }
+    Node:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        children:
+          type: array
+          items: { $ref: '#/components/schemas/Node' }

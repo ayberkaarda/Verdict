@@ -23,6 +23,7 @@ const EXPECTED_TABLES = [
   'evidence',
   'findings',
   'locator_fingerprints',
+  'openapi_approvals',
   'pages',
   'projects',
   'run_events',

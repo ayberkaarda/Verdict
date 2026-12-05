@@ -7,11 +7,15 @@
  * change to this file only. The enums already come from the shared domain model.
  */
 import type {
+  AdaptiveSummary,
   EndpointLocality,
   FindingCategory,
   FindingSource,
   LlmRole,
   LogLevel,
+  OpenApiApprovalRequest,
+  OpenApiChecklistEntry,
+  OpenApiSummary,
   PatchStatus,
   PhaseEventStatus,
   RunMode,
@@ -20,14 +24,19 @@ import type {
   Severity,
   TestPriority,
   TestResultStatus,
+  VisualSummary,
 } from '@verdict/shared';
 
 export type {
+  AdaptiveSummary,
   EndpointLocality,
   FindingCategory,
   FindingSource,
   LlmRole,
   LogLevel,
+  OpenApiApprovalRequest,
+  OpenApiChecklistEntry,
+  OpenApiSummary,
   PatchStatus,
   PhaseEventStatus,
   RunMode,
@@ -36,6 +45,7 @@ export type {
   Severity,
   TestPriority,
   TestResultStatus,
+  VisualSummary,
 };
 
 /** What a run is pointed at (SPEC §4.6). */
@@ -158,6 +168,12 @@ export interface RunSummary {
   llm?: RunLlmInfo | undefined;
   /** Findings in the order they were reported, with their locations (absent from older producers). */
   findings?: FindingSummary[] | undefined;
+  /** ADAPTING rounds; absent from Quick runs and older producers. */
+  adaptive?: AdaptiveSummary | undefined;
+  /** OpenAPI smoke; absent when no document was found. */
+  openapi?: OpenApiSummary | undefined;
+  /** Visual regression of kept pages; absent when the run had none to check. */
+  visual?: VisualSummary | undefined;
 }
 
 /** The typed event bus of a run (SPEC §3.6). `llm_token` does not occur without a model. */
@@ -170,7 +186,13 @@ export type RunEvent =
       /** On `planning` events: the run's LLM roles, the cloud badge, and why it is skipped. */
       llm?: RunLlmInfo | undefined;
     }
-  | { type: 'log'; level: LogLevel; message: string }
+  | {
+      type: 'log';
+      level: LogLevel;
+      message: string;
+      /** An OpenAPI approval request: the run waits for the answer while tests keep running. */
+      openapiApproval?: OpenApiApprovalRequest | undefined;
+    }
   | {
       type: 'service_status';
       service: string;

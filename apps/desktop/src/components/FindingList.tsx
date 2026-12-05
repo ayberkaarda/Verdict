@@ -81,10 +81,13 @@ function sourceCounts(rows: readonly FindingRow[]): string {
 export function FindingList({
   rows,
   onOpen,
+  onOpenFinding,
   className,
 }: {
   rows: readonly FindingRow[];
   onOpen: (resultId: string) => void;
+  /** Opens a finding owned by a page (a visual change), which has no result. */
+  onOpenFinding?: (findingId: string) => void;
   className?: string;
 }) {
   const titleId = useId();
@@ -107,7 +110,8 @@ export function FindingList({
       ) : (
         <ul data-testid="finding-list">
           {rows.map((row) => {
-            const opens = row.resultId !== null;
+            const pageOwned = row.resultId === null && row.source === 'visual';
+            const opens = row.resultId !== null || (pageOwned && onOpenFinding !== undefined);
             return (
               <li
                 key={row.id}
@@ -120,8 +124,13 @@ export function FindingList({
                     <button
                       type="button"
                       onClick={() => {
-                        onOpen(row.resultId ?? '');
+                        if (row.resultId !== null) {
+                          onOpen(row.resultId);
+                        } else {
+                          onOpenFinding?.(row.id);
+                        }
                       }}
+                      data-testid={pageOwned ? 'open-page-finding' : undefined}
                       className="block max-w-full truncate text-left text-text after:absolute after:inset-0 after:content-['']"
                     >
                       {row.title}

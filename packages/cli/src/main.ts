@@ -5,8 +5,14 @@ import { redirectConsoleToStderr } from './console-guard.js';
 const argv = process.argv.slice(2);
 const args = argv[0] === '--' ? argv.slice(1) : argv;
 
-// In engine mode stdout is the protocol channel: guard it before any dependency is loaded.
-if (args[0] === 'engine') redirectConsoleToStderr();
+// In engine and MCP mode stdout is the protocol channel: guard it before any dependency loads.
+if (args[0] === 'engine' || args[0] === 'mcp') redirectConsoleToStderr();
 
 const { createProgram } = await import('./index.js');
-await createProgram().parseAsync(args, { from: 'user' });
+try {
+  await createProgram().parseAsync(args, { from: 'user' });
+} catch (error) {
+  const { CommanderError } = await import('commander');
+  if (!(error instanceof CommanderError)) throw error;
+  process.exitCode = error.exitCode;
+}

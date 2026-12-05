@@ -1,6 +1,6 @@
 {
   "fixture": "next-app",
-  "date": "2026-12-04",
+  "date": "2026-12-05",
   "ok": true,
   "error": null,
   "runStatus": "completed",
@@ -16,17 +16,74 @@
     "missed": [],
     "falsePositives": []
   },
-  "times": {
-    "totalMs": 12958,
-    "firstDiagnosticMs": 23,
-    "phaseMs": {
-      "discovering": 20,
-      "starting_app": 2499,
-      "crawling": 5424,
-      "running": 8544,
-      "reporting": 230
+  "bugs": [
+    {
+      "id": "next-page-error-crash",
+      "kind": "page_error",
+      "detected": true,
+      "sources": [
+        "smoke",
+        "runner"
+      ],
+      "patchStatus": "none",
+      "critic": null,
+      "location": null
     },
-    "wallMs": 14189
+    {
+      "id": "next-server-error-orders",
+      "kind": "server_error",
+      "detected": true,
+      "sources": [
+        "smoke",
+        "runner"
+      ],
+      "patchStatus": "none",
+      "critic": null,
+      "location": null
+    },
+    {
+      "id": "next-broken-link-spring-sale",
+      "kind": "broken_link",
+      "detected": true,
+      "sources": [
+        "smoke"
+      ],
+      "patchStatus": null,
+      "critic": null,
+      "location": null
+    },
+    {
+      "id": "next-a11y-about",
+      "kind": "a11y",
+      "detected": true,
+      "sources": [
+        "other"
+      ],
+      "patchStatus": "none",
+      "critic": null,
+      "location": null
+    }
+  ],
+  "findings": {
+    "total": 4,
+    "bySource": {
+      "scanner": 1,
+      "runner": 3
+    },
+    "catalogShare": null
+  },
+  "times": {
+    "totalMs": 16896,
+    "firstDiagnosticMs": 27,
+    "phaseMs": {
+      "discovering": 24,
+      "starting_app": 2064,
+      "crawling": 5449,
+      "running": 12674,
+      "analyzing": 37,
+      "reporting": 360
+    },
+    "wallMs": 18407
   },
   "eventTail": []
 }
