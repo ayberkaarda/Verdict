@@ -1,11 +1,51 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { createEngineHandlers } from '@verdict/core';
 import { CLI_VERSION, createProgram } from '@verdict/cli';
+import * as consoleGuard from '../src/console-guard.js';
+
+vi.mock('@verdict/core', async (importOriginal) => {
+  const core = await importOriginal<typeof import('@verdict/core')>();
+  return { ...core, createEngineHandlers: vi.fn(core.createEngineHandlers) };
+});
+
+vi.mock('../src/engine.js', async (importOriginal) => {
+  const engine = await importOriginal<typeof import('../src/engine.js')>();
+  return { ...engine, runEngine: () => Promise.reject(new Error('stop stdio test')) };
+});
 
 describe('@verdict/cli', () => {
   it('exposes the version', () => {
     const program = createProgram();
     expect(program.name()).toBe('verdict');
     expect(program.version()).toBe(CLI_VERSION);
+  });
+
+  it('registers desktop stdio with OpenAPI answer mode', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verdict-stdio-options-'));
+    const redirect = vi.spyOn(consoleGuard, 'redirectConsoleToStderr').mockImplementation(() => undefined);
+    const signals = ['SIGINT', 'SIGTERM'] as const;
+    const savedListeners = new Set(signals.flatMap((signal) => process.listeners(signal)));
+    try {
+      await expect(
+        createProgram().parseAsync(['engine', '--stdio', '--data-dir', dir], { from: 'user' }),
+      ).rejects.toThrow('stop stdio test');
+      expect(createEngineHandlers).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runs: expect.objectContaining({ openApiApproval: 'answer' }) as unknown,
+        }),
+      );
+    } finally {
+      redirect.mockRestore();
+      for (const signal of signals) {
+        for (const listener of process.listeners(signal)) {
+          if (!savedListeners.has(listener)) process.removeListener(signal, listener);
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

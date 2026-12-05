@@ -168,6 +168,18 @@ describe('built CLI process', () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
+  it.skipIf(!built)(
+    'returns exit 2 for malformed run arguments',
+    async () => {
+      for (const args of [['--mode', 'invalid'], ['--attach'], ['extra', 'argument'], ['--unknown']]) {
+        const result = await runCli(['run', ...args], '');
+        expect(result.code).toBe(2);
+        expect(result.stderr).toContain('error:');
+      }
+    },
+    30_000,
+  );
+
   // Spawns child processes; CI runners need more than the 5 s default.
   it.skipIf(!built)(
     'exits 0 on stdin EOF and prints only frames',
