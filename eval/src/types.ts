@@ -2,7 +2,7 @@ export const BUG_KINDS = ['page_error', 'server_error', 'broken_link', 'a11y'] a
 export type BugKind = (typeof BUG_KINDS)[number];
 
 /** Kinds that only appear in scenario-only manifest entries. */
-export const SCENARIO_KINDS = ['connection', 'flaky', 'heal'] as const;
+export const SCENARIO_KINDS = ['connection', 'flaky', 'heal', 'visual', 'schema_mismatch'] as const;
 export type ManifestKind = BugKind | (typeof SCENARIO_KINDS)[number];
 
 export interface ExpectedLocation {

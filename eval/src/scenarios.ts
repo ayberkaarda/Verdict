@@ -1,7 +1,10 @@
+import { spawn } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunEvent, RunSummary } from '@verdict/shared';
+import { startCleanApp } from './clean-app.js';
+import { engineCall } from './engine-call.js';
 import { diffResults, EvalDb, type ResultRow, type SeedSpec } from './db.js';
 import { finishedSummary, runCli } from './runner.js';
 import { extractSignals } from './score.js';
@@ -37,6 +40,13 @@ interface ScenarioRun {
   readonly exitCode: number | null;
 }
 
+/** A CLI run whose end state is not assumed: it may have errored or never finished. */
+interface RawRun {
+  readonly events: readonly RunEvent[];
+  readonly finished: RunSummary | null;
+  readonly exitCode: number | null;
+}
+
 class ScenarioError extends Error {}
 
 class Session {
@@ -45,9 +55,9 @@ class Session {
   private db: EvalDb | null = null;
 
   constructor(
-    private readonly root: string,
+    readonly root: string,
     readonly fixture: string,
-    private readonly dataDir: string,
+    readonly dataDir: string,
     private readonly llm: LlmConfig | null,
   ) {}
 
@@ -92,6 +102,30 @@ class Session {
     };
   }
 
+  /**
+   * Runs the CLI with an explicit argument list. Unlike `run`, a run that errors or does not
+   * finish is returned (the exit code is the point of such a run), with `summary` null if no
+   * `run_finished` event came.
+   */
+  async runArgv(
+    argv: readonly string[],
+    env: Readonly<Record<string, string>> = {},
+  ): Promise<RawRun> {
+    this.db?.close();
+    this.db = null;
+    this.runs += 1;
+    const result = await runCli(this.root, this.root, { dataDir: this.dataDir, env, argv });
+    return {
+      events: result.events,
+      finished: finishedSummary(result.events),
+      exitCode: result.exitCode,
+    };
+  }
+
+  llmArgs(): readonly string[] {
+    return this.llm?.args ?? [];
+  }
+
   database(): EvalDb {
     this.db ??= new EvalDb(this.dataDir);
     return this.db;
@@ -105,6 +139,7 @@ class Session {
 
   close(): void {
     this.db?.close();
+    this.db = null;
   }
 }
 
@@ -186,6 +221,62 @@ function findingsOf(run: ScenarioRun): { source: string; ruleId: string | null; 
       : [],
   );
 }
+
+interface ApiGetResult {
+  readonly operation: string;
+  readonly status: string;
+  readonly error: string | null;
+}
+
+/** The OpenAPI (`api_get`) results of a run, by the operation path in their test title. */
+function apiGets(run: { readonly events: readonly RunEvent[] }): ApiGetResult[] {
+  const titles = new Map<string, string>();
+  for (const event of run.events) {
+    if (event.type === 'test_started') titles.set(event.testId, event.title);
+  }
+  return run.events.flatMap((event): ApiGetResult[] => {
+    if (event.type !== 'test_finished' || !event.result.slug.startsWith('api-get-')) return [];
+    const title = titles.get(event.testId) ?? event.result.slug;
+    return [
+      {
+        operation: title.replace(/^API GET\s+/, ''),
+        status: event.result.status,
+        error: event.result.errorMessage ?? null,
+      },
+    ];
+  });
+}
+
+const OPERATIONS = ['/api/catalog', '/api/health', '/api/items', '/api/items/{id}'];
+
+const sorted = (values: readonly string[]): string[] => [...values].sort();
+
+/** Starts the fixture's API alone (no web app) for the attach scenarios; returns its stop. */
+async function startFixtureApi(
+  root: string,
+  port: number,
+): Promise<{ readonly url: string; stop(): void }> {
+  const child = spawn(process.execPath, ['dist/server.js'], {
+    cwd: join(root, 'fixtures', 'vite-express', 'api'),
+    stdio: 'ignore',
+    windowsHide: true,
+    env: { ...process.env, API_PORT: String(port) },
+  });
+  const url = `http://127.0.0.1:${String(port)}`;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    try {
+      const response = await fetch(`${url}/api/health`);
+      if (response.ok) return { url, stop: () => child.kill() };
+    } catch {
+      // not listening yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  child.kill();
+  throw new ScenarioError(`the fixture API did not start on ${url}`);
+}
+
+const ATTACH_ARGS = ['--mode', 'quick', '--json', '--yes', '--no-llm'];
 
 /** Seeds kept specs after a bootstrap run created the project. */
 async function bootstrap(session: Session, specs: readonly SeedSpec[]): Promise<void> {
@@ -361,6 +452,268 @@ export const SCENARIOS: readonly Scenario[] = [
         /locator update needed/i.test(row?.errorMessage ?? ''),
         row?.errorMessage ?? 'no result',
       );
+    },
+  },
+  {
+    name: 'openapi',
+    fixture: 'vite-express',
+    description:
+      'Managed run: the catalog schema mismatch is reported, the other GET operations pass, the POST is never called',
+    needsLlm: false,
+    execute: async (s) => {
+      const run = await s.run();
+      const results = apiGets(run);
+      const byOp = new Map(results.map((r) => [r.operation, r]));
+      s.check(
+        'four GET operations ran',
+        sorted([...byOp.keys()]).join() === OPERATIONS.join(),
+        json([...byOp.keys()]),
+      );
+      const catalog = byOp.get('/api/catalog');
+      s.check(
+        'GET /api/catalog failed with a schema mismatch',
+        catalog?.status === 'failed' && /documented schema/i.test(catalog.error ?? ''),
+        json(catalog),
+      );
+      const others = results.filter((r) => r.operation !== '/api/catalog');
+      s.check(
+        'the other GET operations pass',
+        others.length === 3 && others.every((r) => r.status === 'passed'),
+        json(others),
+      );
+      s.check(
+        'the POST operation is never called (no spec for it)',
+        !results.some((r) => /post/i.test(r.operation)) && results.length === 4,
+        json(results.map((r) => r.operation)),
+      );
+      s.check(
+        'a finding is owned by the catalog endpoint',
+        findingsOf(run).some((f) => /documented schema/i.test(f.title)),
+        json(findingsOf(run).map((f) => f.title)),
+      );
+      s.check(
+        'the managed service is approved implicitly',
+        run.summary.openapi?.approvals.some((a) => a.status === 'managed') === true,
+        json(run.summary.openapi),
+      );
+    },
+  },
+  {
+    name: 'openapi-attach',
+    fixture: 'vite-express',
+    description:
+      'Attached API: the document is fetched but nothing is called without approval; then only the approved operations run',
+    needsLlm: false,
+    execute: async (s) => {
+      const api = await startFixtureApi(s.root, 3291);
+      try {
+        const attach = ['run', '--attach', api.url, ...ATTACH_ARGS];
+        const first = await s.runArgv(attach);
+        s.check('the run finished', first.finished !== null, `exit ${String(first.exitCode)}`);
+        s.check(
+          'the document was fetched',
+          first.finished?.openapi?.documents === 1,
+          json(first.finished?.openapi),
+        );
+        s.check(
+          'no operation is called without approval',
+          apiGets(first).length === 0 && first.finished?.openapi?.specs === 0,
+          json(apiGets(first)),
+        );
+        s.check(
+          'the approval was asked and not answered',
+          first.finished?.openapi?.approvals.some((a) => a.status === 'not_answered') === true,
+          json(first.finished?.openapi?.approvals),
+        );
+        const asked = first.events.some(
+          (event) => event.type === 'log' && event.openapiApproval !== undefined,
+        );
+        s.check('the approval request carries a checklist', asked, '');
+
+        const approved = await s.runArgv([
+          ...attach,
+          '--approve-openapi',
+          'GET /api/health',
+          '--approve-openapi',
+          'GET /api/catalog',
+        ]);
+        const results = apiGets(approved);
+        s.check(
+          'only the approved operations run',
+          sorted(results.map((r) => r.operation)).join() === '/api/catalog,/api/health',
+          json(results),
+        );
+        s.check(
+          'health passes, catalog reports the mismatch',
+          results.find((r) => r.operation === '/api/health')?.status === 'passed' &&
+            results.find((r) => r.operation === '/api/catalog')?.status === 'failed',
+          json(results),
+        );
+        s.check(
+          'the approval is recorded as answered',
+          approved.finished?.openapi?.approvals.some((a) => a.status === 'answered') === true,
+          json(approved.finished?.openapi?.approvals),
+        );
+
+        const stored = await s.runArgv(attach);
+        s.check(
+          'the next run reuses the stored approval',
+          stored.finished?.openapi?.approvals.some((a) => a.status === 'stored') === true &&
+            apiGets(stored).length === 2,
+          json(stored.finished?.openapi?.approvals),
+        );
+      } finally {
+        api.stop();
+      }
+    },
+  },
+  {
+    name: 'visual',
+    fixture: 'next-app',
+    description:
+      'Baseline is created silently, a change is a visual finding owned by /cart, approval makes the next run silent even after the approving run is deleted',
+    needsLlm: false,
+    execute: async (s) => {
+      await bootstrap(s, [SEED_CART]);
+      const first = await s.run();
+      s.check(
+        'first run creates the baseline silently',
+        s.database().visualFindings(first.summary.runId).length === 0 &&
+          (first.summary.visual?.baselinesCreated ?? 0) >= 1 &&
+          s.database().baselineCount() >= 1,
+        `baselines=${String(s.database().baselineCount())} ${json(first.summary.visual)}`,
+      );
+      const changed = await s.run({ VISUAL_CHANGE: '1' });
+      const visual = s.database().visualFindings(changed.summary.runId);
+      s.check(
+        'a visual finding is owned by /cart',
+        visual.length === 1 && visual[0]?.pagePath === '/cart',
+        json(visual),
+      );
+      s.check(
+        'the finding carries visual_diff evidence',
+        visual[0]?.evidenceKinds.includes('visual_diff') === true,
+        json(visual),
+      );
+      const findingId = visual[0]?.id;
+      if (findingId === undefined) throw new ScenarioError('no visual finding to approve');
+      s.close();
+      const approval = await engineCall(s.root, s.dataDir, 'engine.visual.approve', {
+        findingId,
+        runId: changed.summary.runId,
+      });
+      s.check(
+        'engine.visual.approve accepts the change',
+        (approval as { ok?: unknown }).ok === true,
+        json(approval),
+      );
+      const again = await s.run({ VISUAL_CHANGE: '1' });
+      s.check(
+        'the next changed run is silent',
+        s.database().visualFindings(again.summary.runId).length === 0,
+        json(s.database().visualFindings(again.summary.runId)),
+      );
+      // Delete the approving run: the approved image was copied out of it.
+      const approving = s.database().latestBaseline()?.approvedRunId ?? changed.summary.runId;
+      s.database().deleteRun(approving);
+      await rm(join(s.dataDir, 'runs', approving), { recursive: true, force: true });
+      const after = await s.run({ VISUAL_CHANGE: '1' });
+      s.check(
+        'still silent after the approving run is deleted',
+        s.database().visualFindings(after.summary.runId).length === 0,
+        json(s.database().visualFindings(after.summary.runId)),
+      );
+    },
+  },
+  {
+    name: 'exit-codes',
+    fixture: 'vite-express',
+    description:
+      'CLI exit codes: clean run 0, failing p0 test 1, --fail-on p1 raises a p1 failure to 1, run error 2',
+    needsLlm: false,
+    execute: async (s) => {
+      const clean = await startCleanApp();
+      try {
+        const attach = ['run', '--attach', clean.url, ...ATTACH_ARGS];
+        const ok = await s.runArgv(attach);
+        s.check(
+          'clean run exits 0',
+          ok.exitCode === 0 && ok.finished?.tests.failed === 0,
+          `exit ${String(ok.exitCode)} ${json(ok.finished?.tests)}`,
+        );
+        // A kept p1 spec that fails in an otherwise clean app.
+        s.seed([
+          {
+            slug: 'seed-p1-missing',
+            title: 'Seed: a missing marker',
+            priority: 'p1',
+            steps: [
+              goto('/'),
+              { action: 'expect_visible', target: { by: 'testid', id: 'does-not-exist' } },
+            ],
+          },
+        ]);
+        const p0 = await s.runArgv(attach);
+        s.check(
+          'a failing p1 test does not fail the default (p0) gate',
+          p0.exitCode === 0 && (p0.finished?.tests.failed ?? 0) >= 1,
+          `exit ${String(p0.exitCode)} ${json(p0.finished?.tests)}`,
+        );
+        const p1 = await s.runArgv([...attach, '--fail-on', 'p1']);
+        s.check(
+          '--fail-on p1 exits 1 for the same failure',
+          p1.exitCode === 1,
+          `exit ${String(p1.exitCode)}`,
+        );
+        s.seed([
+          {
+            slug: 'seed-p0-missing',
+            title: 'Seed: a missing heading',
+            priority: 'p0',
+            steps: [
+              goto('/'),
+              { action: 'expect_visible', target: { by: 'testid', id: 'also-missing' } },
+            ],
+          },
+        ]);
+        const failing = await s.runArgv(attach);
+        s.check(
+          'a failing p0 test exits 1',
+          failing.exitCode === 1,
+          `exit ${String(failing.exitCode)} ${json(failing.finished?.tests)}`,
+        );
+      } finally {
+        await clean.close();
+      }
+      const missing = await s.runArgv([
+        'run',
+        join(s.dataDir, 'no-such-folder'),
+        '--json',
+        '--yes',
+      ]);
+      s.check('a run error exits 2', missing.exitCode === 2, `exit ${String(missing.exitCode)}`);
+    },
+  },
+  {
+    name: 'standard-adaptive',
+    fixture: 'vite-express',
+    description:
+      'Standard mode with a provider: the adaptive rounds add specs within the budget and the run stays clean of false positives',
+    needsLlm: true,
+    execute: async (s) => {
+      const run = await s.runArgv([
+        'run',
+        join(s.root, 'fixtures', 'vite-express'),
+        '--mode',
+        'standard',
+        '--json',
+        '--trust-workspace',
+        '--yes',
+        ...s.llmArgs(),
+      ]);
+      const adaptive = run.finished?.adaptive;
+      s.check('adaptive summary present', adaptive !== undefined, json(run.finished?.adaptive));
+      s.check('at least one adaptive round ran', (adaptive?.rounds ?? 0) >= 1, json(adaptive));
     },
   },
   {

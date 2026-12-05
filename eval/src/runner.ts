@@ -21,6 +21,11 @@ export interface RunOptions {
   readonly env?: Readonly<Record<string, string>>;
   /** Extra CLI arguments (for example `--planner`). */
   readonly args?: readonly string[];
+  /**
+   * The complete CLI argument list after the entry point (for example `run --attach <url>`); the
+   * data directory is still appended. Replaces the default `run <fixture> ...` arguments.
+   */
+  readonly argv?: readonly string[];
 }
 
 /** Runs the built CLI against a fixture and collects its NDJSON event stream. */
@@ -39,16 +44,18 @@ export async function runCli(
       process.execPath,
       [
         join(root, 'packages', 'cli', 'dist', 'main.js'),
-        'run',
-        fixtureDir,
-        '--mode',
-        'quick',
-        '--json',
-        '--trust-workspace',
-        '--yes',
+        ...(options.argv ?? [
+          'run',
+          fixtureDir,
+          '--mode',
+          'quick',
+          '--json',
+          '--trust-workspace',
+          '--yes',
+          ...(options.args ?? []),
+        ]),
         '--data-dir',
         dataDir,
-        ...(options.args ?? []),
       ],
       {
         cwd: root,
