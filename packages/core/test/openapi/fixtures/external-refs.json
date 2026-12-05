@@ -1,0 +1,63 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "External references", "version": "1.0.0" },
+  "paths": {
+    "/api/file-ref": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Schema in a file outside the workspace",
+            "content": { "application/json": { "schema": { "$ref": "__FILE_REF__" } } }
+          }
+        }
+      }
+    },
+    "/api/relative-ref": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Schema in a relative file that climbs out of the workspace",
+            "content": {
+              "application/json": { "schema": { "$ref": "../../../../outside-sentinel.json" } }
+            }
+          }
+        }
+      }
+    },
+    "/api/url-ref": {
+      "get": {
+        "parameters": [{ "$ref": "__URL_REF__/parameters.json#/id" }],
+        "responses": {
+          "200": {
+            "description": "Schema behind a URL",
+            "content": { "application/json": { "schema": { "$ref": "__URL_REF__/schema.json" } } }
+          }
+        }
+      }
+    },
+    "/api/mixed": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "An internal schema with an external property",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Mixed" } }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Mixed": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "integer" },
+          "extra": { "$ref": "__URL_REF__/extra.json" }
+        }
+      }
+    }
+  }
+}
