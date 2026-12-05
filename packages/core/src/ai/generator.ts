@@ -25,7 +25,7 @@ import {
   type PlanningContext,
   type TestPlan,
 } from './planner.js';
-import { PromptRegistry } from './prompts/registry.js';
+import { PromptRegistry, type PromptName } from './prompts/registry.js';
 import type { ChatMessage } from './provider.js';
 import { StreamingJsonParser } from './streaming-json-parser.js';
 
@@ -60,7 +60,29 @@ export interface GenerateOptions extends LlmCallContext {
    * specs, after the ones accepted in this call, so new specs do not duplicate them.
    */
   readonly existing?: readonly SpecIdentity[];
+  /**
+   * The prompt pair of the call; default the generator's own. ADAPTING (SPEC §4.7) sends its
+   * follow-up request through {@link ADAPTIVE_PROMPTS} with the same variables.
+   */
+  readonly prompts?: GeneratorPrompts;
 }
+
+/** A system and user template pair rendered with the generator's variables. */
+export interface GeneratorPrompts {
+  readonly system: PromptName;
+  readonly user: PromptName;
+}
+
+export const GENERATOR_PROMPTS: GeneratorPrompts = {
+  system: 'generator.system',
+  user: 'generator.user',
+};
+
+/** The adaptive follow-up request: the plan is the round's focus areas (SPEC §4.7). */
+export const ADAPTIVE_PROMPTS: GeneratorPrompts = {
+  system: 'adaptive.system',
+  user: 'adaptive.user',
+};
 
 export interface GenerateResult {
   /** Elements the incremental parser emitted, across attempts. */
@@ -105,7 +127,12 @@ export class SpecGenerator {
 
   /** The prompt hash recorded in `ai_runs` for generate calls. */
   get promptHash(): string {
-    return promptPairHash(this.registry, 'generator.system', 'generator.user');
+    return this.promptHashOf(GENERATOR_PROMPTS);
+  }
+
+  /** The prompt hash of a call with `prompts`. */
+  promptHashOf(prompts: GeneratorPrompts): string {
+    return promptPairHash(this.registry, prompts.system, prompts.user);
   }
 
   /**
@@ -114,22 +141,23 @@ export class SpecGenerator {
    * before this call's accepted ones), and only then the plan.
    */
   messages(
-    options: Pick<GenerateOptions, 'context' | 'plan' | 'maxInputTokens'>,
+    options: Pick<GenerateOptions, 'context' | 'plan' | 'maxInputTokens' | 'prompts'>,
     redactor: Redactor,
     existing: readonly { readonly slug: string; readonly title: string }[],
   ): ChatMessage[] {
     const maxInputTokens = options.maxInputTokens ?? DEFAULT_MAX_INPUT_TOKENS;
     const { context } = options;
+    const prompts = options.prompts ?? GENERATOR_PROMPTS;
     const entries = existing.map(({ slug, title }) => ({ slug, title }));
     const render = (
       tests: readonly TestPlan['tests'][number][],
       titles: readonly { readonly slug: string; readonly title: string }[],
       inventory: string,
     ): ChatMessage[] => [
-      { role: 'system', content: this.registry.render('generator.system', {}) },
+      { role: 'system', content: this.registry.render(prompts.system, {}) },
       {
         role: 'user',
-        content: this.registry.render('generator.user', {
+        content: this.registry.render(prompts.user, {
           mode: context.mode,
           maxTests: context.maxTests,
           projectContent: inventory,
@@ -203,7 +231,7 @@ export class SpecGenerator {
         schemaName: 'verdict_generate',
         schema: SpecBatchSchema,
         messages: this.messages(options, options.redactor, existingSpecs(accepted, options)),
-        promptHash: this.promptHash,
+        promptHash: this.promptHashOf(options.prompts ?? GENERATOR_PROMPTS),
         maxOutputTokens: generateMaxOutputTokens(maxTests - accepted.length),
         retryOf,
         stop: stop.signal,
