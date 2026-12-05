@@ -19,6 +19,7 @@ export {
   type EngineHandlers,
   type LlmFallbackRequest,
 } from './engine/handlers.js';
+export * from './engine/grant-scope.js';
 export * from './db/mappers/index.js';
 
 export {
@@ -58,3 +59,6 @@ export * from './trust/index.js';
 export * from './ai/index.js';
 export * from './auth/index.js';
 export * from './memory/index.js';
+export * from './openapi/index.js';
+export * from './visual/index.js';
+export * from './export/index.js';
