@@ -29,6 +29,16 @@ export interface RunBackend {
    * stops the run. Resolves `false` when the run was not waiting for an answer.
    */
   answerLlmFallback(runId: string, proceed: boolean): Promise<boolean>;
+  /**
+   * Answers a run's OpenAPI approval request (SPEC §9.4): the approved `GET /path` keys of
+   * `origin`, stored for the project, or `null` to skip them for this run (asked again next run).
+   * Resolves `false` when the run no longer waits for that origin.
+   */
+  answerOpenApiApproval(
+    runId: string,
+    origin: string,
+    operations: readonly string[] | null,
+  ): Promise<boolean>;
   /** Subscribes to run events of every run; returns the unsubscribe function. */
   onRunEvent(handler: (envelope: RunEventEnvelope) => void): () => void;
 }
@@ -91,6 +101,14 @@ export function createEngineBackend(): RunBackend {
     },
     async answerLlmFallback(runId, proceed) {
       const { accepted } = await engineCall('engine.run.llmFallback.answer', { runId, proceed });
+      return accepted;
+    },
+    async answerOpenApiApproval(runId, origin, operations) {
+      const { accepted } = await engineCall('engine.run.openapiApproval.answer', {
+        runId,
+        origin,
+        operations: operations === null ? null : [...operations],
+      });
       return accepted;
     },
     onRunEvent(handler) {

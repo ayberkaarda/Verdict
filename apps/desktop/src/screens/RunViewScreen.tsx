@@ -1,13 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { answerLlmFallback, errorMessage, useBackend } from '../app/backend';
 import { useHistoryBackend } from '../app/history';
 import { useNav } from '../app/nav';
+import { AdaptiveRoundsPanel } from '../components/AdaptiveRoundsPanel';
 import { Button } from '../components/Button';
 import { FindingList, findingRows } from '../components/FindingList';
 import { HealthPanel } from '../components/HealthPanel';
 import { BackIcon, PlayIcon, StopIcon } from '../components/icons';
 import { LiveLog } from '../components/LiveLog';
 import { LlmFallbackDialog } from '../components/LlmFallbackDialog';
+import { OpenApiApprovalDialog } from '../components/OpenApiApprovalDialog';
 import { PhaseBar } from '../components/PhaseBar';
 import { ServiceChip, StatusChip, Tag } from '../components/primitives';
 import { LocalityBadge } from '../components/ProviderBadges';
@@ -18,6 +20,8 @@ import {
   endReason,
   llmCallsUsed,
   llmFallbackMessage,
+  openapiDocumentFor,
+  openapiOf,
   projectNameOf,
 } from '../engine/run-state';
 import { useProviders } from '../engine/providers-store';
@@ -25,6 +29,15 @@ import { useRunStore } from '../engine/run-store';
 import { clock, runLabel, wallTime } from '../ui/format';
 import { resultsByTestId, runStateFromDetail } from '../ui/history-view';
 import { modeInfo } from '../ui/modes';
+import {
+  type AnswerOutcome,
+  type OpenApiAnswerState,
+  answerError,
+  beginAnswer,
+  initialAnswerState,
+  openRequest,
+  settleAnswer,
+} from '../ui/openapi-answer';
 import { ROLE_INFO } from '../ui/providers';
 import type { DisplayStatus } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
@@ -109,6 +122,40 @@ function NoRun() {
   );
 }
 
+function originOf(value: string): string {
+  return URL.canParse(value) ? new URL(value).origin : value;
+}
+
+/** `api · reused`: the service an origin belongs to, for the approval dialog. */
+function serviceTagFor(run: RunState, origin: string): string {
+  const attach = run.target.kind === 'attach';
+  const service = run.services.find(
+    (entry) => entry.url !== undefined && originOf(entry.url) === origin,
+  );
+  if (service === undefined) {
+    return attach ? 'attached app' : 'service';
+  }
+  return `${service.name} · ${attach && service.status === 'up' ? 'attached' : service.status}`;
+}
+
+/** "Visual check · 3 kept pages compared · 1 new baseline · 1 changed", once the run reported it. */
+function checksLine(run: RunState): string | null {
+  const parts: string[] = [];
+  const visual = run.summary?.visual;
+  if (visual !== undefined) {
+    parts.push(
+      `Visual check · ${String(visual.checked)} kept ${visual.checked === 1 ? 'page' : 'pages'} compared · ${String(visual.baselinesCreated)} new ${visual.baselinesCreated === 1 ? 'baseline' : 'baselines'} · ${String(visual.changed)} changed`,
+    );
+  }
+  const openapi = run.summary?.openapi;
+  if (openapi !== undefined) {
+    parts.push(
+      `OpenAPI · ${String(openapi.documents)} ${openapi.documents === 1 ? 'document' : 'documents'} · ${String(openapi.specs)} API ${openapi.specs === 1 ? 'test' : 'tests'}`,
+    );
+  }
+  return parts.length === 0 ? null : parts.join('   ·   ');
+}
+
 const OUTCOME: Record<
   Exclude<RunState['status'], 'running'>,
   { status: DisplayStatus; label: string }
@@ -137,6 +184,9 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   const open = (resultId: string) => {
     openTest({ runId: run.runId, resultId, from: 'run' });
   };
+  const openFinding = (findingId: string) => {
+    openTest({ runId: run.runId, resultId: null, findingId, from: 'run' });
+  };
   const roles = useProviders((state) => state.roles);
   const go = useNav((state) => state.go);
   const live = run.status === 'running';
@@ -150,6 +200,40 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   const fallback = readOnly || answered.has(run.runId) ? null : llmFallbackMessage(run);
   const markAnswered = () => {
     setAnswered((prev) => new Set(prev).add(run.runId));
+  };
+
+  // OpenAPI approval requests (SPEC §9.4): the run waits for each origin's answer while its
+  // browser tests keep running. One answer is in flight at a time (the ref guards against a
+  // second press before React re-renders); an origin is closed only once the engine accepted.
+  const [answers, setAnswers] = useState<OpenApiAnswerState>(initialAnswerState);
+  const answersRef = useRef<OpenApiAnswerState>(initialAnswerState);
+  const updateAnswers = (next: OpenApiAnswerState) => {
+    answersRef.current = next;
+    setAnswers(next);
+  };
+  const openapi = openapiOf(run);
+  const approval = readOnly ? null : openRequest(openapi.pending, answers);
+  const answerOpenApi = async (operations: string[] | null) => {
+    if (approval === null) {
+      return;
+    }
+    const { origin } = approval;
+    const started = beginAnswer(
+      answersRef.current,
+      origin,
+      operations === null ? 'skip' : 'approve',
+    );
+    if (started === null) {
+      return;
+    }
+    updateAnswers(started);
+    let outcome: AnswerOutcome;
+    try {
+      outcome = { accepted: await backend.answerOpenApiApproval(run.runId, origin, operations) };
+    } catch (error) {
+      outcome = { error: errorMessage(error) };
+    }
+    updateAnswers(settleAnswer(answersRef.current, origin, outcome));
   };
 
   const cancel = async () => {
@@ -189,6 +273,8 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
           analyzer: runRoles.some((usage) => usage.role === 'analyzer'),
         };
   const calls = llmCallsUsed(llm);
+  const adaptiveMode = mode.adaptiveRounds > 0;
+  const checks = checksLine(run);
   const attach = run.target.kind === 'attach';
   const reason = endReason(run);
   // A run used a model when its Plan phase ran (SPEC §4.7); skipped means smoke tests only.
@@ -319,39 +405,92 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
             </ul>
           )}
         </div>
-        <p className="text-small text-text-2 tabular-nums">
-          {String(run.pages.length)} {run.pages.length === 1 ? 'page' : 'pages'} crawled ·{' '}
-          {planned ? 'smoke and generated tests' : 'smoke tests only'}
-          {llm === null || llm.status === 'disabled' ? null : (
+        {adaptiveMode ? (
+          <p className="text-small text-text-2 tabular-nums" data-testid="run-caps">
+            {String(run.pages.length)} {run.pages.length === 1 ? 'page' : 'pages'} crawled ·{' '}
+            {String(run.tests.length)} of {String(mode.maxTests)} tests
             <span data-testid="run-llm-calls">
               {' '}
-              · {String(calls)} model {calls === 1 ? 'call' : 'calls'} used
-              {llm.analysisSlots === undefined
-                ? ''
-                : ` · ${String(llm.analysisSlots)} analysis ${llm.analysisSlots === 1 ? 'slot' : 'slots'} left`}
+              · {String(calls)} of {String(mode.llmCalls)} model calls
             </span>
-          )}
+          </p>
+        ) : (
+          <p className="text-small text-text-2 tabular-nums">
+            {String(run.pages.length)} {run.pages.length === 1 ? 'page' : 'pages'} crawled ·{' '}
+            {planned ? 'smoke and generated tests' : 'smoke tests only'}
+            {llm === null || llm.status === 'disabled' ? null : (
+              <span data-testid="run-llm-calls">
+                {' '}
+                · {String(calls)} model {calls === 1 ? 'call' : 'calls'} used
+                {llm.analysisSlots === undefined
+                  ? ''
+                  : ` · ${String(llm.analysisSlots)} analysis ${llm.analysisSlots === 1 ? 'slot' : 'slots'} left`}
+              </span>
+            )}
+          </p>
+        )}
+      </div>
+      {checks === null ? null : (
+        <p className="mt-3 text-small text-text-2 tabular-nums" data-testid="run-checks">
+          {checks}
         </p>
-      </div>
-
-      <div className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(280px,5fr)_7fr] xl:grid-cols-[minmax(300px,400px)_minmax(0,1fr)_320px]">
-        <LiveLog
-          rows={run.logs}
-          live={live}
-          className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
-        />
-        <TestTable
-          tests={run.tests}
-          live={live}
-          stored={results}
-          onOpen={open}
-          className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
-        />
-        <HealthPanel run={run} className="lg:col-span-2 xl:col-span-1" />
-      </div>
-      {findings.length === 0 ? null : (
-        <FindingList rows={findings} onOpen={open} className="mt-4" />
       )}
+
+      {adaptiveMode ? (
+        <>
+          <div className="mt-5 grid items-stretch gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+            <AdaptiveRoundsPanel run={run} elapsed={elapsed} className="h-[440px]" />
+            <LiveLog rows={run.logs} live={live} className="h-[440px]" />
+          </div>
+          <div className="mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+            <TestTable
+              tests={run.tests}
+              live={live}
+              stored={results}
+              onOpen={open}
+              className="h-[560px]"
+            />
+            <HealthPanel run={run} />
+          </div>
+        </>
+      ) : (
+        <div className="mt-5 grid items-start gap-4 lg:grid-cols-[minmax(280px,5fr)_7fr] xl:grid-cols-[minmax(300px,400px)_minmax(0,1fr)_320px]">
+          <LiveLog
+            rows={run.logs}
+            live={live}
+            className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
+          />
+          <TestTable
+            tests={run.tests}
+            live={live}
+            stored={results}
+            onOpen={open}
+            className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
+          />
+          <HealthPanel run={run} className="lg:col-span-2 xl:col-span-1" />
+        </div>
+      )}
+      {findings.length === 0 ? null : (
+        <FindingList rows={findings} onOpen={open} onOpenFinding={openFinding} className="mt-4" />
+      )}
+      <OpenApiApprovalDialog
+        request={approval}
+        document={
+          approval === null ? undefined : openapiDocumentFor(openapi, originOf(approval.origin))
+        }
+        serviceTag={approval === null ? '' : serviceTagFor(run, originOf(approval.origin))}
+        projectName={projectNameOf(run.target)}
+        busy={
+          approval !== null && answers.busy?.origin === approval.origin ? answers.busy.kind : null
+        }
+        error={approval === null ? null : answerError(answers, approval.origin)}
+        onApprove={(operations) => {
+          void answerOpenApi(operations);
+        }}
+        onSkip={() => {
+          void answerOpenApi(null);
+        }}
+      />
       <LlmFallbackDialog
         message={fallback}
         stopping={cancelling}
