@@ -15,6 +15,7 @@ import type {
   EvidenceReadResult,
   FailureBundle,
   FindingInfo,
+  OpenApiApprovalInfo,
   HistoryDiff,
   HistoryDiffEntry,
   PendingHealInfo,
@@ -30,7 +31,15 @@ import type { RunState, TestRow } from '../engine/run-state';
 import type { RunStoreState } from '../engine/run-store';
 import { listItemFromRunState } from '../ui/history-view';
 import { DEMO_SPEC, demoResultId } from './demo-run';
-import { CHECKOUT_OUTLINES, checkoutSvg, pageSvg, svgToPngBase64 } from './demo-screens';
+import {
+  CHECKOUT_OUTLINES,
+  checkoutDiffSvg,
+  checkoutSvg,
+  checkoutVisualSvg,
+  pageSvg,
+  svgToPngBase64,
+  tallPageSvg,
+} from './demo-screens';
 
 export const DEMO_PROJECT_ID = 'northwind-shop';
 const ORIGINS = ['http://localhost:5173', 'http://localhost:3001'];
@@ -768,6 +777,58 @@ const SOURCE_ORDER: Record<FindingSummary['severity'], number> = {
   low: 3,
 };
 
+/** The full stored form of a demo visual finding (SPEC §9.5). */
+function visualFinding(finding: FindingSummary): BundleFinding {
+  const path = finding.target ?? '/';
+  const resized = finding.id === 'f-visual-orders';
+  return makeFinding({
+    id: finding.id,
+    source: 'visual',
+    severity: finding.severity,
+    confidence: 1,
+    category: 'visual',
+    title: finding.title,
+    target: path,
+    pageId: `page-${finding.id}`,
+    pageUrl: `http://localhost:5173${path}`,
+    ruleId: 'visual-regression',
+    observations: [
+      {
+        text: resized
+          ? 'The page renders at a different size than its approved baseline at 1280x800; counted as 100 % changed.'
+          : '3.4 % of the pixels differ from the approved baseline at 1280x800.',
+        evidenceIds: [`${finding.id}-diff`],
+      },
+    ],
+    hypothesis:
+      'A style, layout or content change altered how the page renders since the baseline was approved.',
+    recommendation:
+      'Review the diff image. If the change is intended, approve the new image as the baseline; otherwise revert the change.',
+    reproductionSteps: [
+      `Open ${path} at a 1280x800 viewport.`,
+      'Compare it with the approved baseline image.',
+    ],
+  });
+}
+
+/** The demo's stored OpenAPI approval: four parameterless GET operations of the api. */
+function demoApprovals(now: number): OpenApiApprovalInfo[] {
+  return [
+    {
+      projectId: DEMO_PROJECT_ID,
+      origin: 'http://localhost:3001',
+      operations: ['GET /health', 'GET /api/categories', 'GET /api/cart', 'GET /api/stores'],
+      approvedAt: now - 2 * 24 * 3_600_000,
+    },
+    {
+      projectId: DEMO_PROJECT_ID,
+      origin: 'http://localhost:8080',
+      operations: ['GET /v1/status', 'GET /v1/regions/{region}/stock'],
+      approvedAt: now - 6 * 24 * 3_600_000,
+    },
+  ];
+}
+
 export interface DemoHistoryOptions {
   /** Reply delay in ms, so loading states show in the preview. */
   delayMs?: number;
@@ -779,6 +840,7 @@ export function createDemoHistoryBackend(
   options: DemoHistoryOptions = {},
 ): HistoryBackend {
   const decisions = new Map<string, Decision>();
+  let approvals = demoApprovals(Date.now());
   const delay = options.delayMs ?? 0;
   const reply = <T>(value: T): Promise<T> =>
     delay === 0
@@ -1151,6 +1213,7 @@ export function createDemoHistoryBackend(
       const list = run.findings.map(
         (finding): FindingInfo =>
           bundled.get(finding.id) ??
+          (finding.source === 'visual' ? visualFinding(finding) : undefined) ??
           makeFinding({
             id: finding.id,
             source: finding.source ?? 'scanner',
@@ -1218,6 +1281,84 @@ export function createDemoHistoryBackend(
     },
     rejectHeal(healId) {
       return decide(healId, 'reject');
+    },
+    async visualImage(runId, findingId, kind) {
+      // Like the engine: a finding outside the requested run is not found.
+      const finding = runOf(runId)?.findings.find(
+        (entry) => entry.id === findingId && entry.source === 'visual',
+      );
+      if (finding === undefined) {
+        return reply({ found: false, image: null });
+      }
+      const resized = findingId === 'f-visual-orders';
+      if (resized && kind === 'diff') {
+        return reply({ found: true, image: null });
+      }
+      const height = resized && kind === 'candidate' ? 1184 : 800;
+      const svg = resized
+        ? tallPageSvg(finding.target ?? '/', height)
+        : kind === 'diff'
+          ? checkoutDiffSvg()
+          : checkoutVisualSvg(kind === 'baseline' ? 'baseline' : 'candidate');
+      const base64 = await svgToPngBase64(svg, 1280, height);
+      return reply({
+        found: true,
+        image: {
+          mimeType: 'image/png' as const,
+          base64,
+          bytes: Math.round((base64.length * 3) / 4),
+        },
+      });
+    },
+    approveVisual(runId, findingId) {
+      const owned = runOf(runId)?.findings.some(
+        (entry) => entry.id === findingId && entry.source === 'visual',
+      );
+      return reply(
+        owned === true
+          ? { ok: true as const, baselineId: `baseline-${findingId}` }
+          : {
+              ok: false as const,
+              code: 'not_found' as const,
+              message: 'This visual change is not part of the run.',
+            },
+      );
+    },
+    listOpenApiApprovals(projectId) {
+      return reply(approvals.filter((approval) => approval.projectId === projectId));
+    },
+    revokeOpenApiOperations(projectId, origin, operations) {
+      const current = approvals.find(
+        (approval) => approval.projectId === projectId && approval.origin === origin,
+      );
+      // Like the engine: only operations of the stored approval can be retained.
+      if (
+        current === undefined ||
+        operations.some((entry) => !current.operations.includes(entry))
+      ) {
+        return Promise.reject(new Error('Only operations in a stored approval can be retained.'));
+      }
+      const kept = current.operations.filter((entry) => operations.includes(entry));
+      const next: OpenApiApprovalInfo = {
+        projectId,
+        origin,
+        operations: kept,
+        approvedAt: Date.now(),
+      };
+      approvals = [
+        ...approvals.filter(
+          (approval) => !(approval.projectId === projectId && approval.origin === origin),
+        ),
+        next,
+      ];
+      return reply(next);
+    },
+    clearOpenApiApproval(projectId, origin) {
+      const before = approvals.length;
+      approvals = approvals.filter(
+        (approval) => !(approval.projectId === projectId && approval.origin === origin),
+      );
+      return reply(approvals.length < before);
     },
   };
 }

@@ -3,7 +3,7 @@
  * `demo-run.ts` and plays its event stream on timers. Not used inside the desktop shell.
  */
 import type { RunBackend } from '../engine/run-backend';
-import type { RunEventEnvelope, RunTarget } from '../engine/run-events';
+import type { RunEventEnvelope, RunMode, RunTarget } from '../engine/run-events';
 import type { RunStoreState } from '../engine/run-store';
 import type { StoreApi } from 'zustand/vanilla';
 import {
@@ -45,6 +45,7 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
   const timers = new Map<string, ReturnType<typeof setTimeout>[]>();
   const started = new Map<string, number>();
   const targets = new Map<string, RunTarget>();
+  const modes = new Map<string, RunMode>();
   let nextRun = options.firstRunId ?? 42;
 
   const emit = (envelope: RunEventEnvelope) => {
@@ -80,6 +81,10 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
         startedAt,
         target: displayTarget(params.target),
         planner: options.planner?.() ?? false,
+        mode: params.mode,
+        adaptive: params.mode !== 'quick',
+        openapi: params.target.kind === 'attach',
+        visual: true,
       }).map(({ atMs, event }) =>
         setTimeout(() => {
           emit({ runId, event: bindDemoEvent(event, runId) });
@@ -88,6 +93,7 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       timers.set(runId, pending);
       started.set(runId, startedAt);
       targets.set(runId, displayTarget(params.target));
+      modes.set(runId, params.mode);
       return Promise.resolve({ ok: true, runId });
     },
     cancelRun(runId) {
@@ -107,7 +113,7 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
               status: 'cancelled',
               partial: true,
               partialReason: 'cancelled',
-              mode: 'quick',
+              mode: modes.get(runId) ?? 'quick',
               target: targets.get(runId) ?? DEMO_TARGET,
               startedAt,
               finishedAt: Date.now(),
@@ -126,6 +132,23 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       // The demo run never waits for the question.
       return Promise.resolve(false);
     },
+    answerOpenApiApproval(runId, origin, operations) {
+      // Like the engine: the answer is logged and stored; a skip is asked again next run.
+      setTimeout(() => {
+        emit({
+          runId,
+          event: {
+            type: 'log',
+            level: 'info',
+            message:
+              operations === null
+                ? `no OpenAPI operation of ${origin} was approved; none is called in this run, and the next run asks again`
+                : `${String(operations.length)} OpenAPI operation(s) of ${origin} approved and stored`,
+          },
+        });
+      }, 250);
+      return Promise.resolve(true);
+    },
     onRunEvent(handler) {
       handlers.add(handler);
       return () => {
@@ -142,18 +165,34 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
 export function playDemoRunFrom(
   store: StoreApi<RunStoreState>,
   offsetMs: number,
-  variant: { planner?: boolean; events?: readonly TimedEvent[] } = {},
+  variant: {
+    planner?: boolean;
+    events?: readonly TimedEvent[];
+    mode?: RunMode;
+    /** An attach run whose reused api asks for an OpenAPI approval. */
+    openapi?: boolean;
+  } = {},
 ): () => void {
   const startedAt = Date.now() - offsetMs;
   const runId = '42';
-  store.getState().begin({
-    runId,
-    mode: 'quick',
-    target: { kind: 'managed', projectPath: DEMO_PROJECT_PATH },
-    startedAt,
-  });
+  const mode = variant.mode ?? 'quick';
+  const target: RunTarget =
+    variant.openapi === true
+      ? { kind: 'attach', url: 'http://localhost:5173', projectPath: DEMO_PROJECT_PATH }
+      : { kind: 'managed', projectPath: DEMO_PROJECT_PATH };
+  store.getState().begin({ runId, mode, target, startedAt });
   const timers: ReturnType<typeof setTimeout>[] = [];
-  const events = variant.events ?? demoRunEvents({ startedAt, planner: variant.planner ?? false });
+  const events =
+    variant.events ??
+    demoRunEvents({
+      startedAt,
+      planner: variant.planner ?? false,
+      mode,
+      target,
+      adaptive: mode !== 'quick',
+      openapi: variant.openapi === true,
+      visual: true,
+    });
   for (const { atMs, event } of events) {
     const bound = bindDemoEvent(event, runId);
     if (atMs <= offsetMs) {
