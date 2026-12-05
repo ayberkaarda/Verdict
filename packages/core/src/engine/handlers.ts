@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import type { MethodHandlers, RunSummary } from '@verdict/shared';
+import type { MethodHandlers, OpenApiApprovalRequest, RunSummary } from '@verdict/shared';
 import { DbCalibrationCache } from '../ai/calibrator.js';
 import { DbSettingsStore, DynamicSecretSet } from '../ai/profiles/index.js';
 import { TestCredentialStore, type TestCredentialSource } from '../auth/credentials.js';
@@ -12,6 +12,7 @@ import {
   type RunEventListener,
 } from '../orchestrator/run-orchestrator.js';
 import { createStoredLlmStage } from '../orchestrator/llm-stage.js';
+import { eligibleOpenApiKeys } from '../orchestrator/openapi-stage.js';
 import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
@@ -24,10 +25,13 @@ import { createRedactor, type Redactor } from '../security/redactor.js';
 import { buildLaunchPreview } from '../trust/launch-preview.js';
 import { TrustChangedError, WorkspaceTrustStore } from '../trust/trust-store.js';
 import { readWorkspaceSecrets } from '../trust/workspace-secrets.js';
+import { normaliseOrigin } from '../network/origin-set.js';
+import { OpenApiApprovalStore } from '../openapi/approval-store.js';
 import { ENGINE_VERSION } from '../version.js';
 import { EvidenceFiles } from './evidence-files.js';
 import { RunHistory } from './history.js';
 import { ProviderService, type ProviderTransportFactory } from './providers.js';
+import { VisualReview } from './visual-review.js';
 
 /** The contract methods core answers. `engine.shutdown` is lifecycle and stays with the host. */
 export type EngineHandlers = Omit<Required<MethodHandlers>, 'engine.shutdown'>;
@@ -52,6 +56,22 @@ export interface LlmFallbackRequest {
  * or `'answer'`, the question the front end answers with `engine.run.llmFallback.answer`.
  */
 export type LlmFallbackDecision = ((request: LlmFallbackRequest) => Promise<boolean>) | 'answer';
+
+/** A run asks to approve the GET operations of an attached or reused service (SPEC §9.4). */
+export interface OpenApiApprovalQuestion extends OpenApiApprovalRequest {
+  readonly runId: string;
+  /** Time left before the run's deadline when the question was asked. */
+  readonly remainingMs: number;
+}
+
+/**
+ * How a front end answers an OpenAPI approval request: a function returning the approved keys
+ * (or `null` to call nothing this run), or `'answer'`, where the run waits for
+ * `engine.run.openapiApproval.answer` while its other tests keep running. The question is
+ * withdrawn (nothing called, asked again next run) when the run has nothing else left to do.
+ */
+export type OpenApiApprovalDecision =
+  ((question: OpenApiApprovalQuestion) => Promise<readonly string[] | null>) | 'answer';
 
 /** Configuration of the run and workspace-trust methods. */
 export interface EngineRunOptions {
@@ -79,6 +99,12 @@ export interface EngineRunOptions {
   readonly confirmLlmFallback?: LlmFallbackDecision;
   /** An awaited fallback answer did not come before the run's deadline (a warning). */
   readonly onLlmFallbackTimeout?: (request: LlmFallbackRequest) => void;
+  /**
+   * OpenAPI operations of an attached or reused service without a stored approval (SPEC §9.4).
+   * Default: none is asked and nothing is called; the run reports it and the next run asks again
+   * (non-interactive front ends such as the MCP server never wait).
+   */
+  readonly openApiApproval?: OpenApiApprovalDecision;
   /** The explicit non-loopback attach setting; default: the `attach.allowNonLoopback` setting. */
   readonly allowNonLoopback?: boolean;
   /** Receives every redacted run event (front ends forward them as `engine.event`). */
@@ -221,6 +247,38 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       }, request.remainingMs);
       fallbackAnswers.set(request.runId, settle);
     });
+  // Runs waiting for `engine.run.openapiApproval.answer`, by run id and origin.
+  const openApiAnswers = new Map<string, (operations: readonly string[] | null) => boolean>();
+  const answerKey = (runId: string, origin: string): string => `${runId}\n${origin}`;
+  const awaitOpenApiAnswer = (question: OpenApiApprovalQuestion, signal: AbortSignal) =>
+    new Promise<readonly string[] | null>((resolve) => {
+      if (signal.aborted) {
+        resolve(null);
+        return;
+      }
+      const key = answerKey(question.runId, question.origin);
+      const eligible = eligibleOpenApiKeys(question);
+      const settle = (operations: readonly string[] | null): void => {
+        signal.removeEventListener('abort', onAbort);
+        openApiAnswers.delete(key);
+        resolve(operations);
+      };
+      const onAbort = (): void => {
+        settle(null);
+      };
+      openApiAnswers.get(key)?.(null);
+      openApiAnswers.set(key, (operations) => {
+        if (signal.aborted || operations?.some((operation) => !eligible.has(operation)) === true) {
+          return false;
+        }
+        settle(operations);
+        return true;
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  const openApiApprovals = new OpenApiApprovalStore(db, now);
+  const visual =
+    runs === undefined ? undefined : new VisualReview({ db, dataDir: runs.dataDir, now });
   const orchestrator =
     runs === undefined
       ? undefined
@@ -312,6 +370,7 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
         accepted = resolve;
       });
       const askFallback = runs?.confirmLlmFallback;
+      const askOpenApi = runs?.openApiApproval;
       try {
         const handle = await orchestrator.start(
           { target, mode, allowNonLoopback: allowNonLoopback() },
@@ -335,6 +394,16 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
                       : askFallback(request);
                   },
                 }),
+            ...(askOpenApi === undefined
+              ? {}
+              : {
+                  approveOpenApi: (request, remainingMs, { runId, signal }) => {
+                    const question: OpenApiApprovalQuestion = { ...request, runId, remainingMs };
+                    return askOpenApi === 'answer'
+                      ? awaitOpenApiAnswer(question, signal)
+                      : askOpenApi(question);
+                  },
+                }),
           },
         );
         accepted(handle.runId);
@@ -342,6 +411,9 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
         void handle.done.then((summary) => {
           // A question still open when the run ended is dropped.
           fallbackAnswers.get(handle.runId)?.(false);
+          for (const [key, settle] of [...openApiAnswers]) {
+            if (key.startsWith(`${handle.runId}\n`)) settle(null);
+          }
           onRunDone?.(handle.runId, summary);
         });
         return { ok: true as const, runId: handle.runId };
@@ -364,6 +436,45 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       settle?.(proceed);
       return Promise.resolve({ accepted: settle !== undefined });
     },
+
+    'engine.run.openapiApproval.answer': ({ runId, origin, operations }) => {
+      if (orchestrator === undefined) return unavailable();
+      let key: string;
+      try {
+        key = answerKey(runId, normaliseOrigin(origin));
+      } catch {
+        return Promise.resolve({ accepted: false });
+      }
+      const settle = openApiAnswers.get(key);
+      return Promise.resolve({ accepted: settle?.(operations) ?? false });
+    },
+
+    'engine.openapi.approvals.list': ({ projectId }) =>
+      Promise.resolve().then(() => ({
+        approvals: openApiApprovals.list(projectId).map((approval) => ({
+          ...approval,
+          operations: [...approval.operations],
+        })),
+      })),
+    'engine.openapi.approvals.set': ({ projectId, origin, operations }) =>
+      Promise.resolve().then(() =>
+        db.db.transaction(() => {
+          const current = openApiApprovals.get(projectId, origin);
+          const approved = new Set(current?.operations);
+          if (current === null || operations.some((operation) => !approved.has(operation))) {
+            throw new Error('Only operations in a stored approval can be retained');
+          }
+          const approval = openApiApprovals.set(projectId, origin, operations);
+          return { ...approval, operations: [...approval.operations] };
+        }, { behavior: 'immediate' }),
+      ),
+    'engine.openapi.approvals.clear': ({ projectId, origin }) =>
+      Promise.resolve().then(() => ({ cleared: openApiApprovals.clear(projectId, origin) })),
+
+    'engine.visual.approve': (params) =>
+      visual === undefined ? unavailable() : visual.approve(params),
+    'engine.visual.images': (params) =>
+      visual === undefined ? unavailable() : visual.images(params),
 
     'engine.workspace.trustStatus': ({ path }) => {
       if (orchestrator === undefined) return unavailable();
