@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { type RoleView, useRoleViews } from '../app/provider-views';
 import { Button } from '../components/Button';
+import { OpenApiApprovalsPanel } from '../components/OpenApiApprovalsPanel';
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -47,6 +48,7 @@ import {
 
 const SECTIONS = [
   { id: 'settings-providers', label: 'Providers' },
+  { id: 'settings-api', label: 'API operations' },
   { id: 'settings-engine', label: 'Engine' },
 ] as const;
 
@@ -129,6 +131,13 @@ export function SettingsScreen({ onPingReply }: { onPingReply: (ok: boolean) => 
               className="scroll-mt-6 space-y-6"
             >
               <ProvidersSection />
+            </section>
+            <section
+              id="settings-api"
+              aria-label="API operations"
+              className="mt-12 scroll-mt-6 border-t border-line pt-8"
+            >
+              <OpenApiApprovalsPanel />
             </section>
             <section
               id="settings-engine"
