@@ -10,8 +10,16 @@ export interface ModeInfo {
   /** Inference requests per run, calibration and retries included (SPEC §3.1, §3.2). */
   llmCalls: number;
   extras: string;
-  /** Quick only for now; the others come with later phases. */
+  /** Whether the mode can be started from the Dashboard. */
   available: boolean;
+  /** ADAPTING rounds after the first analysis (SPEC §3.1). */
+  adaptiveRounds: number;
+  /** Shown on the right of the adaptive row: what else the mode runs. */
+  addOns: string;
+  /** One sentence beside Run Verdict: what the mode adds. */
+  adds: string;
+  /** The time one adaptive round may take, for its phase-bar segment (request and run). */
+  adaptRoundMs: number;
 }
 
 export const MODES: readonly ModeInfo[] = [
@@ -23,6 +31,10 @@ export const MODES: readonly ModeInfo[] = [
     llmCalls: 6,
     extras: 'Crawl and smoke tests',
     available: true,
+    adaptiveRounds: 0,
+    addOns: 'no SAST',
+    adds: 'Crawl, smoke and planned tests, then one analysis.',
+    adaptRoundMs: 0,
   },
   {
     mode: 'standard',
@@ -31,7 +43,11 @@ export const MODES: readonly ModeInfo[] = [
     maxTests: 80,
     llmCalls: 20,
     extras: '+ 2 adaptive rounds, SAST',
-    available: false,
+    available: true,
+    adaptiveRounds: 2,
+    addOns: '+ SAST',
+    adds: 'Up to 2 adaptive rounds after the first analysis, then SAST.',
+    adaptRoundMs: 90_000,
   },
   {
     mode: 'deep',
@@ -40,7 +56,11 @@ export const MODES: readonly ModeInfo[] = [
     maxTests: 200,
     llmCalls: 60,
     extras: '+ 5 adaptive rounds, security probes',
-    available: false,
+    available: true,
+    adaptiveRounds: 5,
+    addOns: '+ SAST, security probes',
+    adds: 'Up to 5 adaptive rounds after the first analysis, then SAST and security probes.',
+    adaptRoundMs: 120_000,
   },
 ];
 

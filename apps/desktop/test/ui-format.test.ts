@@ -39,8 +39,13 @@ describe('score bands', () => {
 });
 
 describe('modes and phases', () => {
-  it('offers only Quick in Phase 1 and weights the bar by the Quick sub-budgets', () => {
-    expect(MODES.filter((mode) => mode.available).map((mode) => mode.mode)).toEqual(['quick']);
+  it('offers every mode with its adaptive rounds and weights the bar by the Quick sub-budgets', () => {
+    expect(MODES.filter((mode) => mode.available).map((mode) => mode.mode)).toEqual([
+      'quick',
+      'standard',
+      'deep',
+    ]);
+    expect(MODES.map((mode) => mode.adaptiveRounds)).toEqual([0, 2, 5]);
     const budget = (phase: string) =>
       PHASE_SLOTS.find((slot) => slot.phase === phase)?.quickBudgetMs;
     expect(budget('discovering')).toBe(20_000);

@@ -14,7 +14,7 @@ import { calibrationKey, useProviders } from '../engine/providers-store';
 import { type RecentProject, runStore, useRunStore } from '../engine/run-store';
 import { checkAttachUrl } from '../ui/attach-url';
 import { clock, relativeDay, runDuration, runLabel, startedLabel } from '../ui/format';
-import { MODES, type ModeInfo } from '../ui/modes';
+import { MODES, type ModeInfo, modeInfo } from '../ui/modes';
 import { ROLE_INFO, estimateLine, hostOf, modeEstimate, tokensPerSecText } from '../ui/providers';
 import { BAND_FILL, scoreBand } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
@@ -46,6 +46,7 @@ export function DashboardScreen() {
   const calibration = useProviders(plannerCalibration);
 
   const [mode, setMode] = useState<RunMode>('quick');
+  const selectedMode = modeInfo(mode);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [trust, setTrust] = useState<TrustPrompt | null>(null);
@@ -78,10 +79,10 @@ export function DashboardScreen() {
   const launch = useCallback(
     async (target: RunTarget) => {
       setError(null);
-      await startRun(backend, { target, mode: 'quick' });
+      await startRun(backend, { target, mode });
       go('run');
     },
-    [backend, go],
+    [backend, go, mode],
   );
 
   const runManaged = useCallback(async () => {
@@ -268,12 +269,16 @@ export function DashboardScreen() {
                 <p className="text-text-2">Choose a folder or attach to a running app.</p>
               ) : (
                 <>
-                  <p className="font-semibold text-text">
-                    Quick · managed launch of {project.name}
+                  <p className="font-semibold text-text" data-testid="run-mode-line">
+                    {selectedMode.label} · managed launch of {project.name}
                   </p>
                   <p className="text-text-2">
-                    First results in about 30 s ·{' '}
-                    <kbd className="font-mono text-mono text-text-2">Ctrl+Enter</kbd>
+                    {selectedMode.adaptiveRounds === 0
+                      ? 'First results in about 30 s'
+                      : hasPlanner
+                        ? selectedMode.adds.replace(/\.$/, '')
+                        : 'No Planner model: adaptive rounds are skipped'}{' '}
+                    · <kbd className="font-mono text-mono text-text-2">Ctrl+Enter</kbd>
                   </p>
                 </>
               )}
@@ -501,7 +506,7 @@ function ModeCard({
         </span>
         <span className="text-small text-text-3">budget</span>
       </p>
-      <ul className={`mt-3 space-y-1 ${disabled ? 'text-text-3' : 'text-text-2'}`}>
+      <ul className={`mt-3 mb-4 space-y-1 ${disabled ? 'text-text-3' : 'text-text-2'}`}>
         <li data-testid={`mode-${info.mode}-estimate`}>
           {estimate === undefined ? (
             `up to ${String(info.maxTests)} tests`
@@ -515,12 +520,53 @@ function ModeCard({
           )}
         </li>
         <li>{planner ? `up to ${String(info.llmCalls)} model calls` : 'no model calls'}</li>
-        {info.available ? (
-          <li>{planner ? 'Crawl, smoke and generated tests' : 'Crawl and smoke tests only'}</li>
-        ) : (
-          <li>{info.extras}</li>
-        )}
       </ul>
+      <AdaptiveRow info={info} selected={selected} planner={planner} />
+    </div>
+  );
+}
+
+/** "Adaptive rounds ▬▬ 2 … + SAST": one pip per round under a hairline (DESIGN.md). */
+function AdaptiveRow({
+  info,
+  selected,
+  planner,
+}: {
+  info: ModeInfo;
+  selected: boolean;
+  planner: boolean;
+}) {
+  const rounds = info.adaptiveRounds;
+  return (
+    <div
+      className="mt-auto border-t border-line pt-3.5 text-small"
+      data-testid={`mode-${info.mode}-adaptive`}
+    >
+      <p className="flex items-center gap-2">
+        <span className="whitespace-nowrap text-text-2">Adaptive rounds</span>
+        {rounds === 0 ? (
+          <span className="font-semibold text-text">none</span>
+        ) : (
+          <span
+            className="flex items-center gap-2"
+            aria-label={`${String(rounds)} adaptive rounds`}
+          >
+            <span aria-hidden className="flex gap-1">
+              {Array.from({ length: rounds }, (_, index) => (
+                <span
+                  key={index}
+                  className={`status-dot h-1 rounded-full ${rounds > 3 ? 'w-2.5' : 'w-3.5'} ${selected ? 'bg-accent' : 'bg-line-2'}`}
+                />
+              ))}
+            </span>
+            <span className="font-semibold text-text tabular-nums">{String(rounds)}</span>
+          </span>
+        )}
+      </p>
+      <p className="mt-1 text-text-3">
+        {info.addOns}
+        {rounds > 0 && !planner ? ' · rounds need a Planner model' : ''}
+      </p>
     </div>
   );
 }
