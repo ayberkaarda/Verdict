@@ -36,6 +36,18 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.openapi.approvals.clear",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.openapi.approvals.list",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.openapi.approvals.set",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.ping",
     "exposure": "renderer"
   },
@@ -100,6 +112,10 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.run.openapiApproval.answer",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.run.start",
     "exposure": "renderer"
   },
@@ -117,6 +133,14 @@
   },
   {
     "name": "engine.runs.list",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.visual.approve",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.visual.images",
     "exposure": "renderer"
   },
   {

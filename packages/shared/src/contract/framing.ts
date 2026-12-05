@@ -1,4 +1,4 @@
-const DEFAULT_MAX_LINE_LENGTH = 8 * 1024 * 1024;
+export const MAX_RPC_FRAME_BYTES = 8 * 1024 * 1024;
 
 // Symbols cannot collide with a value decoded from JSON.
 export const FRAME_OVERSIZE = Symbol('oversize');
@@ -22,7 +22,7 @@ export class FrameDecoder {
   #line = '';
   #discarding = false;
 
-  constructor({ maxLineLength = DEFAULT_MAX_LINE_LENGTH }: FrameDecoderOptions = {}) {
+  constructor({ maxLineLength = MAX_RPC_FRAME_BYTES }: FrameDecoderOptions = {}) {
     if (!Number.isSafeInteger(maxLineLength) || maxLineLength <= 0) {
       throw new RangeError('maxLineLength must be a positive safe integer');
     }
