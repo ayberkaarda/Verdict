@@ -231,7 +231,7 @@ function sameAddress(a: string, b: string): boolean {
  * approved address and the connected peer must be that address, so a different listener or
  * a changed DNS answer is never reached. The host name itself is kept for HTTP and TLS.
  */
-function pinnedFetchOptions(
+export function pinnedFetchOptions(
   pins: Readonly<Record<string, string>> | undefined,
 ): Pick<SafeHttpClientOptions, 'resolveHost' | 'createConnector'> {
   if (pins === undefined || Object.keys(pins).length === 0) return {};

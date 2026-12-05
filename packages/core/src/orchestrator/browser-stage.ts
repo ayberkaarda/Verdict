@@ -20,8 +20,10 @@ import {
   type RunSpecOptions,
   type SpecResult,
 } from '../browser/index.js';
-import type { TestSpec } from '@verdict/shared';
+import type { TestSpec, Viewport } from '@verdict/shared';
 import type { StorageState } from '../auth/bootstrap.js';
+import type { OriginSet } from '../network/origin-set.js';
+import { captureVisual } from '../visual/capture.js';
 
 export { EvidenceWriter };
 export type {
@@ -42,6 +44,17 @@ export type {
  */
 export type SharedStorageState = string | StorageState;
 
+/** One visual capture of a kept page (SPEC §9.5). */
+export interface VisualPageCapture {
+  /** The crawled page's URL; it must be on an origin of the run's OriginSet. */
+  readonly url: string;
+  readonly originSet: OriginSet;
+  readonly viewport: Viewport;
+  /** Navigation and capture each get at most this long. */
+  readonly timeoutMs: number;
+  readonly signal: AbortSignal;
+}
+
 /** `RunSpecOptions`: its storage state takes the path or the state as AuthBootstrap shares it. */
 export type StageRunSpecOptions = RunSpecOptions;
 
@@ -61,6 +74,36 @@ export interface BrowserStage {
     options: StageRunSpecOptions,
     hooks?: RetryHooks,
   ): Promise<RetriedSpecResult>;
+  /**
+   * Opens `url` in a policed context of the pool and returns a PNG of the fixed viewport, or
+   * `null` when the page is outside the OriginSet or cannot be captured. Stages without it run no
+   * visual regression.
+   */
+  captureVisual?(pool: BrowserPool, capture: VisualPageCapture): Promise<Buffer | null>;
+}
+
+/** The real visual capture: navigate in a fresh policed context, then `captureVisual`. */
+async function capturePage(pool: BrowserPool, capture: VisualPageCapture): Promise<Buffer | null> {
+  if (!capture.originSet.has(capture.url)) return null;
+  return pool.withContext(
+    async (context) => {
+      const page = await context.newPage();
+      try {
+        await page.setViewportSize(capture.viewport);
+        await page.goto(capture.url, { waitUntil: 'load', timeout: capture.timeoutMs });
+        return await captureVisual(page, {
+          originSet: capture.originSet,
+          viewport: capture.viewport,
+          timeoutMs: capture.timeoutMs,
+        });
+      } catch {
+        return null;
+      } finally {
+        await page.close().catch(() => undefined);
+      }
+    },
+    { originSet: capture.originSet, signal: capture.signal },
+  );
 }
 
 /** The real browser stage (headless Chromium through Playwright). */
@@ -70,6 +113,7 @@ export const playwrightBrowserStage: BrowserStage = {
   buildSmokeSpecs,
   runSpec,
   runSpecWithRetry,
+  captureVisual: capturePage,
 };
 
 /** Per-action and per-test timeouts for smoke specs (SPEC §5.2). */

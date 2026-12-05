@@ -65,4 +65,15 @@ export {
   type LlmStageOptions,
 } from './llm-stage.js';
 export { LLM_TOKEN_FLUSH_CHARS, LlmFallbackDeclined } from './llm-run.js';
+export {
+  ADAPTIVE_MIN_REMAINING_MS,
+  ADAPTIVE_SPECS_PER_ROUND,
+  ADAPTIVE_STOP_MESSAGES,
+  AdaptiveGate,
+  adaptiveRequestSize,
+  buildAdaptivePlan,
+  type AdaptiveFailure,
+  type AdaptivePlanInput,
+  type AdaptiveVerdict,
+} from './adaptive.js';
 export { parseLoginSpec, type LoginSpecParse } from './auth-stage.js';
