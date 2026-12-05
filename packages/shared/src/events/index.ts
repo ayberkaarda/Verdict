@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   EndpointLocalitySchema,
   LlmRoleSchema,
+  OpenApiApprovalRequestSchema,
   RunTargetSchema,
   type ContractRunModeSchema,
 } from '../contract/methods.js';
@@ -214,6 +215,77 @@ export const RegressionSummarySchema = z.object({
 });
 export type RegressionSummary = z.infer<typeof RegressionSummarySchema>;
 
+/**
+ * Why ADAPTING stopped (SPEC §3.1, §4.7): every allowed round ran (`round_cap`), no planner model
+ * can be used (`no_llm`), the call counter is spent (`llm_calls`), the one test cap is reached
+ * (`test_cap`), too little run time is left (`time`), the analysis left nothing to follow up
+ * (`no_targets`), or a round added no new spec (`nothing_new`).
+ */
+export const AdaptiveStopReasonValues = [
+  'round_cap',
+  'no_llm',
+  'llm_calls',
+  'test_cap',
+  'time',
+  'no_targets',
+  'nothing_new',
+] as const;
+export const AdaptiveStopReasonSchema = z.enum(AdaptiveStopReasonValues);
+export type AdaptiveStopReason = z.infer<typeof AdaptiveStopReasonSchema>;
+
+/** The ADAPTING rounds of a Standard or Deep run (SPEC §3.1, §4.7). */
+export const AdaptiveSummarySchema = z.object({
+  /** Rounds that sent a request for new specs. */
+  rounds: Count,
+  /** Specs requested over all rounds (at most N per round). */
+  requested: Count,
+  /** Adaptive specs admitted and queued. */
+  accepted: Count,
+  /** Specs refused as duplicates of a spec of this run or of the project. */
+  duplicates: Count,
+  /** Specs refused as irrelevant: a page outside the discovered routes or the run's origins. */
+  irrelevant: Count,
+  /** Null while the run stopped before ADAPTING decided (deadline, cancel). */
+  stopReason: AdaptiveStopReasonSchema.nullable(),
+});
+export type AdaptiveSummary = z.infer<typeof AdaptiveSummarySchema>;
+
+/**
+ * How a service origin's OpenAPI operations were decided (SPEC §9.4): every eligible GET for a
+ * service this run launched from a trusted workspace (`managed`), the stored approval
+ * (`stored`), an answer given during the run (`answered`), or no answer, so none ran
+ * (`not_answered`; the next run asks again).
+ */
+export const OpenApiApprovalStatusValues = [
+  'managed',
+  'stored',
+  'answered',
+  'not_answered',
+] as const;
+export const OpenApiApprovalStatusSchema = z.enum(OpenApiApprovalStatusValues);
+export type OpenApiApprovalStatus = z.infer<typeof OpenApiApprovalStatusSchema>;
+
+/** OpenAPI smoke of a run (SPEC §9.4). */
+export const OpenApiSummarySchema = z.object({
+  /** Documents found and parsed (one per service origin). */
+  documents: Count,
+  /** `api_get` specs admitted this run, new and kept. */
+  specs: Count,
+  approvals: z.array(z.object({ origin: z.string(), status: OpenApiApprovalStatusSchema })),
+});
+export type OpenApiSummary = z.infer<typeof OpenApiSummarySchema>;
+
+/** Visual regression of a run's kept pages (SPEC §9.5). */
+export const VisualSummarySchema = z.object({
+  /** Kept pages captured and compared. */
+  checked: Count,
+  baselinesCreated: Count,
+  changed: Count,
+  /** Kept pages that could not be captured (outside the origins, capture failed, budget). */
+  notCaptured: Count,
+});
+export type VisualSummary = z.infer<typeof VisualSummarySchema>;
+
 /** The final report of a run, complete or partial. */
 export const RunSummarySchema = z.object({
   runId: IdSchema,
@@ -248,6 +320,12 @@ export const RunSummarySchema = z.object({
   findings: z.array(FindingSummarySchema).optional(),
   /** Kept, heal and flaky counts (absent from older producers). */
   regression: RegressionSummarySchema.optional(),
+  /** ADAPTING rounds; absent from Quick runs (no adaptive rounds) and older producers. */
+  adaptive: AdaptiveSummarySchema.optional(),
+  /** OpenAPI smoke; absent when no document was found. */
+  openapi: OpenApiSummarySchema.optional(),
+  /** Visual regression; absent when the run had no kept page to check. */
+  visual: VisualSummarySchema.optional(),
 });
 export type RunSummary = z.infer<typeof RunSummarySchema>;
 
@@ -264,7 +342,16 @@ export const RunEventSchema = z.discriminatedUnion('type', [
      */
     llm: RunLlmInfoSchema.optional(),
   }),
-  z.object({ type: z.literal('log'), level: LogLevelSchema, message: z.string() }),
+  z.object({
+    type: z.literal('log'),
+    level: LogLevelSchema,
+    message: z.string(),
+    /**
+     * An OpenAPI approval request (SPEC §9.4): the run waits for
+     * `engine.run.openapiApproval.answer` while its other tests keep running.
+     */
+    openapiApproval: OpenApiApprovalRequestSchema.optional(),
+  }),
   z.object({
     type: z.literal('service_status'),
     service: z.string(),
