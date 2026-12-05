@@ -159,6 +159,7 @@ Put tokens in `@theme` so utilities come out of them; no `tailwind.config.js` is
 - Use `ViewTransition` for view swaps. The outgoing view leaves layout immediately, fades with `2px` blur over `160ms`, and the incoming view rises `6px` from blur over `240ms` ease-out. The first view is instant unless `animateInitial` is set.
 - The properties allowed to animate are `transform`, `opacity`, and `filter`. Colour transitions are also used for hover and status colour changes.
 - Reduced motion removes movement: press uses opacity `0.85`, spinner uses an opacity pulse, panels and views use opacity-only fades with the same timing, and the status pulse is off. Colour transitions stay.
+- Dialogs (OpenAPI approval included) use the Presence enter and exit: the panel rises from `translateY(6px) scale(0.98)` over `220ms` and leaves over `160ms`, while the scrim fades in step. Mode cards press to `scale(0.98)`; checkboxes and selection borders change colour over `200ms`. The active round's dot uses `animate-pulse-soft`.
 
 
 Tokens live in the `@theme` blocks in `apps/desktop/src/index.css`, mirrored by `apps/desktop/src/motion/tokens.ts`; `test/motion-tokens.test.ts` keeps them equal.
@@ -184,6 +185,13 @@ Tokens live in the `@theme` blocks in `apps/desktop/src/index.css`, mirrored by 
 - RunHistoryTable (checkbox select, score + bar, partial-run note); RunDiffPanel (score delta, 4 counters, grouped lists).
 - Settings: SectionNav, RoleRow (profile select + locality badge), ProfileList (groups Local / Cloud · API key / Custom, connection dot), ProfileEditor (read-only endpoint, model select, masked key with keyring note, consent row, Test connection and Recalibrate result cards).
 - Dialog: icon tile, title, body, footer on bg-0; WorkspaceTrustDialog (path box, launch plan table), CloudConsentDialog (sent list, caveats, acknowledgement checkbox gating Allow).
+- OpenApiApprovalDialog (720 px, warn icon tile): origin in a mono box plus service tag (`api · attached`) and document source (`/openapi.json · OpenAPI 3.0.3`); three counters on bg-2 (selected of eligible, GET that can't run, non-GET never called); toolbar with a filter input and Select No parameters / All / None ghost buttons; OperationRow checklist; storage note with lock icon; footer `Skip OpenAPI` (secondary) and `Approve N operations` (primary, count live, `aria-disabled` at 0). Compact variants share the dialog shell: Empty (no GET operations) and Too many (over 2,000 operations, striped overflow meter); both offer only `Continue without OpenAPI`.
+- OperationRow: 16 px checkbox (radius 4, accent fill when checked), `GET` method tag (mono 11/600 on bg-3, never colour alone), mono path with `{param}` segments in accent, summary in text-2, then a mono line with the values used (`sku = "LIN-OVR-M" (example)`, `limit = 20 (default)` or `no parameters`). Default checked only when the operation needs no parameter values. An operation whose required parameter has no example or default is listed disabled with the reason in warn. Non-GET operations are never listed, only counted.
+- VisualBaselineCard states: Changed (header with Low or Medium SeverityChip, compare meta, `Keep current baseline` / `Approve as new baseline`; ChangeMeter; baseline / this run / diff thumbnails with captions), Approved (passed icon tile and chip, "not reported again", survives run deletion; the next run shows `0.0% changed · no visual finding`), Kept (lock icon, reported again next run), First baseline (`First run` neutral chip, single thumbnail, PNG meta, no actions), Size mismatch (Medium chip, two outlines drawn to scale with mono sizes, "counts as fully changed", same two actions; wording follows the engine's mismatch policy).
+- ChangeMeter: big changed % (30/34 · 600, tabular) with mono pixel count, beside a three-zone scale: 0–1 % no finding (bg-3), 1–10 % Low (text-2 at 42 %), >10 % Medium (flaky at 34 %); a 2 px marker with the value above it. Zones are piecewise, not linear, so the 1 % band stays readable. Low severity uses a neutral chip (bg-3, text-2, dash glyph); Medium uses the flaky colour with a triangle glyph.
+- ModeCard adaptive row: under a hairline, "Adaptive rounds", one 14×4 px pip per round (accent on the selected card, line-2 strength otherwise), the count, and extras on the right (`+ SAST`, `+ SAST, security probes`). Quick reads "none".
+- PhaseBar adaptive segments: one segment per round (`Adapt 1`, `Adapt 2`), each weighted by its sub-budget and covering that round's adapt and run work. Done rounds show `1:26 · +6` (time and specs added); the active round uses the loop icon in accent and `elapsed / budget`. When no model is available the Adapt segment renders skipped (dashed) with `skipped · no model`.
+- AdaptiveRoundsPanel: one row per round (name and state, what the round asked for, counter tags `8 proposed` / `6 added` (accent tint) / `1 duplicate` / `1 not relevant`, a reason line for each dropped spec, time and model calls, passed/failed StatusChips). The active row is tinted accent 4 % and shows a pulse dot and up to 8 progress pips for streamed specs.
 
 ## Screen layouts
 
@@ -214,6 +222,15 @@ Section nav. Model roles (planner / analyzer each pick a profile). Profiles grou
 ### Cloud consent dialog
 
 Overlay with endpoint host, what leaves the machine, redaction caveat, per-origin storage, persistent badge, acknowledgement checkbox, Keep local / Allow.
+
+### Phase 4 additions
+
+Mockups: `docs/images/design/p4-standard-mode.png`, `p4-visual-baseline.png`, `p4-openapi-approval.png`.
+
+- **Dashboard, Standard selected:** mode cards gain the adaptive row (Quick none, Standard 2, Deep 5). The line beside Run Verdict states what the mode adds ("Up to 2 adaptive rounds after the first analysis, then SAST").
+- **RunView, Standard:** the phase bar gains one Adapt segment per round between Analyze and Scan; an Adaptive rounds panel sits next to the live log, whose adapting lines name every dropped spec and why. Below the bar the counters read `41 of 64 tests · 15 of 20 model calls`.
+- **TestDetail Evidence tab:** the VisualBaselineCard follows the evidence tiles. Approve and Keep swap the card header in place (Presence enter); the thumbnails and meter stay put so the decision is visible next to its evidence.
+- **OpenAPI operation approval dialog:** opens before an attach or reuse run's OpenAPI smoke, only when the document was found on an origin in the run's OriginSet. It never appears for a managed launch of a trusted workspace. Browser tests continue while it is open. The choice is stored per project and origin and can be changed later; a kept `api_get` spec whose operation is no longer approved is skipped with the reason.
 
 ## Implementation notes
 
