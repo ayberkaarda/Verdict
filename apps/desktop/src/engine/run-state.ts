@@ -2,6 +2,7 @@ import type {
   FindingSummary,
   HealthScore,
   LogLevel,
+  OpenApiApprovalRequest,
   PartialReason,
   RunEvent,
   RunLlmInfo,
@@ -63,6 +64,54 @@ export interface TestRow {
   resultId?: string;
 }
 
+/** Adaptive rounds per mode (SPEC §3.1): Quick none, Standard 2, Deep 5. */
+export const ADAPTIVE_ROUNDS: Readonly<Record<RunMode, number>> = {
+  quick: 0,
+  standard: 2,
+  deep: 5,
+};
+
+/**
+ * One ADAPTING round as the renderer follows it: the request (`adapting`), then the admitted specs
+ * running and their failures analysed (`running`), then `done`. The counts come from the
+ * engine's round log line; tests are the ones that started during the round.
+ */
+export interface AdaptiveRound {
+  /** 1-based. */
+  round: number;
+  stage: 'adapting' | 'running' | 'done';
+  startedMs: number;
+  /** Run-relative end of the round's last phase event. */
+  endedMs?: number;
+  requested?: number;
+  focusAreas?: number;
+  accepted?: number;
+  duplicates?: number;
+  irrelevant?: number;
+  testIds: string[];
+}
+
+export interface AdaptiveState {
+  rounds: AdaptiveRound[];
+  /** ADAPTING was skipped before its first round (no planner model). */
+  skipped: boolean;
+  /** Why ADAPTING stopped, from the engine's log line (`every adaptive round of this mode ran`). */
+  stop: string | null;
+}
+
+/** An OpenAPI document the run found, by service origin. */
+export interface OpenApiDocumentInfo {
+  /** Where it was found: a URL path on the origin, or a workspace-relative file. */
+  source: string;
+  operations: number;
+}
+
+export interface OpenApiState {
+  documents: Record<string, OpenApiDocumentInfo>;
+  /** Approval requests the run is waiting for, oldest first. */
+  pending: OpenApiApprovalRequest[];
+}
+
 export interface RunState {
   runId: string;
   mode: RunMode;
@@ -82,6 +131,10 @@ export interface RunState {
   summary: RunSummary | null;
   /** The run's LLM roles and call counts, from the `planning` event and the summary. */
   llm: RunLlmInfo | null;
+  /** ADAPTING rounds (Standard and Deep). Absent from records stored before Phase 4. */
+  adaptive?: AdaptiveState;
+  /** OpenAPI documents and pending approval requests. Absent from older records. */
+  openapi?: OpenApiState;
   /** Run-relative time of the last event; the final duration once the run has finished. */
   lastEventMs: number;
 }
@@ -106,8 +159,225 @@ export function createRunState(init: {
     score: null,
     summary: null,
     llm: null,
+    adaptive: { rounds: [], skipped: false, stop: null },
+    openapi: { documents: {}, pending: [] },
     lastEventMs: 0,
   };
+}
+
+const EMPTY_ADAPTIVE: AdaptiveState = { rounds: [], skipped: false, stop: null };
+const EMPTY_OPENAPI: OpenApiState = { documents: {}, pending: [] };
+
+/** The run's adaptive rounds, empty for records that predate them. */
+export function adaptiveOf(run: RunState): AdaptiveState {
+  return run.adaptive ?? EMPTY_ADAPTIVE;
+}
+
+/**
+ * Whether the run's adaptive rounds are known. A stored run opened from History, or a record from
+ * before Phase 4, has no round details; neither has a finished run whose engine reported nothing
+ * about ADAPTING (no phase event, stop line or summary).
+ */
+export function adaptiveKnown(run: RunState): boolean {
+  const { adaptive } = run;
+  if (adaptive === undefined) {
+    return false;
+  }
+  return (
+    run.status === 'running' ||
+    adaptive.rounds.length > 0 ||
+    adaptive.skipped ||
+    adaptive.stop !== null ||
+    run.summary?.adaptive !== undefined
+  );
+}
+
+/** Key prefix of a document found in the workspace (its log line names a file, not an origin). */
+const WORKSPACE_DOCUMENT = 'workspace:';
+
+/** The document behind an origin's approval request: found on the origin, else in the workspace. */
+export function openapiDocumentFor(
+  openapi: OpenApiState,
+  origin: string,
+): OpenApiDocumentInfo | undefined {
+  return (
+    openapi.documents[origin] ??
+    Object.entries(openapi.documents).find(([key]) => key.startsWith(WORKSPACE_DOCUMENT))?.[1]
+  );
+}
+
+/** The run's OpenAPI state, empty for records that predate it. */
+export function openapiOf(run: RunState): OpenApiState {
+  return run.openapi ?? EMPTY_OPENAPI;
+}
+
+const ROUND_LINE =
+  /^adaptive round (\d+): requested (\d+) spec\(s\) for (\d+) focus area\(s\); (\d+) accepted, (\d+) duplicate\(s\), (\d+) irrelevant/;
+const STOP_LINE = /^adapting (?:ended|skipped|stopped): (.+)$/;
+// Up to the last ` with N operation`: a workspace path may contain spaces.
+const DOCUMENT_LINE = /^OpenAPI document found at (.+) with (\d+) operation/;
+const ANSWERED_LINES = [
+  /^no OpenAPI operation of (\S+) was approved/,
+  /^\d+ OpenAPI operation\(s\) of (\S+) approved and stored/,
+];
+
+/** Strips a trailing slash so origins from different lines compare equal. */
+function originKey(origin: string): string {
+  return origin.replace(/\/+$/, '');
+}
+
+function closeRound(rounds: AdaptiveRound[], endMs?: number): AdaptiveRound[] {
+  const last = rounds.at(-1);
+  if (last === undefined || last.stage === 'done') {
+    return rounds;
+  }
+  const endedMs = Math.max(last.startedMs, last.endedMs ?? endMs ?? last.startedMs);
+  return [...rounds.slice(0, -1), { ...last, stage: 'done', endedMs }];
+}
+
+function withLastRound(
+  adaptive: AdaptiveState,
+  patch: (round: AdaptiveRound) => AdaptiveRound,
+): AdaptiveState {
+  const last = adaptive.rounds.at(-1);
+  if (last === undefined) {
+    return adaptive;
+  }
+  return { ...adaptive, rounds: [...adaptive.rounds.slice(0, -1), patch(last)] };
+}
+
+/** Whether an adaptive round is open: its specs' RUNNING and ANALYZING belong to it. */
+function openRound(adaptive: AdaptiveState): AdaptiveRound | undefined {
+  const last = adaptive.rounds.at(-1);
+  return last !== undefined && last.stage !== 'done' ? last : undefined;
+}
+
+type PhaseEvent = Extract<RunEvent, { type: 'phase' }>;
+
+/** ADAPTING bookkeeping for a phase event; `true` when the event belongs to an open round. */
+function adaptivePhase(adaptive: AdaptiveState, event: PhaseEvent): [AdaptiveState, boolean] {
+  if (event.phase === 'adapting') {
+    if (event.status === 'skipped') {
+      return [adaptive.rounds.length === 0 ? { ...adaptive, skipped: true } : adaptive, false];
+    }
+    if (event.status === 'started') {
+      const rounds = closeRound(adaptive.rounds, event.elapsedMs);
+      return [
+        {
+          ...adaptive,
+          rounds: [
+            ...rounds,
+            {
+              round: rounds.length + 1,
+              stage: 'adapting',
+              startedMs: event.elapsedMs,
+              testIds: [],
+            },
+          ],
+        },
+        false,
+      ];
+    }
+    return [withLastRound(adaptive, (round) => ({ ...round, endedMs: event.elapsedMs })), false];
+  }
+  const open = openRound(adaptive);
+  if (open === undefined) {
+    return [adaptive, false];
+  }
+  if (event.phase === 'running' || event.phase === 'analyzing') {
+    if (event.status === 'skipped') {
+      return [adaptive, true];
+    }
+    return [
+      withLastRound(adaptive, (round) => ({
+        ...round,
+        stage: event.phase === 'running' && event.status === 'started' ? 'running' : round.stage,
+        endedMs: event.elapsedMs,
+      })),
+      true,
+    ];
+  }
+  // Any later phase (scan, report) ends the round.
+  return [{ ...adaptive, rounds: closeRound(adaptive.rounds, event.elapsedMs) }, false];
+}
+
+type LogEvent = Extract<RunEvent, { type: 'log' }>;
+
+function adaptiveLog(adaptive: AdaptiveState, event: LogEvent): AdaptiveState {
+  const round = ROUND_LINE.exec(event.message);
+  if (round !== null) {
+    const [, index, requested, focus, accepted, duplicates, irrelevant] = round.map(Number);
+    return {
+      ...adaptive,
+      rounds: adaptive.rounds.map((entry) =>
+        entry.round === index
+          ? {
+              ...entry,
+              requested: requested ?? 0,
+              focusAreas: focus ?? 0,
+              accepted: accepted ?? 0,
+              duplicates: duplicates ?? 0,
+              irrelevant: irrelevant ?? 0,
+            }
+          : entry,
+      ),
+    };
+  }
+  const stop = STOP_LINE.exec(event.message);
+  if (stop !== null) {
+    // The engine enters ADAPTING before it knows there is anything to ask: a round that never
+    // sent a request (nothing to follow up) is not a round.
+    const last = adaptive.rounds.at(-1);
+    const rounds =
+      last !== undefined && last.requested === undefined
+        ? adaptive.rounds.slice(0, -1)
+        : adaptive.rounds;
+    return { ...adaptive, rounds: closeRound(rounds), stop: stop[1] ?? null };
+  }
+  return adaptive;
+}
+
+function openapiLog(openapi: OpenApiState, event: LogEvent): OpenApiState {
+  if (event.openapiApproval !== undefined) {
+    const request = event.openapiApproval;
+    const origin = originKey(request.origin);
+    return {
+      ...openapi,
+      pending: [...openapi.pending.filter((entry) => originKey(entry.origin) !== origin), request],
+    };
+  }
+  const document = DOCUMENT_LINE.exec(event.message);
+  if (document !== null) {
+    const where = document[1] ?? '';
+    let origin = '';
+    let source = where;
+    if (URL.canParse(where)) {
+      const url = new URL(where);
+      origin = url.origin;
+      source = `${url.pathname}${url.search}`;
+    }
+    return {
+      ...openapi,
+      documents: {
+        ...openapi.documents,
+        [origin === '' ? `${WORKSPACE_DOCUMENT}${where}` : origin]: {
+          source,
+          operations: Number(document[2] ?? 0),
+        },
+      },
+    };
+  }
+  for (const line of ANSWERED_LINES) {
+    const answered = line.exec(event.message);
+    if (answered !== null) {
+      const origin = originKey(answered[1] ?? '');
+      return {
+        ...openapi,
+        pending: openapi.pending.filter((entry) => originKey(entry.origin) !== origin),
+      };
+    }
+  }
+  return openapi;
 }
 
 const pct = (value: number | null): string =>
@@ -238,6 +508,15 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
 
   switch (event.type) {
     case 'phase': {
+      const [adaptive, inRound] = adaptivePhase(adaptiveOf(state), event);
+      next = { ...next, adaptive };
+      if (event.llm !== undefined) {
+        next = { ...next, llm: event.llm };
+      }
+      if (inRound) {
+        // An adaptive round's own RUNNING and ANALYZING: the first pass keeps its segments.
+        break;
+      }
       const prev = state.phases[event.phase];
       const phase: PhaseState =
         event.status === 'started'
@@ -250,9 +529,6 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
               }
             : { status: 'skipped' };
       next = { ...next, phases: { ...state.phases, [event.phase]: phase } };
-      if (event.llm !== undefined) {
-        next = { ...next, llm: event.llm };
-      }
       break;
     }
     case 'service_status':
@@ -280,7 +556,17 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
         ),
       };
       break;
-    case 'test_started':
+    case 'test_started': {
+      const round = openRound(adaptiveOf(state));
+      if (round !== undefined && !round.testIds.includes(event.testId)) {
+        next = {
+          ...next,
+          adaptive: withLastRound(adaptiveOf(state), (entry) => ({
+            ...entry,
+            testIds: [...entry.testIds, event.testId],
+          })),
+        };
+      }
       next = {
         ...next,
         tests: upsert(
@@ -290,6 +576,7 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
         ),
       };
       break;
+    }
     case 'test_finished':
       next = { ...next, tests: withResult(state.tests, event) };
       break;
@@ -321,18 +608,32 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
           row.state === 'running' ? { ...row, state: 'skipped' } : row,
         ),
         phases: closeOpenPhases(state.phases, summaryDuration(event.summary)),
+        adaptive: {
+          ...adaptiveOf(state),
+          rounds: closeRound(adaptiveOf(state).rounds, summaryDuration(event.summary)),
+        },
+        // A question still open when the run ended is dropped by the engine.
+        openapi: { ...openapiOf(state), pending: [] },
       };
       break;
     case 'log':
+      next = {
+        ...next,
+        adaptive: adaptiveLog(adaptiveOf(state), event),
+        openapi: openapiLog(openapiOf(state), event),
+      };
       break;
   }
 
-  const line = describeEvent(
-    event,
-    event.type === 'test_finished'
-      ? state.tests.find((row) => row.id === event.testId)?.title
-      : undefined,
-  );
+  const line =
+    event.type === 'phase' && event.phase === 'adapting' && event.status !== 'skipped'
+      ? adaptingLine(next, event.status)
+      : describeEvent(
+          event,
+          event.type === 'test_finished'
+            ? state.tests.find((row) => row.id === event.testId)?.title
+            : undefined,
+        );
   if (line !== undefined) {
     const row: LogRow = { id: state.nextLogId, atMs, ...line };
     const logs =
@@ -342,6 +643,22 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
     next = { ...next, logs, nextLogId: state.nextLogId + 1 };
   }
   return next;
+}
+
+/** "phase adapting · round 1 of 2" for the live log. */
+function adaptingLine(
+  run: RunState,
+  status: 'started' | 'done',
+): { level: LogLevel; message: string } {
+  const round = adaptiveOf(run).rounds.at(-1)?.round ?? 1;
+  const total = Math.max(ADAPTIVE_ROUNDS[run.mode], round);
+  return {
+    level: 'info',
+    message:
+      status === 'started'
+        ? `phase adapting · round ${String(round)} of ${String(total)}`
+        : `round ${String(round)} · request done`,
+  };
 }
 
 /** Model calls a run has used so far (calibration and retries included). */
