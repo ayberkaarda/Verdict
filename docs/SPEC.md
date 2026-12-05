@@ -122,6 +122,8 @@ LLM calls in Quick mode (at most 6):
 
 With a cached calibration and no retries, 4 analysis slots remain. Each calibration or retry removes one analysis slot; analysis never borrows beyond the counter.
 
+**Adaptive rounds (Standard and Deep).** After ANALYZING, each round asks the planner model for at most **8** follow-up specs (`ADAPTIVE_SPECS_PER_ROUND`), fewer when `maxTests` or the calibrated estimate leaves less room, then runs and analyses them. Focus areas are chosen deterministically (failed tests, then findings by severity, then pages without a non-smoke spec) and never repeat across rounds. A returned spec is admitted only if it passes the spec validator and the adaptive gate: its slug and step list are new among the run's and kept specs, it does not match a blocked kept or retired identity, its first step is a `goto`, and every `goto` resolves into the `OriginSet` and a discovered route or crawled page. Admitted specs have origin `adaptive`. Failure analysis keeps **one LLM call reserved for every adaptive round still to come** and never borrows from that reserve. Rounds stop on the round cap, no model, call or test cap, under 2 s left, no new targets or nothing new admitted; with no model the first round is `skipped` without a call.
+
 Deterministic work (no LLM):
 
 - Framework, package manager, workspace layout and dev command detection (`package.json`, lockfiles, `pnpm-workspace.yaml`, `turbo.json`, config files, README regex)
@@ -413,7 +415,7 @@ IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING
 - The prompt names the canonical folder path, states that "install and launch run this project's code with your privileges; Verdict does not sandbox it", and shows the launch plan with resolved commands.
 - Trust is stored per canonical path in `workspace_trust` (§6) and can be revoked in Settings. A trusted folder whose `package.json` scripts or lockfile hash changed since trust was granted shows the changed scripts again before the next install or launch.
 - An untrusted folder can only be used in attach mode and for read-only analysis (route extraction, OpenAPI lookup, source maps).
-- CLI: `verdict run <path>` refuses managed launch for an untrusted folder unless `--trust-workspace` is given; in a TTY it asks. `--yes` approves highlighted risky scripts and non-loopback attach confirmation only; it never implies workspace trust or approval to reuse an unidentified listener (which requires `--reuse-unidentified service=<name>|port=<n>`, repeatable, one listener per value, §3.4).
+- CLI: `verdict run <path>` refuses managed launch for an untrusted folder unless `--trust-workspace` is given; in a TTY it asks. `--yes` approves highlighted risky scripts and non-loopback attach confirmation only; it never implies workspace trust or approval to reuse an unidentified listener (which requires `--reuse-unidentified service=<name>|port=<n>`, repeatable, one listener per value, §3.4). OpenAPI operations of attached or reused services are approved with `--approve-openapi "GET /path"` (repeatable) or `--approve-openapi-all-parameterless` (§9.4); neither flag is implied by `--yes`.
 
 **What Verdict contains, and what it does not.** `CommandPolicy` limits what Verdict spawns, `PathPolicy` what Verdict reads, `NetworkPolicy` and `SafeHttpClient` where Verdict's browser and HTTP clients connect. The user's app and its dependencies run unrestricted, as they would in a terminal. Verdict makes no claim about their filesystem, credential or network access.
 
@@ -422,6 +424,7 @@ IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING
 - Authorised workspace roots and attachable origins come only from the server's launch configuration (`verdict mcp --root <dir> … --origin <url> …`) or the MCP client's configured roots, intersected with Verdict's own trust store. A path or URL argument outside the grants is refused.
 - `get_findings`, `get_failure_bundle` and run listings are scoped by root **and** origin: a managed run is visible only if its project is inside a granted root; an attach run only if its attach origins are granted, and its source evidence (source excerpts, mapped file locations, patches) only if its project folder is also inside a granted root. An attach run without such a folder exposes browser-side evidence only. An unknown or foreign run ID returns "not found", the same answer as for a missing run.
 - Managed launch, dependency install and active probes require host-mediated approval through the MCP elicitation mechanism (the user confirms in the client). If the client offers no approval channel, these operations are refused (fail closed); attach-mode runs against granted origins remain possible.
+- OpenAPI operation approval (§9.4) is never requested over MCP: the server never waits for it, so operations of an attached or reused service that have no stored approval are skipped.
 
 **Cloud provider consent.** Local profiles (loopback base URL and a model that runs locally, §3.5) need no consent; custom loopback endpoints are user-trusted (§3.5). A cloud provider (any other base URL, or a cloud-backed model served through a local Ollama) is used only after a one-time explicit consent, asked the first time a profile with that origin is selected, tested or asked for its model list. One rule applies throughout: **no request of any kind** (model listing, connection test, calibration, generation, analysis) reaches a cloud origin before a stored consent for that exact origin.
 
@@ -756,7 +759,7 @@ If a candidate qualifies:
 
 ### 9.4 OpenAPI smoke
 
-`OpenApiLocator` looks for `openapi.{json,yaml,yml}` or `swagger.{json,yaml}` in the workspace (through `PathPolicy`). On the running app it probes `/openapi.json`, `/swagger.json`, `/api-docs` and `/v3/api-docs` through `SafeHttpClient`, on origins in the run's `OriginSet` only. Fetching the document from these fixed paths is allowed for attached services too; it is what builds the approval checklist below. Only the operations need approval.
+`OpenApiLocator` looks for `openapi.{json,yaml,yml}` or `swagger.{json,yaml}` in the workspace (through `PathPolicy`). On the running app it probes `/openapi.json`, `/swagger.json`, `/api-docs` and `/v3/api-docs` through `SafeHttpClient`, on origins in the run's `OriginSet` only. Fetching the document from these fixed paths is allowed for attached services too; it is what builds the approval checklist below. Only the operations need approval. Discovery and `api_get` requests do not follow redirects: a redirect status is the result, and the redirect target is never contacted.
 
 **Parsing limits.** A document from the running app or the workspace is untrusted input:
 
@@ -768,6 +771,9 @@ If a candidate qualifies:
 
 - managed launch of a trusted workspace: all eligible GET operations run;
 - attached or reused services: the user first approves the operation set (a checklist of method + path, all unchecked by default except paths without parameters); only approved operations run, and the approval is stored per project and origin.
+- The DSL's `api_get` step has no origin field, so the binding lives in `schemaRef = "<origin>#/paths/<path>/get/responses/<code>"`. The runner reads origin and operation from it before every execution, and slug and step identity include the origin, so the same operation on another origin is a separate spec.
+- **Approval flow.** For an attached or reused service without a stored approval, the run sends the checklist on its event stream (a `log` event carrying `openapiApproval`) while the browser tests keep running, and the answer arrives through `engine.run.openapiApproval.answer`. Answered keys outside the pending checklist are rejected. If nothing answers (the question is withdrawn once nothing else is pending), nothing is called and the next run asks again. The CLI prompts in a TTY and otherwise uses the flags of §4.8; MCP skips (§4.8). The answer is stored per project and origin in `openapi_approvals`.
+- **Settings may only revoke.** `engine.openapi.approvals.set` can shrink an existing approval to a subset, and `clear` forgets the origin; neither can add an operation. The checklist pre-checks only parameterless operations.
 - Each `api_get` spec is bound to the service origin it was generated for. Before every execution, including retries and regression runs of kept specs (§3.4), the runner checks that this origin is in the current run's `OriginSet` and, for an attached or reused service, that the operation is still in the current approval; otherwise the spec is `skipped` with the reason.
 
 ### 9.5 Visual regression
@@ -775,8 +781,20 @@ If a candidate qualifies:
 For kept pages, a PNG screenshot is taken at a fixed viewport with `animations: 'disabled'` and `caret: 'hide'`, and compared with `pixelmatch` (threshold 0.1) against the approved baseline in `visual_baselines`.
 
 - More than 1 % changed pixels gives a `visual` finding (low); more than 10 % gives medium. The finding is owned by the page (`page_id`), and the diff image is evidence of kind `visual_diff` owned by the same page (§6).
+- A **kept page** is a crawled page whose path and query equal the first `goto` of a spec that was `kept` when the run started. Its screenshot is taken after RUNNING.
+- A size mismatch against the baseline counts as 100 % changed (medium); the diff is drawn on both images padded to the larger size.
+- The first baseline is created automatically only when no baseline row exists for the project, page path and viewport (1280x720 by default); a missing image file under an existing row is a problem, not a new baseline. Baselines are append-only rows; the newest row is active, and approval (`engine.visual.approve`) needs the candidate image persisted by that run.
 - Baselines are created on the first run of a page and replaced only after user approval. An approved image is copied to `<dataDir>/baselines/<projectId>/`, outside the run folder, so it survives deletion of the run that produced it.
 - Evidence screenshots stay JPEG; baselines are PNG because lossy compression breaks pixel diffs.
+
+### 9.6 Spec export and CLI exit codes
+
+`verdict export <runId> | --latest --out <dir>` writes one Playwright `.spec.ts` per spec plus `playwright.config.ts`, with the base URL taken from the run's web entry origin. Rules:
+
+- Fill values written as `${NAME}` are typed literally, as the runner does; the exported file never reads an environment variable chosen by a spec. Credentials are read only under Verdict's own names: the login form of an `auth` spec uses `VERDICT_TEST_USERNAME` and `VERDICT_TEST_PASSWORD`, and other detectable credential literals use `VERDICT_<SLUG>_FILL_<step>`.
+- A spec with an `api_get` step that carries a `schemaRef` is **refused**: the schema is not part of the spec, and a status-only check would pass a body that violates it. Refused specs are printed as skipped; exit code 2 when nothing could be exported.
+
+`verdict run` exit codes: **0** clean; **1** a failed or timed-out test of priority at or above `--fail-on` (`p0`, the default, or `p1`); **2** startup or crawl failure (including a startup-partial run), database open failure, refusal or malformed arguments (an invalid `--fail-on` included); **130** cancelled.
 
 ---
 
@@ -913,4 +931,6 @@ The first version of this specification was a single prompt. This table records 
 | Finding schema | `rootCause` | `observations[]` with evidence IDs + `hypothesis` | separates facts from guesses |
 | Privacy | none | redaction at every sink from Phase 1, masked screenshots, loopback provider by default | |
 | Extras | — | Web Vitals, OpenAPI smoke, visual regression, eval harness | |
+| OpenAPI approval | operations of attached services run unasked | per project and origin approval, bound through `schemaRef`, unanswered means not called, Settings can only revoke, redirects not followed (§9.4, [ADR-0006](adr/0006-openapi-approval-and-origin-binding.md)) | a GET can have side effects, and an `api_get` step has no origin field |
+| Spec export | any spec exported | specs with schema-bound `api_get` refused, credentials only under Verdict's variable names (§9.6) | the exported file cannot carry the schema, and a spec must not choose which environment variable is read |
 | Phases | MCP in Phase 7, CLI in Phase 4, no CI | CLI in Phase 1, MCP in Phase 4, CI from Phase 0 | |
