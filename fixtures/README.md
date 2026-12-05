@@ -49,3 +49,5 @@ Every toggle is an environment variable read by the fixture at start; the defaul
 | next-app | `HEAL_VARIANT=b` | `/heal` checkout button loses its test id, is renamed ("Confirm purchase") and a look-alike "Place order later" is added: not healable |
 | next-app | `REGRESSION=1` | `/products`, passing by default, throws a deferred TypeError after hydration (a new failure) |
 | next-app | `FIXED=1` | `/api/orders` answers 200, repairing `next-server-error-orders` |
+| next-app | `VISUAL_CHANGE=1` | `/cart` gets a tall coloured banner above its content (seeded `next-visual-cart`, scenario `visual`): over 10 % of the viewport changes against an approved baseline |
+| vite-express | `/api/catalog` (seeded `vx-schema-mismatch-catalog`, scenario `openapi`) | always on: the OpenAPI document at `/openapi.json` promises a numeric `price`, the response sends a string; the document also lists a POST that must never be called |
