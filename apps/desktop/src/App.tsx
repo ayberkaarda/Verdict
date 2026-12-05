@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { AppShell } from './app/AppShell';
 import { BackendContext } from './app/backend';
 import { HistoryContext } from './app/history';
-import { type ViewName, useNav } from './app/nav';
+import { type ViewName, testKeyOf, useNav } from './app/nav';
 import { ConsentHost } from './components/ConsentHost';
 import { EngineFailurePanel } from './components/EngineFailurePanel';
 import { engineCall, onEngineStatus } from './engine/client';
@@ -104,7 +104,7 @@ export function App({ backend, history }: { backend: RunBackend; history: Histor
   const failure = describeFailure(engine.status);
   const view = useNav((state) => state.view);
   const historyRunId = useNav((state) => state.historyRunId);
-  const testKey = useNav((state) => (state.test === null ? '' : state.test.resultId));
+  const testKey = useNav((state) => testKeyOf(state.test));
   const testRunId = useNav((state) => state.test?.runId);
   const chosenPath = useNav((state) => state.projectPath);
   const recent = useRunStore((state) => state.projects[0]);

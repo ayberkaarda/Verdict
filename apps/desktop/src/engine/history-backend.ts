@@ -4,11 +4,15 @@ import type {
   FailureBundle,
   FindingInfo,
   HealDecisionResult,
+  OpenApiApprovalInfo,
   PendingHealInfo,
   RunDetail,
   RunDiffResult,
   RunExport,
   RunListPage,
+  VisualApproveResult,
+  VisualImageKind,
+  VisualImageResult,
 } from './history-types';
 
 /**
@@ -35,6 +39,26 @@ export interface HistoryBackend {
   listHeals(projectId: string): Promise<PendingHealInfo[]>;
   approveHeal(healId: string): Promise<HealDecisionResult>;
   rejectHeal(healId: string): Promise<HealDecisionResult>;
+  /**
+   * One image of a `visual` finding of `runId`: the baseline it was compared with, the capture or
+   * the diff. `found: false` for a finding outside that run.
+   */
+  visualImage(runId: string, findingId: string, kind: VisualImageKind): Promise<VisualImageResult>;
+  /** Approves the finding's capture as the page's new baseline; `runId` is the run on screen. */
+  approveVisual(runId: string, findingId: string): Promise<VisualApproveResult>;
+  /** Stored OpenAPI approvals of a project, by service origin (SPEC §9.4). */
+  listOpenApiApprovals(projectId: string): Promise<OpenApiApprovalInfo[]>;
+  /**
+   * Revokes operations of a stored approval: `operations` is what stays approved, a subset of
+   * the stored set. Adding operations happens only through a run's checklist.
+   */
+  revokeOpenApiOperations(
+    projectId: string,
+    origin: string,
+    operations: readonly string[],
+  ): Promise<OpenApiApprovalInfo>;
+  /** Forgets the approval: the next run on that origin asks again. */
+  clearOpenApiApproval(projectId: string, origin: string): Promise<boolean>;
 }
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -51,6 +75,15 @@ export function safeEvidence(result: EvidenceReadResult): EvidenceReadResult {
     return result;
   }
   return { ok: false, code: 'unsupported', message: 'This evidence cannot be shown.' };
+}
+
+/** A visual image (PNG by contract) goes into a data URL only with clean base64; else `null`. */
+export function safeVisualImage(result: VisualImageResult): VisualImageResult {
+  const { image } = result;
+  if (image === null || BASE64.test(image.base64)) {
+    return result;
+  }
+  return { found: result.found, image: null };
 }
 
 /** The engine behind the desktop shell; every method is typed by the shared contract. */
@@ -86,6 +119,25 @@ export function createEngineHistoryBackend(): HistoryBackend {
     },
     async rejectHeal(healId) {
       return engineCall('engine.heals.reject', { healId });
+    },
+    async visualImage(runId, findingId, kind) {
+      return safeVisualImage(await engineCall('engine.visual.images', { runId, findingId, kind }));
+    },
+    async approveVisual(runId, findingId) {
+      return engineCall('engine.visual.approve', { runId, findingId });
+    },
+    async listOpenApiApprovals(projectId) {
+      return (await engineCall('engine.openapi.approvals.list', { projectId })).approvals;
+    },
+    async revokeOpenApiOperations(projectId, origin, operations) {
+      return engineCall('engine.openapi.approvals.set', {
+        projectId,
+        origin,
+        operations: [...operations],
+      });
+    },
+    async clearOpenApiApproval(projectId, origin) {
+      return (await engineCall('engine.openapi.approvals.clear', { projectId, origin })).cleared;
     },
   };
 }

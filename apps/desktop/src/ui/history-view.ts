@@ -221,6 +221,8 @@ export function runStateFromDetail(detail: RunDetail): RunState {
     target,
     startedAt: summary.startedAt,
   });
+  // A stored run keeps no round-by-round record of ADAPTING: leave it unknown, not empty.
+  delete base.adaptive;
   const tests: TestRow[] = detail.results.map((result) => {
     const row: TestRow = {
       id: result.slug,

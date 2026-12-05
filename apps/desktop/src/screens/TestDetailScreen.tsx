@@ -34,17 +34,31 @@ import {
 import { runLabel, seconds } from '../ui/format';
 import { type DisplayStatus, STATUS_STYLE } from '../ui/status-style';
 import { useResource } from '../ui/use-resource';
+import { PageFindingDetail } from './PageFindingDetail';
 
 type TabKey = 'observations' | 'hypothesis' | 'recommendation' | 'patch' | 'evidence';
 
 /** TestDetail: the failure bundle of one result (SPEC §8.6) and its pending heal (SPEC §9.2). */
 export function TestDetailScreen() {
   const test = useNav((state) => state.test);
+  const closeTest = useNav((state) => state.closeTest);
   if (test === null) {
     return null;
   }
-  return <TestDetail key={test.resultId} target={test} />;
+  if (test.resultId === null) {
+    // A finding owned by a page (a visual change): no result, no failure bundle.
+    return test.findingId === undefined ? null : (
+      <PageFindingDetail
+        key={test.findingId}
+        target={{ ...test, findingId: test.findingId }}
+        onBack={closeTest}
+      />
+    );
+  }
+  return <TestDetail key={test.resultId} target={{ ...test, resultId: test.resultId }} />;
 }
+
+type ResultTarget = TestTarget & { resultId: string };
 
 function needsReview(result: RunResultInfo): boolean {
   return (
@@ -69,7 +83,7 @@ type Decision =
   | { state: 'error'; message: string }
   | { state: 'done'; action: 'approve' | 'reject'; revision: number | null };
 
-function TestDetail({ target }: { target: TestTarget }) {
+function TestDetail({ target }: { target: ResultTarget }) {
   const history = useHistoryBackend();
   const closeTest = useNav((state) => state.closeTest);
   const openTest = useNav((state) => state.openTest);
