@@ -13,6 +13,7 @@ import {
 import {
   RunModeSchema,
   type RunEvent,
+  type TestPriority,
   type RunSummary,
   type RunTarget,
   type WorkspaceTrustStatus,
@@ -24,9 +25,48 @@ import { buildLlmStage, childEnvironment, type LlmFlags } from './llm.js';
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
 export type RunStages = NonNullable<EngineRunOptions['stages']>;
 type ConfirmationPort = NonNullable<EngineRunOptions['confirm']>;
+type OpenApiApproval = Exclude<NonNullable<EngineRunOptions['openApiApproval']>, 'answer'>;
+type OpenApiQuestion = Parameters<OpenApiApproval>[0];
 
-/** Exit codes of `verdict run`. A partial report is still a completed run. */
-export const RUN_EXIT_CODES = Object.freeze({ completed: 0, failed: 2, cancelled: 130 });
+/**
+ * Exit codes of `verdict run` (PHASES Phase 4): `0` a clean run, `1` a completed run with a
+ * failing test at or above the `--fail-on` priority, `2` a run error (including startup, crawl
+ * and usage errors), `130` cancelled (Ctrl+C). Other partial reports follow the test threshold.
+ */
+export const RUN_EXIT_CODES = Object.freeze({
+  completed: 0,
+  failing: 1,
+  failed: 2,
+  cancelled: 130,
+});
+
+/** `--fail-on`: the lowest test priority whose failure makes the exit code `1`. */
+export type FailOn = 'p0' | 'p1';
+export const FAIL_ON_VALUES: readonly FailOn[] = ['p0', 'p1'];
+
+const FAILS_ON: Readonly<Record<FailOn, ReadonlySet<TestPriority>>> = {
+  p0: new Set(['p0']),
+  p1: new Set(['p0', 'p1']),
+};
+
+/**
+ * The exit code of a finished run: its outcome, and for a completed run whether a test at or above
+ * `failOn` failed or timed out (a flaky test passed on retry and does not count).
+ */
+export function runExitCode(
+  summary: Pick<RunSummary, 'status' | 'partialReason'>,
+  failedPriorities: ReadonlySet<TestPriority>,
+  failOn: FailOn,
+): number {
+  if (summary.status !== 'completed') return RUN_EXIT_CODES[summary.status];
+  if (summary.partialReason === 'startup' || summary.partialReason === 'crawl_failed') {
+    return RUN_EXIT_CODES.failed;
+  }
+  for (const priority of failedPriorities) {
+    if (FAILS_ON[failOn].has(priority)) return RUN_EXIT_CODES.failing;
+  }
+  return RUN_EXIT_CODES.completed;
+}
 
 export interface RunCommandOptions {
   readonly path?: string | undefined;
@@ -56,6 +96,16 @@ export interface RunCommandOptions {
    * credentials come from VERDICT_TEST_USERNAME and VERDICT_TEST_PASSWORD.
    */
   readonly loginSpec?: string | undefined;
+  /** `--fail-on p0|p1` (default `p0`): which failing tests make the exit code `1`. */
+  readonly failOn?: string | undefined;
+  /**
+   * `--approve-openapi <operation>` (repeatable, `GET /path` or `/path`): approves these GET
+   * operations of an attached or reused service that has no stored approval (SPEC §9.4). The
+   * approval is stored for the project and origin.
+   */
+  readonly approveOpenApi?: readonly string[] | undefined;
+  /** `--approve-openapi-all-parameterless`: approves every pre-checked GET (no parameters). */
+  readonly approveOpenApiParameterless?: boolean | undefined;
 }
 
 export interface RunCommandIo {
@@ -133,6 +183,10 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
   }
   const mode = RunModeSchema.safeParse(options.mode);
   if (!mode.success) return fail(`unknown mode "${options.mode}" (quick, standard or deep)`);
+  const failOn = FAIL_ON_VALUES.find((value) => value === (options.failOn ?? 'p0'));
+  if (failOn === undefined) {
+    return fail(`unknown --fail-on "${options.failOn ?? ''}" (p0 or p1)`);
+  }
   const reuse = parseReuseApprovals(options.reuseUnidentified ?? []);
   if (typeof reuse === 'string') {
     return fail(
@@ -183,6 +237,8 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     },
   };
 
+  const openApiApproval = cliOpenApiApproval(options, io);
+
   // The command ends when the engine reports the run done (teardown finished or its deadline
   // passed), never at `run_finished` alone: the caller exits the process right after.
   const done = new Map<string, RunSummary>();
@@ -208,7 +264,15 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
       `verdict: warning: ${message ?? 'the LLM provider cannot be used'}; continuing without the LLM (smoke tests only)`,
     );
   };
+  // Priorities of the tests that failed or timed out, for the exit code.
+  const failedPriorities = new Set<TestPriority>();
   const onEvent = (event: RunEvent): void => {
+    if (
+      event.type === 'test_finished' &&
+      (event.result.status === 'failed' || event.result.status === 'timeout')
+    ) {
+      failedPriorities.add(event.result.priority);
+    }
     if (
       event.type === 'phase' &&
       event.phase === 'planning' &&
@@ -224,8 +288,15 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     else describe(stdout, event);
   };
 
-  mkdirSync(options.dataDir, { recursive: true });
-  const db = openDataDirDatabase(options.dataDir);
+  let db;
+  try {
+    mkdirSync(options.dataDir, { recursive: true });
+    db = openDataDirDatabase(options.dataDir);
+  } catch (error) {
+    return fail(
+      `cannot open the database: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   try {
     const flags: LlmFlags = {
       planner: options.planner,
@@ -259,6 +330,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
         stages,
         dataDir: options.dataDir,
         confirm,
+        openApiApproval,
         onEvent,
         onRunDone,
         ...(options.allowNonLoopback ? { allowNonLoopback: true } : {}),
@@ -301,12 +373,70 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     const summary = await whenDone(runId);
     io.signal?.removeEventListener('abort', cancel);
     if (!options.json) printSummary(stdout, summary);
-    return RUN_EXIT_CODES[summary.status];
+    return runExitCode(summary, failedPriorities, failOn);
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
   } finally {
     db.close();
   }
+}
+
+/** `GET /path` for an operation flag given as `GET /path` or `/path`. */
+function operationFlag(value: string): string {
+  const trimmed = value.trim();
+  return /^get\s+/i.test(trimmed) ? `GET ${trimmed.replace(/^get\s+/i, '')}` : `GET ${trimmed}`;
+}
+
+/**
+ * The CLI's answer to an OpenAPI approval request (SPEC §9.4): the `--approve-openapi` flags
+ * when given; otherwise a TTY shows the checklist and asks about the pre-checked operations; a
+ * non-interactive run calls none of them and says how to approve them.
+ */
+function cliOpenApiApproval(options: RunCommandOptions, io: RunCommandIo): OpenApiApproval {
+  const flagged = new Set((options.approveOpenApi ?? []).map(operationFlag));
+  return async (question: OpenApiQuestion) => {
+    const eligible = question.checklist.filter((entry) => entry.ineligible === null);
+    if (flagged.size > 0 || options.approveOpenApiParameterless === true) {
+      const chosen = eligible
+        .filter(
+          (entry) =>
+            flagged.has(entry.key) ||
+            (options.approveOpenApiParameterless === true && entry.defaultChecked),
+        )
+        .map((entry) => entry.key);
+      if (chosen.length > 0) {
+        line(
+          io.stderr,
+          `verdict: approved ${String(chosen.length)} OpenAPI GET operation(s) of ${question.origin}: ${chosen.join(', ')}`,
+        );
+        return chosen;
+      }
+    }
+    const preChecked = eligible.filter((entry) => entry.defaultChecked);
+    if (io.ask === undefined) {
+      line(
+        io.stderr,
+        `verdict: notice: ${question.origin} serves an OpenAPI document; none of its ${String(eligible.length)} testable GET operation(s) is called without approval. Approve with --approve-openapi "GET /path" (repeatable) or --approve-openapi-all-parameterless.`,
+      );
+      return null;
+    }
+    const lines = [
+      '',
+      `OpenAPI operations of ${question.origin} (only approved GET operations are called):`,
+      ...question.checklist.map(
+        (entry) =>
+          `  [${entry.defaultChecked ? 'x' : ' '}] ${entry.key}${entry.ineligible === null ? '' : `  (not testable: ${entry.ineligible.replaceAll('_', ' ')})`}`,
+      ),
+    ];
+    io.stderr.write(`${lines.join('\n')}\n`);
+    if (preChecked.length === 0) return null;
+    const approved = yes(
+      await io.ask(
+        `Approve the ${String(preChecked.length)} pre-checked GET operation(s) for this project? [y/N] `,
+      ),
+    );
+    return approved ? preChecked.map((entry) => entry.key) : null;
+  };
 }
 
 /**
@@ -483,6 +613,13 @@ function printSummary(out: Writable, summary: RunSummary): void {
         `    - [${finding.severity}] ${finding.title} (${finding.source}; location ${finding.location})`,
       );
     }
+  }
+  const adaptive = summary.adaptive;
+  if (adaptive !== undefined) {
+    line(
+      out,
+      `  adaptive: ${String(adaptive.rounds)} round(s), ${String(adaptive.accepted)} spec(s) added, ${String(adaptive.duplicates)} duplicate(s) and ${String(adaptive.irrelevant)} irrelevant refused${adaptive.stopReason === null ? '' : ` (${adaptive.stopReason.replaceAll('_', ' ')})`}`,
+    );
   }
   const llm = summary.llm;
   if (llm !== undefined && llm.status !== 'disabled') {

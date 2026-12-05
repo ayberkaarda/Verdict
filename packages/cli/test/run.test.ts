@@ -416,7 +416,8 @@ describe('verdict run', () => {
       stderr: err.stream,
       engine: { stages: unidentifiedListenerStages(asked) },
     });
-    expect(code).toBe(0);
+    // The app never started: a run error (PHASES Phase 4 exit codes).
+    expect(code).toBe(2);
     expect(asked).toEqual(['risky-script:true', 'reuse-listener:false']);
     const events = parse(out.text());
     expect(events).not.toContainEqual(expect.objectContaining({ status: 'reused' }));
