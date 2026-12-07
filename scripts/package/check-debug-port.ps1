@@ -1,91 +1,202 @@
-# Release-build check (SPEC 4.3): the installed app passes no debugging flag to WebView2 and opens
-# no debugging port, even when WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS requests one.
+# The E2E-only control bypasses the startup sanitizer and receives the same WebView2
+# environment flag as the installed app. It must open that port and serve /json/version.
+# Elevated WebView2 ignores environment flags, so an elevated caller runs both probes in
+# one least-privilege interactive task under the same user. If the task or the control
+# cannot prove that the flag works, the result is inconclusive and fails CI.
 #
-# Starts the installed app with the variable set, waits until its WebView2 processes are up,
-# then asserts that none of them carries a remote-debugging switch and that nothing listens on
-# the requested port. Administrator-set WebView2 registry policy is outside the app's control
-# and not covered here. Meant for a CI runner: the app window is shown while it runs.
-#
-# Usage: ./scripts/package/check-debug-port.ps1 -InstallDir <dir> [-Port 9339]
+# Usage: ./scripts/package/check-debug-port.ps1 -InstallDir <dir> -ControlExe <e2e-exe>
 
 param(
   [Parameter(Mandatory = $true)][string]$InstallDir,
-  [int]$Port = 9339,
-  [int]$TimeoutSeconds = 90
+  [string]$ControlExe,
+  [ValidateRange(1, 65535)][int]$Port = 9339,
+  [int]$TimeoutSeconds = 60,
+  [switch]$LimitedSession
 )
 
 $ErrorActionPreference = 'Stop'
 
-function Fail([string]$message) {
-  Write-Host "[debug-port] error: $message"
-  exit 1
+function Quote-Literal([string]$value) {
+  return "'" + $value.Replace("'", "''") + "'"
 }
 
-$exe = Get-ChildItem -Path $InstallDir -Filter '*.exe' -File |
-  Where-Object { $_.Name -notin @('node.exe', 'uninstall.exe') } |
-  Select-Object -First 1
-if ($null -eq $exe) { Fail "no app executable in $InstallDir" }
-
-if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
-  Fail "port $Port is already in use before the app starts"
+function Invoke-LimitedCheck([string]$user) {
+  $task = "VerdictWebView2-$([guid]::NewGuid())"
+  $log = Join-Path $scratch 'task.log'
+  $result = Join-Path $scratch 'task.result'
+  $command = @"
+`$ErrorActionPreference = 'Stop'
+try {
+  `$env:Path = $(Quote-Literal $env:Path)
+  `$parameters = @{
+    InstallDir = $(Quote-Literal $InstallDir)
+    ControlExe = $(Quote-Literal $ControlExe)
+    Port = $Port
+    TimeoutSeconds = $TimeoutSeconds
+    LimitedSession = `$true
+  }
+  & $(Quote-Literal $PSCommandPath) @parameters *> $(Quote-Literal $log)
+  [IO.File]::WriteAllText($(Quote-Literal $result), '0')
+} catch {
+  `$_ | Out-String | Add-Content -LiteralPath $(Quote-Literal $log)
+  [IO.File]::WriteAllText($(Quote-Literal $result), '1')
+}
+"@
+  $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+  $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'pwsh.exe') `
+    -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $encoded"
+  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+  try {
+    Register-ScheduledTask -TaskName $task -Action $action -Principal $principal | Out-Null
+    Start-ScheduledTask -TaskName $task
+    $deadline = [DateTime]::UtcNow.AddSeconds(2 * $TimeoutSeconds + 35)
+    while (!(Test-Path -LiteralPath $result) -and [DateTime]::UtcNow -lt $deadline) {
+      Start-Sleep -Milliseconds 500
+    }
+    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Host }
+    if (!(Test-Path -LiteralPath $result)) { throw 'the limited task did not report a result' }
+    if ([IO.File]::ReadAllText($result) -ne '0') { return $false }
+    return $true
+  } catch {
+    throw "[debug-port] inconclusive: the limited task could not run the check. $_"
+  } finally {
+    Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+  }
 }
 
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
-$app = Start-Process -FilePath $exe.FullName -PassThru
-Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
-Write-Host "[debug-port] started $($exe.Name) (pid $($app.Id)) with a debugging port requested"
-
-function Get-Descendants([int]$rootId) {
+function Get-WebViews([int]$rootId) {
   $all = Get-CimInstance Win32_Process
   $ids = [System.Collections.Generic.HashSet[int]]::new()
   [void]$ids.Add($rootId)
-  $grew = $true
-  while ($grew) {
-    $grew = $false
+  do {
+    $count = $ids.Count
     foreach ($process in $all) {
-      if ($ids.Contains([int]$process.ParentProcessId) -and $ids.Add([int]$process.ProcessId)) {
-        $grew = $true
+      if ($ids.Contains([int]$process.ParentProcessId)) {
+        [void]$ids.Add([int]$process.ProcessId)
       }
     }
-  }
-  $all | Where-Object { $ids.Contains([int]$_.ProcessId) -and $_.ProcessId -ne $rootId }
+  } while ($ids.Count -gt $count)
+  $all | Where-Object { $_.Name -eq 'msedgewebview2.exe' -and $ids.Contains([int]$_.ProcessId) }
 }
 
-try {
-  # The positive control: the app's own WebView2 browser process must exist, otherwise the check
-  # below would pass vacuously.
-  $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-  $webviews = @()
-  while ((Get-Date) -lt $deadline) {
-    if ($app.HasExited) { Fail "the app exited with code $($app.ExitCode)" }
-    $webviews = @(Get-Descendants $app.Id | Where-Object { $_.Name -eq 'msedgewebview2.exe' })
-    if ($webviews.Count -gt 0) { break }
-    Start-Sleep -Milliseconds 500
-  }
-  if ($webviews.Count -eq 0) { Fail "no WebView2 process appeared within $TimeoutSeconds s" }
-  # Give the browser process time to open a port if it were going to.
-  Start-Sleep -Seconds 5
-  if ($app.HasExited) { Fail "the app exited with code $($app.ExitCode)" }
+function Get-DebugListeners {
+  Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -eq $Port }
+}
 
-  $descendants = @(Get-Descendants $app.Id)
-  Write-Host "[debug-port] $($descendants.Count) descendant processes, $(@($descendants | Where-Object { $_.Name -eq 'msedgewebview2.exe' }).Count) WebView2"
-  $flagged = @($descendants | Where-Object { $_.CommandLine -match 'remote-debugging' })
-  if ($flagged.Count -gt 0) {
-    $flagged | ForEach-Object { Write-Host "  $($_.ProcessId): $($_.CommandLine)" }
-    Fail 'a WebView2 process was started with a remote-debugging switch'
+function Start-Probe([string]$path, [bool]$control) {
+  $start = [Diagnostics.ProcessStartInfo]::new($path)
+  $start.UseShellExecute = $false
+  $start.WindowStyle = 'Hidden'
+  $start.WorkingDirectory = [IO.Path]::GetDirectoryName($path)
+  $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$Port"
+  $start.Environment['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $scratch "profile-$control"
+  foreach ($name in @('VERDICT_E2E_CDP_PORT', 'WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER')) {
+    [void]$start.Environment.Remove($name)
   }
-  if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
-    Fail "something listens on the requested debugging port $Port"
+  if ($control) {
+    $start.Environment['VERDICT_E2E_UNSANITIZED_WEBVIEW2'] = '1'
+    $start.Environment['VERDICT_E2E_DATA_DIR'] = Join-Path $scratch 'control-data'
+    $start.Environment['VERDICT_E2E_WEBVIEW_DATA_DIR'] = $start.Environment['WEBVIEW2_USER_DATA_FOLDER']
   }
+  return [Diagnostics.Process]::Start($start)
+}
+
+function Stop-Probe($process) {
+  if ($null -ne $process) {
+    try {
+      if (!$process.HasExited) { $process.Kill($true) }
+      [void]$process.WaitForExit(5000)
+    } finally {
+      $process.Dispose()
+    }
+  }
+}
+
+function Test-DebugEndpoint {
   try {
-    Invoke-WebRequest -Uri "http://127.0.0.1:$Port/json/version" -TimeoutSec 3 -UseBasicParsing | Out-Null
-    Fail "the debugging endpoint on port $Port answered"
+    $version = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/version" -NoProxy -TimeoutSec 2
+    return $null -ne $version.webSocketDebuggerUrl
   } catch {
-    Write-Host "[debug-port] no debugging endpoint on port $Port"
+    return $false
   }
-  Write-Host '[debug-port] release-build check passed'
+}
+
+function Confirm-Control {
+  $control = $null
+  try {
+    if (Get-DebugListeners) { throw "port $Port is in use before the control starts" }
+    $control = Start-Probe $ControlExe $true
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $deadline -and !$control.HasExited) {
+      $webViews = @(Get-WebViews $control.Id)
+      $ownedListeners = @(Get-DebugListeners | Where-Object { $_.OwningProcess -in $webViews.ProcessId })
+      if ($ownedListeners.Count -gt 0 -and (Test-DebugEndpoint)) {
+        Write-Host "[debug-port] control WebView2 opened port $Port and served /json/version"
+        return
+      }
+      Start-Sleep -Milliseconds 500
+    }
+    throw "the unsanitized WebView2 did not serve /json/version on port $Port"
+  } catch {
+    throw "[debug-port] inconclusive: $_"
+  } finally {
+    Stop-Probe $control
+  }
+}
+
+if (!$ControlExe -or !(Test-Path -LiteralPath $ControlExe -PathType Leaf)) {
+  throw '[debug-port] inconclusive: the E2E WebView2 control executable is missing'
+}
+$ControlExe = (Resolve-Path -LiteralPath $ControlExe).Path
+$InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
+$exe = Join-Path $InstallDir 'verdict-desktop.exe'
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "[debug-port] no app at $exe" }
+
+$scratch = [IO.Directory]::CreateTempSubdirectory('verdict-debug-port-').FullName
+try {
+  $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+  if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    if ($LimitedSession) { throw '[debug-port] inconclusive: the limited task is still elevated' }
+    if (!(Invoke-LimitedCheck $identity.Name)) { throw '[debug-port] the limited check failed' }
+    return
+  }
+
+  Confirm-Control
+  $deadline = [DateTime]::UtcNow.AddSeconds(5)
+  while ((Get-DebugListeners) -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 200
+  }
+  if (Get-DebugListeners) { throw "[debug-port] inconclusive: control port $Port stayed open" }
+
+  $app = Start-Probe $exe $false
+  try {
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $webViews = @()
+    while ([DateTime]::UtcNow -lt $deadline -and !$app.HasExited) {
+      $webViews = @(Get-WebViews $app.Id)
+      if ($webViews.Count -gt 0) { break }
+      Start-Sleep -Milliseconds 500
+    }
+    if ($app.HasExited -or $webViews.Count -eq 0) {
+      throw '[debug-port] the installed app did not start WebView2'
+    }
+    Start-Sleep -Seconds 5
+    $webViews = @(Get-WebViews $app.Id)
+    if ($app.HasExited -or $webViews.Count -eq 0) {
+      throw '[debug-port] the installed app or its WebView2 exited during the check'
+    }
+    if ($webViews | Where-Object { $_.CommandLine -match 'remote-debugging' }) {
+      throw '[debug-port] the installed app passed a remote-debugging switch to WebView2'
+    }
+    if ((Get-DebugListeners) -or (Test-DebugEndpoint)) {
+      throw "[debug-port] the requested debug port $Port opened while the installed app was running"
+    }
+    Write-Host '[debug-port] release-build check passed'
+  } finally {
+    Stop-Probe $app
+  }
 } finally {
-  if (-not $app.HasExited) {
-    & "$env:SystemRoot\System32\taskkill.exe" /pid $app.Id /T /F | Out-Null
-  }
+  Remove-Item -LiteralPath $scratch -Force -Recurse -ErrorAction SilentlyContinue
 }
