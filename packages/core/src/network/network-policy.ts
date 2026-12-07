@@ -23,6 +23,7 @@ import {
   type BlockedRequest,
 } from './blocked-request.js';
 import { destinationOrigin, type OriginSet } from './origin-set.js';
+import { documentHardeningScript, withoutSpeculationRules } from './document-hardening.js';
 import { cookieHeader, parseSetCookie } from './set-cookie.js';
 
 // NetworkPolicy (SPEC §4.4), browser side. Every request of a test context goes through one
@@ -188,52 +189,6 @@ const RAW_CREDENTIAL_FREE_DROPPED_RESPONSE_HEADERS = new Set([
   'transfer-encoding',
 ]);
 
-/**
- * Runs in every document of a probe context before its scripts: WebRTC and WebTransport connect
- * outside the route handlers, so they are removed, also from child windows reached through a
- * frame element or `window.open`.
- */
-const PEER_NETWORKING_OFF = `(() => {
-  const NAMES = ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel',
-    'RTCIceTransport', 'RTCSctpTransport', 'RTCDtlsTransport', 'WebTransport'];
-  const strip = (w) => {
-    if (!w || w.__verdictPeerOff) return w;
-    try {
-      for (const name of NAMES) {
-        Object.defineProperty(w, name, { value: undefined, writable: false, configurable: false });
-      }
-      Object.defineProperty(w, '__verdictPeerOff', { value: true, configurable: false });
-      for (const type of ['HTMLIFrameElement', 'HTMLFrameElement', 'HTMLObjectElement']) {
-        const proto = w[type] && w[type].prototype;
-        if (!proto) continue;
-        for (const prop of ['contentWindow', 'contentDocument']) {
-          const desc = Object.getOwnPropertyDescriptor(proto, prop);
-          if (!desc || !desc.get) continue;
-          const get = desc.get;
-          Object.defineProperty(proto, prop, {
-            configurable: false,
-            enumerable: desc.enumerable,
-            get() {
-              const value = get.call(this);
-              if (value) strip(prop === 'contentDocument' ? value.defaultView : value);
-              return value;
-            },
-          });
-        }
-      }
-      const open = w.open;
-      if (typeof open === 'function') {
-        Object.defineProperty(w, 'open', {
-          configurable: false,
-          writable: false,
-          value: function (...args) { return strip(open.apply(this, args)); },
-        });
-      }
-    } catch (error) {}
-    return w;
-  };
-  strip(window);
-})();`;
 /** Longest wait for Chromium's error page after a blocked navigation. */
 const ERROR_PAGE_TIMEOUT_MS = 5_000;
 
@@ -277,6 +232,20 @@ const CORS_RESOURCE_TYPES = new Set([
 
 /** Added to every fulfilled document: no dedicated, shared or service worker can start. */
 const WORKER_CSP = "worker-src 'none'";
+
+/** Framing headers that no longer apply to a body the policy decoded and rewrote. */
+const DECODED_FRAMING_HEADERS = new Set([
+  'content-encoding',
+  'content-length',
+  'transfer-encoding',
+]);
+
+/** HTML or XHTML, or no declared type (the browser may sniff it as HTML). */
+function isMarkup(contentType: string | undefined): boolean {
+  if (contentType === undefined) return true;
+  const type = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return type === '' || type === 'text/html' || type === 'application/xhtml+xml';
+}
 
 function isRedirect(status: number): boolean {
   return status >= 300 && status < 400 && status !== 304;
@@ -452,7 +421,9 @@ export async function installNetworkPolicy(
   const blocked: BlockedRequest[] = [];
   const full = new WeakMap<BlockedRequest, { url: string; redirectTo?: string; status?: number }>();
   let disposed = false;
-  if (options.disablePeerNetworking === true) await context.addInitScript(PEER_NETWORKING_OFF);
+  await context.addInitScript(
+    documentHardeningScript({ peerNetworking: options.disablePeerNetworking !== true }),
+  );
 
   /** Logs `entry`; `url` and `redirectTo` are the raw URLs, prepared for the log here. */
   const record = (entry: Omit<BlockedRequest, 't' | 'severity'>, status?: number): void => {
@@ -714,10 +685,29 @@ export async function installNetworkPolicy(
       const headers: Record<string, string> = {
         ...(result.kind === 'origin' ? result.response.headers() : result.headers),
       };
-      if (navigation || req.resourceType() === 'document') {
+      // Speculation rules run outside the route handlers (document-hardening.ts).
+      for (const name of Object.keys(headers)) {
+        if (name.toLowerCase() === 'speculation-rules') Reflect.deleteProperty(headers, name);
+      }
+      const isDocument = navigation || req.resourceType() === 'document';
+      if (isDocument) {
         const csp = headers['content-security-policy'];
         headers['content-security-policy'] =
           csp === undefined ? WORKER_CSP : `${csp}, ${WORKER_CSP}`;
+      }
+      let rewritten: Buffer | null = null;
+      const encoded = (headers['content-encoding'] ?? 'identity').trim().toLowerCase();
+      // An origin response's body() is decoded; a buffered one is rewritten only when plain.
+      if (
+        isDocument &&
+        isMarkup(headers['content-type']) &&
+        (result.kind === 'origin' || encoded === 'identity' || encoded === '')
+      ) {
+        const body = result.kind === 'origin' ? await result.response.body() : result.body;
+        // Latin-1 keeps every byte; the rewrite only touches ASCII.
+        const text = body.toString('latin1');
+        const safe = withoutSpeculationRules(text);
+        if (safe !== text) rewritten = Buffer.from(safe, 'latin1');
       }
       if (
         originHeader !== undefined &&
@@ -729,7 +719,14 @@ export async function installNetworkPolicy(
         headers['access-control-allow-origin'] =
           originHeader === 'null' ? 'https://cors-denied.invalid' : 'null';
       }
-      if (result.kind === 'origin') {
+      if (rewritten !== null) {
+        const status = statusOf(result);
+        await route.fulfill({
+          status,
+          headers: withoutHeaders(headers, DECODED_FRAMING_HEADERS),
+          body: rewritten,
+        });
+      } else if (result.kind === 'origin') {
         await route.fulfill({ response: result.response, headers });
       } else {
         await route.fulfill({ status: result.status, headers, body: result.body });
