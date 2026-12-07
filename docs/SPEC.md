@@ -90,17 +90,20 @@ interface RunBudget {
   adaptiveRounds: number;
   sast: boolean;
   securityProbes: boolean;
+  scanMs: number;
+  scanReserveMs: number;
 }
 
 const BUDGETS: Record<RunMode, RunBudget> = {
-  quick:    { totalMs: 5 * 60_000,  maxTests: 25,  llmCalls: 6,  adaptiveRounds: 0, sast: false, securityProbes: false },
-  standard: { totalMs: 15 * 60_000, maxTests: 80,  llmCalls: 20, adaptiveRounds: 2, sast: true,  securityProbes: false },
-  deep:     { totalMs: 45 * 60_000, maxTests: 200, llmCalls: 60, adaptiveRounds: 5, sast: true,  securityProbes: true  },
+  quick:    { totalMs: 5 * 60_000,  maxTests: 25,  llmCalls: 6,  adaptiveRounds: 0, sast: false, securityProbes: false, scanMs: 0,       scanReserveMs: 0 },
+  standard: { totalMs: 15 * 60_000, maxTests: 80,  llmCalls: 20, adaptiveRounds: 2, sast: true,  securityProbes: false, scanMs: 90_000,  scanReserveMs: 30_000 },
+  deep:     { totalMs: 45 * 60_000, maxTests: 200, llmCalls: 60, adaptiveRounds: 5, sast: true,  securityProbes: true,  scanMs: 180_000, scanReserveMs: 60_000 },
 };
 ```
 
 - `RunOrchestrator` enforces the global deadline. When it expires, a **partial report** is produced from everything gathered so far. "Timed out, no results" never happens.
 - Each phase has its own sub-budget. Quick mode: discover 20 s, app start 60 s, plan 45 s, generate 60 s, run 120 s, analyze 45 s. An exhausted phase is shortened, never fatal.
+- For runs that scan, ADAPTING stops when remaining time is below `max(2_000, scanReserveMs + 2_000)`; scanning is capped by `scanMs`.
 - **One test cap.** `maxTests` caps every test of a run together, smoke and generated alike. Smoke specs take their share as pages are discovered; planning and generation get what is left (`min(calibratedMaxTests, maxTests - accepted)`, §3.5). Once the cap is reached, further pages are crawled but not tested, and a run with no room left plans and generates nothing (`planning` and `generating` reported `skipped`). LLM-generated specs are counted on their own in the report.
 - **First result.** The 30 s first-result target means the first *diagnostic* event (`service_status`, `page_discovered` or a finished smoke test) on a **warm** project: dependencies installed, `ProjectAnalysis` cached and the launch plan persisted. A cold start (install, first discovery) is not bound by it. A diagnostic is not a completed test: "app failed to start: EADDRINUSE" counts. If startup consumes its sub-budget, the run ends with a partial diagnostic report (service status, stderr tails, catalog diagnosis) instead of waiting for the global deadline.
 - An `AbortSignal` flows through every LLM stream, Playwright action, child process and DB batch. Cancel stops everything within **2 s**, including every process Verdict started and every descendant it observed (§4.5). Processes Verdict did not start (attached or reused services) are never stopped.
@@ -123,6 +126,8 @@ LLM calls in Quick mode (at most 6):
 With a cached calibration and no retries, 4 analysis slots remain. Each calibration or retry removes one analysis slot; analysis never borrows beyond the counter.
 
 **Adaptive rounds (Standard and Deep).** After ANALYZING, each round asks the planner model for at most **8** follow-up specs (`ADAPTIVE_SPECS_PER_ROUND`), fewer when `maxTests` or the calibrated estimate leaves less room, then runs and analyses them. Focus areas are chosen deterministically (failed tests, then findings by severity, then pages without a non-smoke spec) and never repeat across rounds. A returned spec is admitted only if it passes the spec validator and the adaptive gate: its slug and step list are new among the run's and kept specs, it does not match a blocked kept or retired identity, its first step is a `goto`, and every `goto` resolves into the `OriginSet` and a discovered route or crawled page. Admitted specs have origin `adaptive`. Failure analysis keeps **one LLM call reserved for every adaptive round still to come** and never borrows from that reserve. Rounds stop on the round cap, no model, call or test cap, under 2 s left, no new targets or nothing new admitted; with no model the first round is `skipped` without a call.
+
+Scanner verification follows deterministic scanning and considers findings below 0.8 confidence, most severe first. It uses the analyzer role and `verify_finding` purpose, only calls left after adaptive rounds, and has no reserved calls. For code findings the whole file is redacted before the ±30-line excerpt is built; private-key blocks are withheld and secret findings send metadata only. Project text is enclosed in escaped untrusted-content blocks. Outcomes are `deterministic`, `llm_confirmed` (counts only at confidence ≥ 0.8), `llm_rejected` (kept, not scored) or `unverified` (not scored).
 
 Deterministic work (no LLM):
 
@@ -325,6 +330,7 @@ These policies govern what **Verdict itself** reads, spawns and connects to. The
   - Writes into the workspace do not exist in Verdict; patches are only applied in memory (§8.5).
 - **`CommandPolicy`** only spawns allowlisted commands, and only for a trusted workspace (§4.8):
   - Verbs: `npm | pnpm | yarn | bun` × `install | run <script> | start | dev`. Phase 5 adds one fixed, opt-in command: `<pm> audit --json` (§11.3).
+  - `prepareAudit({pm, cwd})` prepares only that fixed audit command, without a script or confirmation argument.
   - **Executable resolution.** The package manager is resolved to an absolute path **outside the workspace** at startup: Verdict walks `PATH` itself, skips every entry that is inside the workspace root (including any `node_modules/.bin`), skips relative entries and the current directory, and on Windows considers only `.cmd`/`.exe` from `PATHEXT`. The resolved path is shown in the launch plan. A bare name is never passed to `spawn`. The chosen executable and JS entry point are canonicalised with `realpath` and refused if they land inside the workspace; a link swapped after this check is a residual race that is mitigated, not eliminated.
   - **Script names** must exist in the relevant `package.json`, match `^[A-Za-z0-9_:][\w:.-]{0,99}$` (so they cannot start with `-` and be read as an option, and contain no shell metacharacter).
   - The script body is read and shown to the user as information. Scanning it is **not** a security boundary: a plain `node server.js` can do anything. Bodies containing `rm`, `curl`, `sudo`, `|`, `;` or `&&` are highlighted in the confirmation, nothing more.
@@ -406,6 +412,8 @@ IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING
 - `CRAWLING` and `PLANNING` overlap: the plan call is sent once the crawler has finished its first 5 pages **or** the crawl has completed, whichever comes first, and crawling continues.
 - `GENERATING` and `RUNNING` overlap through streaming generation (§3.5).
 - Smoke specs do not wait for `RUNNING`; they execute as pages are discovered. Together with `service_status` events this is how first diagnostic results appear within 30 s on a warm project (§3.1).
+- For runs that scan, the SAST worker starts just after `DISCOVERING`; `SCANNING` follows `ADAPTING` and runs even if the app did not start. Header rules are then `not_run` (`app_not_started`). Quick has no `SCANNING` phase and reports scanner `not_run` (`quick_mode`).
+- SAST is read-only and also runs for attach runs with a project folder, including untrusted folders; attach without a project folder reports `not_run` (`no_project_folder`). A deadline or cancellation marks scanning incomplete; already computed findings remain in the report and security is `n/a`.
 - Every transition is written to `runs.phase` and `run_events`, so after a crash it is visible where the run was.
 
 ### 4.8 Trust model
@@ -540,7 +548,7 @@ pchar    = any printable ASCII except "/", "?", "#", "*", "\", space
 projects        id, path (canonical), name, fingerprint, analysis_json, launch_plan_json, created_at, last_run_at
 workspace_trust id, canonical_path, scripts_hash, lockfile_hash, trusted_at, revoked_at?
 runs            id, project_id, target_json, origins_json, mode, status, phase, started_at, finished_at, partial,
-                score_json, metrics_json
+                 score_json, metrics_json, scanner_json
 run_events      id, run_id, ts, type, payload_json            (payload redacted before insert)
 pages           id, run_id, url, document_status, page_errors, console_errors, http_error_responses,
                 transport_failures, axe_status('ok'|'failed'|'skipped'), axe_violations, lcp_ms, cls, ttfb_ms,
@@ -559,7 +567,7 @@ visual_baselines id, project_id, page_path, viewport, image_path, approved_run_i
 findings        id, run_id, result_id?, page_id?, source('runner'|'catalog'|'llm'|'visual'|'scanner'|'probe'),
                 severity, confidence, category, title, observations_json, hypothesis, recommendation,
                 reproduction_steps_json, patch_diff?, patch_status, files_json, critic_json, group_key,
-                rule_id?, target?                                        (required for scanner and probe findings)
+                rule_id?, target?, verification?                          (required for scanner and probe findings)
 ai_runs         id, run_id, purpose, profile_id, provider_origin, model, prompt_hash, input_tokens, output_tokens,
                 usage_reported, latency_ms, tokens_per_sec, parse_ok, retry_of?                  (never API keys)
 calibration     id, profile_id, model, machine_id, tokens_per_sec, estimated, measured_at
@@ -569,6 +577,9 @@ settings        key, value_json      (provider profiles and cloud consents witho
 - **Shared enums.** Every enum column (spec origin, spec status, result status, evidence kind, finding source, severity, category, patch status) is defined once as a Zod enum in `packages/shared` and used by both the drizzle schema and the API schemas. Each persisted domain type has an explicit row mapper (`toRow` / `fromRow`) in `db/mappers/`, and a round-trip test per type (domain → row → domain is identity).
 - **Provenance vs. lifecycle.** `origin` records who produced a spec and never changes; `status` records whether it is kept for regression. Keeping an `llm` spec sets `status = 'kept'` and leaves `origin = 'llm'`.
 - **Finding sources.** `runner` is used for findings the runner produces itself (a flaky result, §9.1); `visual` findings are owned by a page (`page_id`) and have no `result_id`. A finding has at least one of `result_id`, `page_id`, or neither for run-level scanner findings. Scanner and probe findings persist their `rule_id` and a canonical `target` (workspace-relative path with `/` separators, or URL reduced to origin + pathname), which are the deduplication keys of the security score (§7).
+- Phase 5 scanner findings use category `security` and persist `verification` as `deterministic`, `llm_confirmed`, `llm_rejected` or `unverified`; run scan status is stored in `runs.scanner_json`.
+- The read-only SAST walk is capped at 10,000 files and 64 MB total; files over 1 MB and `.env*` files are skipped. A file or byte cap makes SAST and scanning incomplete. Test files receive only the private-key and provider-token rules. Matched secret values enter the run redactor before findings, events or prompts are built, and finding text never contains them.
+- Rule ids are `secrets.private-key`, `secrets.provider-token`, `secrets.high-entropy-literal`, `code.eval-non-literal`, `sql.string-concat`, `exec.child-process-non-literal`, `xss.dangerously-set-inner-html` and `cors.wildcard-with-credentials`. Header rules are `headers.missing-csp` (medium), `headers.missing-x-content-type-options`, `headers.missing-frame-protection`, `headers.missing-referrer-policy` and `headers.missing-hsts` (low; HTTPS only). Dependency advisories use rule id `deps.advisory:<id>` and target `<lockfile>#<package>`.
 - **Spec identity and revisions.** A spec's identity is its DB `id`; `slug` is a readable name unique within a project, so two projects can both have `login-works`. Every change to a spec's steps (an approved heal, a manual edit) creates a new immutable `spec_revisions` row and moves `current_revision_id`. `test_results` reference the revision that was executed, so history shows what a past run really ran, even after later heals.
 - **Evidence ownership.** Evidence belongs to a result, a page or a finding (`owner_kind` + `owner_id`), and always to a run. A page-level visual diff is owned by the page; observations of an LLM finding cite evidence of its result.
 - **Evidence is served only from its run folder.** An evidence file is read back (`engine.evidence.read`, the ARIA snapshot sent to analysis) only if the stored path resolves to itself below the canonical `<dataDir>/runs/<runId>/` folder of the run that owns the row: no link, junction or redirected component, the opened handle must be the regular file that was checked, and reads are size-capped. Anything else is reported as missing or outside its run folder, never followed.
@@ -603,10 +614,10 @@ a11y       = 1 − min(1, 0.15 × criticalViolations + 0.05 × seriousViolations
 Quick mode reports accessibility findings per page for serious and critical axe violations, mapping critical to high severity and serious to medium severity.
 
 security   = 1 − min(1, 0.4 × critical + 0.2 × high + 0.05 × medium + 0.01 × low)     (from Phase 5)
-             counts are unique (findings.rule_id, findings.target) scanner and probe findings that survived verification
+              counts are unique (findings.rule_id, findings.target) category `security` scanner and probe findings that survived verification
              (deterministic, or LLM-verified with confidence ≥ 0.8); it is a penalty sum with no denominator,
              because a project has no meaningful "number of possible vulnerabilities"
-             n/a if the scanner did not run or did not complete (Quick mode, timeout, error)
+              n/a if the scanner did not run or did not complete (Quick mode, deadline, cancellation, error)
 
 overall    = weighted mean of the available sub-scores with re-normalised weights
              base weights: functional 0.5, stability 0.3, a11y 0.2
@@ -614,6 +625,8 @@ overall    = weighted mean of the available sub-scores with re-normalised weight
              re-normalisation: weights of n/a sub-scores are dropped and the rest divided by their sum
              n/a if functional is n/a
 ```
+
+Quick keeps the three base weights and does not include a security sub-score.
 
 **p0 cap.** p0 tests cover the flows the app exists for (log in, check out, save). Without the cap, many passing low-priority tests can outweigh a broken critical flow: four passing p2 tests and one failed p0 give `1.2 / 2.2 ≈ 0.545`. With the cap, any failed p0 keeps `functional` at or below 0.5, whatever the mix.
 
@@ -896,9 +909,11 @@ Verdict itself opens only these connections outside the run's `OriginSet`:
 |---|---|---|---|---|
 | LLM provider | LLM features enabled | the base URL of the profile selected for each role; local (loopback) by default. A cloud-backed model served through a local Ollama reaches Ollama's cloud service (`https://ollama.com`) through that server | redacted prompts (project summary, source code excerpts, ARIA snapshots and page text, console and server logs); for a cloud provider also its API key, only to that origin | a cloud provider (any non-loopback origin, `https:` only) needs the cloud provider consent for its exact origin (§4.8), checked by the provider gate on every request; a cloud-backed Ollama model also needs the consent for Ollama's cloud origin, and an Ollama model is sent nothing until it is classified (§3.5); "Cloud model" badge while in use |
 | Browser download | first run, or after a Playwright upgrade | Playwright's browser CDN | standard download request | shown with progress; can be replaced by a pre-provisioned `PLAYWRIGHT_BROWSERS_PATH` |
-| Dependency audit | Standard/Deep mode, **opt-in** per project | the package registry configured for the project | the dependency names and versions from the lockfile (this is what `npm audit` / `pnpm audit` submit) | off by default; the consent dialog names the registry origin and the payload, and the consent is stored with that exact origin, resolved from the project's configuration before each audit and asked again if it changed; runs as the fixed `CommandPolicy` command `<pm> audit --json` in a trusted workspace |
+| Dependency audit | Standard/Deep mode, **opt-in** per project | the package registry configured for the project | the dependency names and versions from the lockfile (this is what `npm audit` / `pnpm audit` submit) | off by default; consent names the registry origin and payload and is stored for that exact origin; runs as the fixed `CommandPolicy` command `<pm> audit --json` in a trusted workspace |
 
 Without audit consent, dependency audit is skipped and reported as "not run"; it never lowers the score by its absence. The project's own processes are outside this table (§4.8). The desktop shell itself opens no network connections (§4.3). The developer tool `pnpm probe:providers` (§3.5) contacts only the servers named in its environment variables, runs only when started by hand and is not part of the product or CI.
+
+The audit registry is resolved in order from the environment, project `.npmrc`, user `~/.npmrc` (read-only; only the registry key is read), then the package manager default. Registry values are taken literally; values containing `$`, user information, a query or a fragment, and registry settings in a parent `.npmrc` or global npmrc, make the registry unresolved. Bind addresses are refused. Yarn Classic is supported only with the default Yarn registry; Yarn Berry and bun report `not_run` (`unsupported_package_manager`). Consent is stored under `security.auditConsents`, per canonical project and exact registry destination origin. It must be granted before a run in Dashboard/Settings; the CLI can use `--allow-audit-registry <origin>` for the session plus stored consents, and MCP uses stored consents plus a launch flag. Consent is never taken as a tool argument. Trust and consent are re-checked immediately before spawn. A failed or not-run audit never makes scanning incomplete or lowers the score; advisories become deterministic findings.
 
 ---
 
