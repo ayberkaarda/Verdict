@@ -16,6 +16,7 @@ import {
   type RunSummary,
 } from '@verdict/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { listConsentHistory } from '../../src/consent-history/index.js';
 import type { DatabaseService } from '../../src/db/database.js';
 import { runs } from '../../src/db/schema.js';
 import { createEngineHandlers, type EngineRunOptions } from '../../src/engine/handlers.js';
@@ -485,5 +486,80 @@ describe('probeDeclined', () => {
     });
     expect(result).toMatchObject({ ok: false, code: 'invalid_target' });
     expect(db.db.select().from(runs).all()).toEqual([]);
+  });
+});
+
+describe('probe authorisation history', () => {
+  const history = () =>
+    listConsentHistory(db, { kind: 'probe_authorisation' }).entries.map(
+      ({ decision, origin, runId, path, action }) => ({ decision, origin, runId, path, action }),
+    );
+
+  it('records the grants and declines a run starts with', async () => {
+    const other = 'http://127.0.0.1:4000';
+    const { handlers, done } = setup({});
+    const result = await handlers['engine.run.startWithProbes']({
+      target,
+      mode: 'deep',
+      probeOrigins: [`${ATTACHED}/`],
+      probeDeclined: [other],
+    });
+    if (!result.ok) throw new Error(result.message);
+    await done;
+    expect(history()).toEqual(
+      expect.arrayContaining([
+        { decision: 'granted', origin: ATTACHED, runId: result.runId, path: null, action: null },
+        { decision: 'declined', origin: other, runId: result.runId, path: null, action: null },
+      ]),
+    );
+    expect(history()).toHaveLength(2);
+  });
+
+  it('records one entry for the accepted in-run answer only', async () => {
+    const answers: Promise<{ accepted: boolean }>[] = [];
+    const { handlers, done } = setup({ probeAuthorisation: 'answer' }, (event, runId) => {
+      const request = event.type === 'log' ? event.probeAuthorisation : undefined;
+      if (request === undefined) return;
+      answers.push(
+        handlers['engine.run.probeAuthorisation.answer']({
+          runId: '00000000-0000-4000-8000-000000000000',
+          origin: request.origin,
+          authorise: false,
+        }),
+        handlers['engine.run.probeAuthorisation.confirm']({ runId, origin: request.origin }),
+        handlers['engine.run.probeAuthorisation.answer']({
+          runId,
+          origin: request.origin,
+          authorise: false,
+        }),
+      );
+    });
+    const result = await handlers['engine.run.start']({ target, mode: 'deep' });
+    if (!result.ok) throw new Error(result.message);
+    await done;
+    await Promise.all(answers);
+    expect(history()).toEqual([
+      { decision: 'granted', origin: ATTACHED, runId: result.runId, path: null, action: null },
+    ]);
+  });
+
+  it('records a decline from an in-process front end', async () => {
+    const { handlers, done } = setup({ probeAuthorisation: () => Promise.resolve(false) });
+    const result = await handlers['engine.run.start']({ target, mode: 'deep' });
+    if (!result.ok) throw new Error(result.message);
+    await done;
+    expect(history()).toEqual([
+      { decision: 'declined', origin: ATTACHED, runId: result.runId, path: null, action: null },
+    ]);
+  });
+
+  it('records nothing for a run refused before it starts', async () => {
+    const { handlers } = setup({});
+    await handlers['engine.run.startWithProbes']({
+      target,
+      mode: 'deep',
+      probeOrigins: ['http://10.0.0.7:3000'],
+    });
+    expect(history()).toEqual([]);
   });
 });

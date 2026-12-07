@@ -1,15 +1,17 @@
-import { eq } from 'drizzle-orm';
+import { eq, isNull } from 'drizzle-orm';
 import type {
   MethodHandlers,
   OpenApiApprovalRequest,
   ProbeAuthorisationRequest,
+  ProvisioningProgressParams,
   RunSummary,
 } from '@verdict/shared';
 import { DbCalibrationCache } from '../ai/calibrator.js';
 import { DbSettingsStore, DynamicSecretSet } from '../ai/profiles/index.js';
 import { TestCredentialStore, type TestCredentialSource } from '../auth/credentials.js';
+import { listConsentHistory, recordConsent } from '../consent-history/index.js';
 import type { DatabaseService } from '../db/database.js';
-import { settings } from '../db/schema.js';
+import { settings, workspaceTrust } from '../db/schema.js';
 import type { PhaseBudgets } from '../orchestrator/budgets.js';
 import {
   RunOrchestrator,
@@ -20,13 +22,21 @@ import { createStoredLlmStage } from '../orchestrator/llm-stage.js';
 import { normaliseProbeOrigin } from '../orchestrator/probe-run.js';
 import { eligibleOpenApiKeys } from '../orchestrator/openapi-stage.js';
 import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
+import { bundledRuntimeDir } from '../policy/bundled-runtime.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
+import {
+  ProvisioningService,
+  useAppDataBrowsers,
+  type BrowserInstaller,
+  type ReadToolVersion,
+} from '../provisioning/index.js';
 import {
   createSecretStore,
   type SecretPersistence,
   type SecretStore,
 } from '../secrets/secret-store.js';
+import { shareRunReport } from '../report/share/index.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
 import { buildLaunchPreview } from '../trust/launch-preview.js';
 import { TrustChangedError, WorkspaceTrustStore } from '../trust/trust-store.js';
@@ -189,6 +199,30 @@ export interface EngineProviderOptions {
   readonly newId?: () => string;
 }
 
+/** Configuration of the first-run provisioning methods (SPEC §1.2). */
+export interface EngineProvisioningOptions {
+  /**
+   * The app data directory: the browser is downloaded to `<appDataDir>/browsers`, and every
+   * Chromium launch in core uses it once it is complete. Default: the runs' `dataDir`.
+   */
+  readonly appDataDir?: string;
+  /** Receives each `engine.provisioning.progress` notification for the front end. */
+  readonly onProgress?: (progress: ProvisioningProgressParams) => void;
+  /** Folders never searched for host tools, such as the folder of the Node bundled with the app. */
+  readonly excludeDirs?: readonly string[];
+  /** `PATH`, `PATHEXT` and `PLAYWRIGHT_BROWSERS_PATH`. Default: the runs' `env`, else `process.env`. */
+  readonly env?: NodeJS.ProcessEnv;
+  /** Default: Playwright's own installer for the pinned version (tests pass a fake). */
+  readonly installer?: BrowserInstaller;
+  readonly readVersion?: ReadToolVersion;
+  readonly progressIntervalMs?: number;
+  readonly newId?: () => string;
+  /** Refuse a managed run start with `node_missing` when Node is not on the host. Default true. */
+  readonly checkNode?: boolean;
+  /** Aborting stops a running download. Default: the runs' `signal`. */
+  readonly signal?: AbortSignal;
+}
+
 export interface EngineHandlerOptions {
   /** The open, migrated database the engine serves from. */
   readonly db: DatabaseService;
@@ -200,6 +234,11 @@ export interface EngineHandlerOptions {
   readonly runs?: EngineRunOptions;
   /** Provider and test-credential methods; defaults apply when omitted. */
   readonly providers?: EngineProviderOptions;
+  /**
+   * First-run provisioning methods; they answer with an error when no app data directory is
+   * known (neither `appDataDir` nor `runs.dataDir`).
+   */
+  readonly provisioning?: EngineProvisioningOptions;
 }
 
 function secretsSource(secrets: EngineProviderOptions['secrets']): () => Promise<SecretStore> {
@@ -354,18 +393,27 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       probeQuestions.set(key, question);
       signal.addEventListener('abort', onAbort, { once: true });
     });
+  const provisioning = createProvisioning(db, options.provisioning ?? {}, runs, now);
   const openApiApprovals = new OpenApiApprovalStore(db, now);
   const visual =
     runs === undefined ? undefined : new VisualReview({ db, dataDir: runs.dataDir, now });
   const orchestrator =
     runs === undefined
       ? undefined
-      : createOrchestrator(db, trust, runs, promptRedactor, () =>
-          createEngineRunStages({
-            db,
-            secrets,
-            ...(runs.env === undefined ? {} : { env: runs.env }),
-          }),
+      : createOrchestrator(
+          db,
+          trust,
+          runs,
+          promptRedactor,
+          () =>
+            createEngineRunStages({
+              db,
+              secrets,
+              ...(runs.env === undefined ? {} : { env: runs.env }),
+            }),
+          provisioning === undefined || options.provisioning?.checkNode === false
+            ? undefined
+            : (root) => provisioning.nodeAvailable(root),
         );
   const providers = new ProviderService({
     settings: new DbSettingsStore(db),
@@ -397,12 +445,13 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
   const credentials = async () => new TestCredentialStore(await secrets(), providers.secretSink);
   // History responses are redacted again with every secret the engine knows: the prompts' ones
   // and each loaded provider key or test credential.
+  const historyRedactor = (): Redactor =>
+    createRedactor({ dynamicSecrets: [...promptSecrets, ...providers.secretSink.values()] });
   const history = new RunHistory({
     db,
     engineVersion,
     now,
-    redactor: () =>
-      createRedactor({ dynamicSecrets: [...promptSecrets, ...providers.secretSink.values()] }),
+    redactor: historyRedactor,
     ...(runs === undefined ? {} : { files: new EvidenceFiles(runs.dataDir) }),
   });
 
@@ -434,20 +483,39 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
     authorise: boolean,
   ): Promise<{ accepted: boolean }> {
     if (orchestrator === undefined) return unavailable();
-    let key: string;
+    let canonical: string;
     try {
       // The same origin rules as the request: only a loopback origin can be pending.
-      key = answerKey(runId, normaliseProbeOrigin(origin));
+      canonical = normaliseProbeOrigin(origin);
     } catch {
       return Promise.resolve({ accepted: false });
     }
+    const key = answerKey(runId, canonical);
     const settle = probeAnswers.get(key);
     if (settle === undefined) return Promise.resolve({ accepted: false });
     // One answer per question: a repeated answer finds nothing pending.
     probeAnswers.delete(key);
     probeQuestions.delete(key);
+    recordProbeDecision(runId, canonical, authorise);
     settle(authorise);
     return Promise.resolve({ accepted: true });
+  }
+
+  /**
+   * Appends a probe authorisation decision to the consent history. Recording never changes the
+   * run: a failed append (for example during shutdown) leaves the decision itself in force.
+   */
+  function recordProbeDecision(runId: string, origin: string, granted: boolean): void {
+    try {
+      recordConsent(db, {
+        kind: 'probe_authorisation',
+        decision: granted ? 'granted' : 'declined',
+        origin,
+        runId,
+      });
+    } catch {
+      // The history is an audit trail of decisions; the decision has already been taken.
+    }
   }
 
   /** Starts a run; `probeOrigins` only from the shell-only and in-process start. */
@@ -535,16 +603,21 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
           ...(askProbes === undefined
             ? {}
             : {
-                authoriseProbes: (request, remainingMs, { runId, signal }) => {
+                authoriseProbes: async (request, remainingMs, { runId, signal }) => {
                   const question: ProbeAuthorisationQuestion = { ...request, runId, remainingMs };
-                  return askProbes === 'answer'
-                    ? awaitProbeAnswer(question, signal)
-                    : askProbes(question);
+                  if (askProbes === 'answer') return awaitProbeAnswer(question, signal);
+                  // Answers through the method are recorded where they arrive.
+                  const answer: unknown = await askProbes(question);
+                  recordProbeDecision(runId, request.origin, answer === true);
+                  return answer === true;
                 },
               }),
         },
       );
       accepted(handle.runId);
+      // Grants and declines decided before the run (desktop confirmation, --allow-probes).
+      for (const origin of authorised) recordProbeDecision(handle.runId, origin, true);
+      for (const origin of declined) recordProbeDecision(handle.runId, origin, false);
       const { onRunDone } = runs ?? {};
       void handle.done.then((summary) => {
         // A question still open when the run ended is dropped.
@@ -716,7 +789,75 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
     'engine.heals.approve': ({ healId }) =>
       Promise.resolve().then(() => history.approveHeal(healId)),
     'engine.heals.reject': ({ healId }) => Promise.resolve().then(() => history.rejectHeal(healId)),
+    'engine.provisioning.status': () =>
+      provisioning === undefined ? provisioningUnavailable() : provisioning.status(),
+    'engine.provisioning.browser.install': () =>
+      provisioning === undefined ? provisioningUnavailable() : provisioning.install(),
+    'engine.provisioning.browser.cancel': ({ downloadId }) =>
+      provisioning === undefined ? provisioningUnavailable() : provisioning.cancel(downloadId),
+    // Consent history (SPEC §4.9): read-only; entries are appended by the decisions themselves.
+    'engine.consentHistory.list': (params) =>
+      Promise.resolve().then(() => listConsentHistory(db, params)),
+    // Report sharing (SPEC §9.8): the redacted HTML + JSON bundle, never logs or evidence files.
+    'engine.runs.share': (params) =>
+      shareRunReport(db, params, {
+        redactor: historyRedactor(),
+        engineVersion,
+        now: now(),
+        dataDir: runs?.dataDir,
+      }),
   };
+}
+
+function provisioningUnavailable(): Promise<never> {
+  return Promise.reject(new Error('provisioning is not available in this engine'));
+}
+
+/**
+ * The provisioning service over the app data directory, and that directory's browser install
+ * for every Chromium launch in core. Trusted workspaces are never searched for host tools.
+ */
+function createProvisioning(
+  db: DatabaseService,
+  options: EngineProvisioningOptions,
+  runs: EngineRunOptions | undefined,
+  now: () => number,
+): ProvisioningService | undefined {
+  const appDataDir = options.appDataDir ?? runs?.dataDir;
+  if (appDataDir === undefined) return undefined;
+  useAppDataBrowsers(appDataDir);
+  const env = options.env ?? runs?.env;
+  // The Node bundled with the desktop app is never reported as the host's Node.
+  const bundledDir = bundledRuntimeDir();
+  const bundledFolder = bundledDir === undefined ? [] : [bundledDir];
+  const service = new ProvisioningService({
+    appDataDir,
+    now,
+    workspaceRoots: () =>
+      db.db
+        .select({ path: workspaceTrust.canonicalPath })
+        .from(workspaceTrust)
+        .where(isNull(workspaceTrust.revokedAt))
+        .all()
+        .map((row) => row.path),
+    ...(env === undefined ? {} : { env }),
+    ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+    excludeDirs: [...(options.excludeDirs ?? []), ...bundledFolder],
+    ...(options.installer === undefined ? {} : { installer: options.installer }),
+    ...(options.readVersion === undefined ? {} : { readVersion: options.readVersion }),
+    ...(options.newId === undefined ? {} : { newId: options.newId }),
+    ...(options.progressIntervalMs === undefined
+      ? {}
+      : { progressIntervalMs: options.progressIntervalMs }),
+  });
+  (options.signal ?? runs?.signal)?.addEventListener(
+    'abort',
+    () => {
+      void service.close();
+    },
+    { once: true },
+  );
+  return service;
 }
 
 /** Hands a front end's confirmation port only redacted text to display. */
@@ -740,6 +881,7 @@ function createOrchestrator(
   runs: EngineRunOptions,
   promptRedactor: () => Redactor,
   defaultStages: () => RunStages,
+  hostNode: ((projectRoot: string) => Promise<boolean>) | undefined,
 ): RunOrchestrator {
   const orchestrator = new RunOrchestrator({
     db,
@@ -753,6 +895,7 @@ function createOrchestrator(
     ...(runs.extraSecrets === undefined ? {} : { extraSecrets: runs.extraSecrets }),
     ...(runs.totalMs === undefined ? {} : { totalMs: runs.totalMs }),
     ...(runs.phaseBudgets === undefined ? {} : { phaseBudgets: runs.phaseBudgets }),
+    ...(hostNode === undefined ? {} : { hostNode }),
   });
   if (runs.onEvent !== undefined) orchestrator.onEvent(runs.onEvent);
   runs.signal?.addEventListener(
