@@ -95,7 +95,16 @@ describe('domain entities', () => {
       verification: 'llm_confirmed',
     } as const;
     expect(FindingSchema.parse(security)).toEqual(security);
-    expect(FindingSchema.parse({ ...security, verification: null }).verification).toBeNull();
+    expect(FindingSchema.parse({ ...security, verification: null })).not.toHaveProperty(
+      'verification',
+    );
+    expect(FindingSchema.safeParse({ ...security, target: '  ' }).success).toBe(false);
+    expect(FindingSchema.safeParse({ ...security, source: 'probe', ruleId: '' }).success).toBe(
+      false,
+    );
+    expect(
+      FindingSchema.safeParse({ ...security, category: 'a11y', ruleId: ' ', target: ' ' }).success,
+    ).toBe(true);
     expect(FindingSchema.safeParse({ ...security, verification: 'confirmed' }).success).toBe(false);
     expect(FindingSchema.parse(baseFinding)).not.toHaveProperty('verification');
   });
@@ -124,7 +133,7 @@ describe('domain entities', () => {
       metrics: null,
     };
     expect(RunSchema.parse({ ...run, scanner })).toEqual({ ...run, scanner });
-    expect(RunSchema.parse({ ...run, scanner: null })).toEqual({ ...run, scanner: null });
+    expect(RunSchema.parse({ ...run, scanner: null })).toStrictEqual(run);
     expect(RunSchema.safeParse({ ...run, scanner: { status: 'not_run' } }).success).toBe(false);
     expect(RunSummarySchema.shape.scanner.safeParse(scanner).success).toBe(true);
     expect(RunSummarySchema.shape.scanner.safeParse(undefined).success).toBe(true);
@@ -140,7 +149,15 @@ describe('domain entities', () => {
       resultId: null,
       target: 'src/run.ts',
     };
-    expect(FindingSummarySchema.parse(summary)).toEqual(summary);
+    expect(FindingSummarySchema.safeParse(summary).success).toBe(false);
+    expect(FindingSummarySchema.parse({ ...summary, category: 'a11y' })).toEqual({
+      ...summary,
+      category: 'a11y',
+    });
+    expect(
+      FindingSummarySchema.safeParse({ ...summary, ruleId: ' ', verification: 'unverified' })
+        .success,
+    ).toBe(false);
     expect(
       FindingSummarySchema.parse({
         ...summary,

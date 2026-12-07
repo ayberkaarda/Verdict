@@ -5,6 +5,7 @@ import {
   OpenApiApprovalRequestSchema,
   RunTargetSchema,
   ScannerSummarySchema,
+  securityKeys,
   type ContractRunModeSchema,
 } from '../contract/methods.js';
 import { FindingSchema, IdSchema, TimestampSchema } from '../domain/entities.js';
@@ -186,23 +187,29 @@ export const RunLlmInfoSchema = z.object({
 export type RunLlmInfo = z.infer<typeof RunLlmInfoSchema>;
 
 /** One finding as listed in the run summary (the full finding comes with its `finding` event). */
-export const FindingSummarySchema = z.object({
-  id: IdSchema,
-  source: FindingSourceSchema,
-  severity: SeveritySchema,
-  category: FindingCategorySchema,
-  confidence: z.number().min(0).max(1),
-  title: z.string(),
-  /** `file:line:column` of the best mapped source location, or `unknown` (SPEC §8.3). */
-  location: z.string(),
-  patchStatus: PatchStatusSchema,
-  resultId: IdSchema.nullable(),
-  target: z.string().nullable(),
-  /** Scanner and probe rule (`secrets.private-key`, `deps.advisory:<id>`); absent from older producers. */
-  ruleId: z.string().nullable().optional(),
-  /** Scanner and probe findings: how the finding was confirmed; absent otherwise. */
-  verification: FindingVerificationSchema.nullable().optional(),
-});
+export const FindingSummarySchema = z
+  .object({
+    id: IdSchema,
+    source: FindingSourceSchema,
+    severity: SeveritySchema,
+    category: FindingCategorySchema,
+    confidence: z.number().min(0).max(1),
+    title: z.string(),
+    /** `file:line:column` of the best mapped source location, or `unknown` (SPEC §8.3). */
+    location: z.string(),
+    patchStatus: PatchStatusSchema,
+    resultId: IdSchema.nullable(),
+    target: z.string().nullable(),
+    /**
+     * Scanner and probe rule (`secrets.private-key`, `deps.advisory:<id>`). Required and nonblank
+     * (with `target`) for security findings; may be absent from older producers otherwise.
+     */
+    ruleId: z.string().nullable().optional(),
+    /** Scanner and probe findings: how the finding was confirmed; absent otherwise. */
+    verification: FindingVerificationSchema.nullable().optional(),
+  })
+  // Security scanner/probe summaries need their score keys; legacy a11y summaries do not.
+  .superRefine(securityKeys);
 export type FindingSummary = z.infer<typeof FindingSummarySchema>;
 
 /** Regression memory and reliability counts of a run (SPEC §3.4, §9.1, §9.2). */
