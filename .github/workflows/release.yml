@@ -17,58 +17,71 @@ permissions:
   contents: read
 
 jobs:
-  draft:
-    name: Draft release
+  validate:
+    name: Validate release tag
+    if: github.repository == 'ayberkaarda/Verdict'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: write
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
     steps:
-      - name: Create the draft release
+      - name: Validate the tag and check for a published release
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            echo "release $TAG already exists"
-          else
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-              --title "Verdict $TAG" --generate-notes
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "expected a vMAJOR.MINOR.PATCH tag with no leading zeros" >&2
+            exit 1
           fi
+          if draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null) &&
+            [[ "$draft" != true ]]; then
+            echo "refusing published release $TAG" >&2
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
   bundle:
     name: Bundle (${{ matrix.os }})
-    needs: draft
+    needs: validate
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 55
     permissions:
-      contents: write
+      contents: read
     env:
       HAS_SIGNING_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - windows-latest
-          - ubuntu-latest
+        include:
+          - os: windows-latest
+            artifact_path: target/release/bundle/nsis/*-setup.exe
+          - os: ubuntu-22.04
+            artifact_path: target/release/bundle/appimage/*.AppImage
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061 # v4.2.0
         with:
           package_json_file: package.json
 
       - name: Set up Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version-file: .node-version
           cache: pnpm
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master, 1.96.1 patch release commit; toolchain set below
+        with:
+          toolchain: stable
 
       - name: Install Tauri prerequisites
         if: runner.os == 'Linux'
@@ -94,9 +107,12 @@ jobs:
       - name: Build bundle
         timeout-minutes: 30
         shell: bash
-        env:
-          TAG: ${{ github.ref_name }}
-        run: node scripts/package/bundle.mjs --version "${TAG#v}"
+        run: node scripts/package/bundle.mjs --version "$RELEASE_VERSION"
+
+      - name: Build the WebView2 control
+        if: runner.os == 'Windows'
+        timeout-minutes: 20
+        run: cargo build -p verdict-desktop --features e2e --target-dir target/e2e
 
       - name: Packaged smoke
         if: runner.os == 'Windows'
@@ -106,9 +122,10 @@ jobs:
           $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           $dir = Join-Path $env:RUNNER_TEMP 'verdict-install'
           Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$dir" -Wait
-          node scripts/package/smoke.mjs $dir
+          node scripts/package/smoke.mjs $dir --expect-version $env:RELEASE_VERSION
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/package/check-debug-port.ps1 -InstallDir $dir
+          ./scripts/package/check-debug-port.ps1 -InstallDir $dir `
+            -ControlExe target/e2e/debug/verdict-desktop.exe
 
       - name: Packaged smoke
         if: runner.os == 'Linux'
@@ -118,7 +135,8 @@ jobs:
           chmod +x "$appimage"
           cd "$RUNNER_TEMP"
           "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null
-          node "$GITHUB_WORKSPACE/scripts/package/smoke.mjs" "$RUNNER_TEMP/squashfs-root"
+          node "$GITHUB_WORKSPACE/scripts/package/smoke.mjs" "$RUNNER_TEMP/squashfs-root" \
+            --expect-version "$RELEASE_VERSION"
 
       # Optional: signs the Windows installer when a code-signing certificate is configured
       # (WINDOWS_CERTIFICATE: base64 PFX, WINDOWS_CERTIFICATE_PASSWORD). Skipped otherwise; the
@@ -144,16 +162,51 @@ jobs:
             Remove-Item $pfx -Force
           }
 
-      - name: Attach to the draft release
+      - name: Upload the tested bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verdict-release-${{ runner.os }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error
+
+  upload:
+    name: Upload to draft release
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the tested bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: verdict-release-*
+          path: release-artifacts
+
+      - name: Create or verify the draft and upload its assets
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           shopt -s nullglob
-          files=(target/release/bundle/nsis/*-setup.exe target/release/bundle/appimage/*.AppImage)
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "no bundle was built" >&2
+          windows=(release-artifacts/verdict-release-Windows/*-setup.exe)
+          linux=(release-artifacts/verdict-release-Linux/*.AppImage)
+          if [[ ${#windows[@]} -ne 1 || ${#linux[@]} -ne 1 ]]; then
+            echo "expected one Windows installer and one Linux AppImage" >&2
             exit 1
           fi
-          gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          draft_state() {
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft
+          }
+          if ! draft_state > /dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+              --title "Verdict $TAG" --generate-notes
+          fi
+          for file in "${windows[@]}" "${linux[@]}"; do
+            if [[ $(draft_state) != true ]]; then
+              echo "refusing to upload to $TAG because it could not be verified as a draft" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
+          done
