@@ -1,0 +1,8 @@
+{
+  "name": "verdict-scanner-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

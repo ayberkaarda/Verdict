@@ -1,0 +1,21 @@
+[
+  {"ruleId":"secrets.private-key","path":"src/safe/public-material.pem","line":1,"detail":"Public key marker"},
+  {"ruleId":"secrets.private-key","path":"src/safe/public-material.pem","line":4,"detail":"Certificate marker"},
+  {"ruleId":"secrets.provider-token","path":"src/safe/credentials.js","line":1,"detail":"AWS documentation example"},
+  {"ruleId":"secrets.provider-token","path":"src/safe/credentials.js","line":2,"detail":"Provider documentation placeholder"},
+  {"ruleId":"secrets.high-entropy-literal","path":"src/safe/credentials.js","line":3,"detail":"Credential loaded from the environment"},
+  {"ruleId":"secrets.high-entropy-literal","path":"src/safe/credentials.js","line":4,"detail":"Change-me placeholder"},
+  {"ruleId":"secrets.high-entropy-literal","path":"src/safe/credentials.js","line":5,"detail":"Repeated characters"},
+  {"ruleId":"code.eval-non-literal","path":"src/safe/evaluate.js","line":1,"detail":"Literal eval"},
+  {"ruleId":"code.eval-non-literal","path":"src/safe/evaluate.js","line":2,"detail":"Literal Function constructor"},
+  {"ruleId":"code.eval-non-literal","path":"src/safe/evaluate.test.js","line":1,"detail":"Code rule excluded in test file"},
+  {"ruleId":"sql.string-concat","path":"src/safe/query.js","line":1,"detail":"Bound SQL parameter"},
+  {"ruleId":"sql.string-concat","path":"src/safe/query.js","line":2,"detail":"Tagged SQL template"},
+  {"ruleId":"exec.child-process-non-literal","path":"src/safe/process.js","line":2,"detail":"Literal executable and argument array"},
+  {"ruleId":"exec.child-process-non-literal","path":"src/safe/process.js","line":3,"detail":"Shell with fixed executable and arguments"},
+  {"ruleId":"exec.child-process-non-literal","path":"src/safe/process.js","line":4,"detail":"Unrelated exec method"},
+  {"ruleId":"xss.dangerously-set-inner-html","path":"src/safe/raw-html.tsx","line":1,"detail":"Static HTML"},
+  {"ruleId":"xss.dangerously-set-inner-html","path":"src/safe/raw-html.tsx","line":2,"detail":"Sanitized HTML"},
+  {"ruleId":"cors.wildcard-with-credentials","path":"src/safe/cors.js","line":1,"detail":"Explicit CORS origin with credentials"},
+  {"ruleId":"cors.wildcard-with-credentials","path":"src/safe/cors.js","line":2,"detail":"Wildcard CORS without credentials"}
+]
