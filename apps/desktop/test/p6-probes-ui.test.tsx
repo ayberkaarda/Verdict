@@ -23,7 +23,6 @@ import { applyRunEvent, createRunState, probesOf } from '../src/engine/run-state
 import { parseExchange } from '../src/ui/exchange';
 import {
   beginProbeAnswer,
-  closeWithdrawn,
   initialProbeAnswers,
   openProbeRequest,
   probeKey,
@@ -118,14 +117,18 @@ describe('loopback classification and the Dashboard probe note', () => {
     expect(ProbeAuthorisationRequestSchema.safeParse(demoAdminRequest(42_000)).success).toBe(true);
   });
 
-  it('opens the Dashboard for the attach origin, or Deep only for a reused service', () => {
-    const attach = { target: { kind: 'attach' as const, url: 'http://localhost:5173/' } };
-    expect(nextRunPrefill(attach, 'http://localhost:5173')).toEqual({
+  it('prefills the clicked origin and the run’s own folder, never another project', () => {
+    expect(nextRunPrefill('http://localhost:5173/', 'D:/work/northwind-shop')).toEqual({
       mode: 'deep',
       attachUrl: 'http://localhost:5173',
+      projectPath: 'D:/work/northwind-shop',
     });
-    const managed = { target: { kind: 'managed' as const, projectPath: 'D:\\x' } };
-    expect(nextRunPrefill(managed, DEMO_REUSED_ADMIN)).toEqual({ mode: 'deep', attachUrl: null });
+    // A reused service keeps its origin; a run read back from the engine names no folder.
+    expect(nextRunPrefill(DEMO_REUSED_ADMIN, undefined)).toEqual({
+      mode: 'deep',
+      attachUrl: DEMO_REUSED_ADMIN,
+      projectPath: null,
+    });
   });
 });
 
@@ -177,21 +180,18 @@ describe('the pre-run and in-run authorisation dialog', () => {
     expect(requestTiming(before, noEstimate, 0)).toEqual({ kind: 'open', deadlineMs: null });
   });
 
-  it('binds answers to run and origin: a stale reply changes nothing, a refused one withdraws', () => {
+  it('binds answers to run and origin: a stale reply changes nothing', () => {
     const key = probeKey('45', DEMO_REUSED_ADMIN);
     const other = probeKey('46', DEMO_REUSED_ADMIN);
-    const busy = beginProbeAnswer(initialProbeAnswers, key, 'authorise');
+    const busy = beginProbeAnswer(initialProbeAnswers, key, 'authorise', false);
     if (busy === null) throw new Error('not started');
-    expect(beginProbeAnswer(busy, other, 'decline')).toBeNull();
-    expect(settleProbeAnswer(busy, other, DEMO_REUSED_ADMIN, { accepted: true })).toBe(busy);
-    const refused = settleProbeAnswer(busy, key, DEMO_REUSED_ADMIN, { accepted: false });
-    expect(refused.refused.has(key)).toBe(true);
-    expect(refused.closed.has(key)).toBe(false);
-    const closed = closeWithdrawn(refused, key, DEMO_REUSED_ADMIN);
-    expect(closed.closed.get(key)?.outcome).toBe('withdrawn');
+    expect(beginProbeAnswer(busy, other, 'decline', false)).toBeNull();
+    expect(beginProbeAnswer(initialProbeAnswers, key, 'decline', true)).toBeNull();
+    expect(settleProbeAnswer(busy, other, { done: true })).toBe(busy);
+    expect(settleProbeAnswer(busy, key, { error: 'x' }).error).toEqual({ key, message: 'x' });
     const entries = probesOf(liveAt(probingStart() - 1000)).requests;
-    expect(openProbeRequest('45', entries, closed)).toBeNull();
-    expect(openProbeRequest('46', entries, closed)).not.toBeNull();
+    expect(openProbeRequest(entries, undefined)).not.toBeNull();
+    expect(openProbeRequest(entries, { [DEMO_REUSED_ADMIN]: 'authorised' })).toBeNull();
   });
 
   it('keeps pre-run origins with the run, never in History storage beyond the record', () => {
