@@ -365,12 +365,13 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
       target = { kind: 'managed', projectPath: trusted.canonicalPath };
     }
 
-    const start = {
-      target,
-      mode: mode.data,
-      ...(probeOrigins.length === 0 ? {} : { probeOrigins }),
-    };
-    let started = await handlers['engine.run.start'](start);
+    const start = { target, mode: mode.data };
+    // `--allow-probes` origins are probe grants: only the in-process start takes them.
+    const begin = (extra: { confirmNonLoopback?: true } = {}) =>
+      probeOrigins.length === 0
+        ? handlers['engine.run.start']({ ...start, ...extra })
+        : handlers['engine.run.startWithProbes']({ ...start, ...extra, probeOrigins });
+    let started = await begin();
     if (!started.ok && started.code === 'non_loopback_refused' && options.allowNonLoopback) {
       const origin = target.kind === 'attach' ? target.url : '';
       const confirmed =
@@ -380,10 +381,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
             await io.ask(`${origin} is not a loopback address. Attach to it for this run? [y/N] `),
           ));
       if (confirmed) {
-        started = await handlers['engine.run.start']({
-          ...start,
-          confirmNonLoopback: true,
-        });
+        started = await begin({ confirmNonLoopback: true });
       }
     }
     if (!started.ok) return fail(started.message);

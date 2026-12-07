@@ -60,6 +60,19 @@ describe('@verdict/cli', () => {
     expect(run.opts<{ allowProbes: string[] }>().allowProbes).toEqual(origins);
   });
 
+  it('documents and collects repeated probe origin flags for mcp', async () => {
+    const program = createProgram();
+    const mcp = program.commands.find((command) => command.name() === 'mcp');
+    if (mcp === undefined) throw new Error('missing mcp command');
+    expect(mcp.helpInformation()).toContain('--allow-probes <origin>');
+    const origins = ['http://LOCALHOST:3000/', 'http://127.0.0.1:4100'];
+    mcp.action(() => undefined);
+    await program.parseAsync(['mcp', ...origins.flatMap((origin) => ['--allow-probes', origin])], {
+      from: 'user',
+    });
+    expect(mcp.opts<{ allowProbes: string[] }>().allowProbes).toEqual(origins);
+  });
+
   it('passes repeated MCP launch flags and stored consent to the scanner stage', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'verdict-mcp-options-'));
     const redirect = vi
