@@ -1,5 +1,21 @@
 [
   {
+    "name": "engine.audit.consent.grant",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.audit.consent.revoke",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.audit.consents.list",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.audit.status",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.auth.credentials.clear",
     "exposure": "renderer"
   },

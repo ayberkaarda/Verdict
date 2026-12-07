@@ -40,6 +40,20 @@ describe('renderer engine calls', () => {
     );
   });
 
+  it('lets the renderer reach the dependency audit methods', () => {
+    const renderer = new Set(
+      allowlist.filter((entry) => entry.exposure === 'renderer').map((entry) => entry.name),
+    );
+    for (const name of [
+      'engine.audit.status',
+      'engine.audit.consent.grant',
+      'engine.audit.consent.revoke',
+      'engine.audit.consents.list',
+    ]) {
+      expect(renderer.has(name)).toBe(true);
+    }
+  });
+
   it('calls only methods in the generated shell allowlist', () => {
     const allowed = new Set(allowlist.map((entry) => entry.name));
     const missing = calledMethods().filter((name) => !allowed.has(name));
