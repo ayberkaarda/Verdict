@@ -25,14 +25,16 @@ export interface ProbeAuthorisationDialogProps {
   request: ProbeAuthorisationRequest | null;
   /** `api · reused`: the service behind an in-run request. */
   serviceTag?: string | undefined;
-  /** Services this run started itself (probed without asking), for the in-run origin note. */
-  managedServices?: readonly string[] | undefined;
+  /** The question's identity (run and origin): focus returns to Decline when it changes. */
+  identity?: string | undefined;
   /** `#45`: the run an in-run request belongs to. */
   runLabel?: string | undefined;
   /** In-run with an engine estimate: time left until the request is withdrawn. */
   countdown?: { remainingMs: number; totalMs: number } | null | undefined;
   /** In-run: PROBING started without an answer; the question is closed. */
   withdrawn?: boolean | undefined;
+  /** In-run: the engine refused the answer because it no longer waits for it. */
+  notPending?: boolean | undefined;
   busy?: 'authorise' | 'decline' | null | undefined;
   error?: string | null | undefined;
   /**
@@ -80,10 +82,11 @@ export function ProbeAuthorisationDialog({
   variant,
   request,
   serviceTag,
-  managedServices = [],
+  identity,
   runLabel,
   countdown,
-  withdrawn = false,
+  withdrawn: timedOut = false,
+  notPending = false,
   busy = null,
   error = null,
   dismissible,
@@ -97,7 +100,11 @@ export function ProbeAuthorisationDialog({
   const host = request === null ? null : probeHost(request.origin);
   const probes = request === null ? [] : listedProbes(request);
   const urgent = countdown !== null && countdown !== undefined && countdown.remainingMs <= 10_000;
-  const service = serviceTag?.split(' · ')[0] ?? 'This service';
+  const service = serviceTag?.split(' · ')[0] ?? 'this service';
+  // The disclosure follows the request's own kind: a reused service, or an origin the run did
+  // not start for probing without a question (attached, or forwarding to another host).
+  const reused = !preRun && request?.kind === 'reused';
+  const withdrawn = timedOut || notPending;
 
   return (
     <Dialog
@@ -107,20 +114,34 @@ export function ProbeAuthorisationDialog({
       width={680}
       testId="probe-authorisation"
       initialFocus={withdrawn ? closeRef : decline}
+      focusKey={`${identity ?? request?.origin ?? ''}:${withdrawn ? 'ended' : 'open'}`}
       icon={<CrosshairIcon className="size-5" />}
-      title={preRun ? 'Authorise security probes for this run?' : 'Probe a reused service as well?'}
+      title={
+        preRun
+          ? 'Authorise security probes for this run?'
+          : reused
+            ? 'Probe a reused service as well?'
+            : 'Probe this origin as well?'
+      }
       description={
         preRun
           ? 'Deep mode sends requests that try to break your app’s security: malformed input, redirect and session tricks, and repeated logins. Verdict did not start this app, so it asks before probing it.'
-          : `Verdict found ${service} already running on this address and reused it instead of starting it, so it did not launch that process. Tests keep running while you decide.`
+          : reused
+            ? `Verdict found ${service} already running on this address and reused it instead of starting it, so it did not launch that process. Tests keep running while you decide.`
+            : 'The run asks before probing this origin: it was not started by this run for probing without a question (it was attached, or it forwards requests to another host). Tests keep running while you decide.'
       }
       footer={
         <ViewTransition viewKey={withdrawn ? 'withdrawn' : 'open'} className="w-full">
           <div className="flex w-full flex-wrap items-center gap-x-4 gap-y-2">
-            {withdrawn ? (
+            {notPending ? (
+              <span className="flex items-center gap-1.5 text-small text-text-2">
+                <InfoIcon aria-hidden className="size-3.5" strokeWidth={2.2} />
+                No longer pending · the summary records the outcome
+              </span>
+            ) : withdrawn ? (
               <span className="flex items-center gap-1.5 text-small text-text-2">
                 <ClockIcon aria-hidden className="size-3.5 text-warn" strokeWidth={2.2} />
-                Not answered · not probed in this run
+                Not answered · question withdrawn
               </span>
             ) : preRun ? (
               <span className="text-small text-text-3">
@@ -192,9 +213,28 @@ export function ProbeAuthorisationDialog({
       }
     >
       {request === null ? null : (
-        <div className="mt-6" data-variant={withdrawn ? 'withdrawn' : variant}>
-          <ViewTransition viewKey={withdrawn ? 'withdrawn' : 'open'}>
-            {withdrawn ? (
+        <div
+          className="mt-6"
+          data-variant={notPending ? 'not_pending' : withdrawn ? 'withdrawn' : variant}
+        >
+          <ViewTransition viewKey={notPending ? 'not_pending' : withdrawn ? 'withdrawn' : 'open'}>
+            {notPending ? (
+              <div
+                role="status"
+                className="mb-4 flex gap-2.5 rounded-card border border-line-2 bg-bg-2 px-3.5 py-3"
+                data-testid="probe-not-pending"
+              >
+                <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-text-2" />
+                <div className="text-small">
+                  <p className="font-semibold text-text">No longer pending</p>
+                  <p className="mt-0.5 text-text-2">
+                    Run {runLabel ?? 'this run'} no longer waits for this answer: it was answered,
+                    withdrawn when probing started, or the run ended. The probe summary records the
+                    outcome.
+                  </p>
+                </div>
+              </div>
+            ) : withdrawn ? (
               <div
                 role="status"
                 className="mb-4 flex gap-2.5 rounded-card border border-warn/35 bg-warn/8 px-3.5 py-3"
@@ -206,9 +246,9 @@ export function ProbeAuthorisationDialog({
                     Withdrawn: probing started without an answer
                   </p>
                   <p className="mt-0.5 text-text-2">
-                    This origin was not probed in run {runLabel ?? 'this run'} and the summary
-                    records it as not answered. Tests and the scan were not affected. The next Deep
-                    run asks again.
+                    Run {runLabel ?? 'this run'} withdraws an unanswered question 2 s after probing
+                    starts and accepts no later answer. The probe summary records the outcome. Tests
+                    and the scan were not affected. The next Deep run asks again.
                   </p>
                 </div>
               </div>
@@ -222,7 +262,7 @@ export function ProbeAuthorisationDialog({
               {request.origin}
             </span>
             <span className="rounded-chip bg-bg-3 px-1.5 py-px font-mono text-[11px] text-text-2">
-              {preRun || request.kind === 'attached' ? 'attached' : (serviceTag ?? 'reused')}
+              {reused ? (serviceTag ?? 'reused') : request.kind}
             </span>
             {host?.kind === 'loopback' ? (
               <span className="ml-auto flex items-center gap-1.5 text-small text-text-2">
@@ -234,9 +274,7 @@ export function ProbeAuthorisationDialog({
           <p className="mt-2 text-small text-text-3">
             {preRun
               ? 'From the attach URL on the Dashboard. Other origins the run finds are not probed unless asked about separately.'
-              : managedServices.length === 0
-                ? 'Found running when the run started its services. No other origin is probed without being asked about.'
-                : `Found running when the run started its services. ${managedServices.join(' and ')} ${managedServices.length === 1 ? 'was' : 'were'} started by this run and ${managedServices.length === 1 ? 'is' : 'are'} probed without asking.`}
+              : 'This answer covers this origin only. The run decides every other origin on its own, and the probe summary records each decision.'}
           </p>
 
           <div className="mt-4 grid gap-2 min-[640px]:grid-cols-[repeat(3,minmax(0,1fr))]">
