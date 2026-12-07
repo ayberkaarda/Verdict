@@ -15,7 +15,7 @@
 
 </div>
 
-> **Sürüm öncesi.** 0. ile 4. Aşamalar tamamlandı: `verdict run`, `verdict export` ve `verdict mcp` baştan sona çalışıyor ve masaüstü uygulaması çalışıyor. Kurulum paketleri 7. Aşamada gelecek; ekran görüntüleri hâlâ tasarım taslağıdır. Bkz. [Proje durumu](#project-status).
+> **Sürüm öncesi.** 0. ile 6. Aşamalar tamamlandı: `verdict run`, `verdict export` ve `verdict mcp` baştan sona çalışıyor; masaüstü uygulaması da kullanılabilir. Kurulum paketleri ve ilk çalıştırma hazırlığı 7. Aşamada gelecek; ekran görüntüleri hâlâ tasarım taslağıdır. Bkz. [Proje durumu](#project-status).
 
 **Öne çıkanlar:**
 
@@ -28,7 +28,7 @@
 
 ## Özellikler
 
-0. ile 5. Aşamalar tamamlandı; kalanların (güvenlik sondaları, kurulum paketleri) hangi aşamada geleceğini [yol haritası](#project-status) gösterir.
+0. ile 6. Aşamalar tamamlandı; kurulum paketleri ve ilk çalıştırma hazırlığının hangi aşamada geleceğini [yol haritası](#project-status) gösterir.
 
 - **Yönetilen başlatma ve attach modu.** Verdict, JavaScript ve TypeScript projelerini (`npm`, `pnpm`, `yarn`, `bun`; çok servisli workspace'ler dâhil) algılar, başlatma planını gösterir ve tüm servisleri başlatır. Yerel URL'de zaten çalışan, teknoloji yığınından bağımsız her uygulama attach modunda test edilebilir.
 - **Deterministik keşif.** Framework, paket yöneticisi ve geliştirme komutu algılama; rota çıkarımı (Next.js, React Router, Express, Fastify, NestJS, Vue Router); sayfa hataları, konsol hataları, HTTP hataları, axe sonuçları ve Web Vitals toplayan aynı origin'le sınırlı tarayıcı; keşfedilen her sayfa için bir temel test.
@@ -37,6 +37,7 @@
 - **Regresyon belleği.** Başarılı spec'ler saklanır ve bir sonraki çalıştırmada önce yürütülür. History iki çalıştırmayı karşılaştırır (düzeldi, yeni hata, hâlâ başarısız, yeni kararsız). Kararsızlık için yeniden deneme ve parmak izine dayalı self-heal yalnızca onaydan sonra uygulanır.
 - **Sağlık puanı.** İşlevsellik, kararlılık ve erişilebilirlik alt puanları ile Standard ve Deep modlarında güvenlik alt puanı, p0 üst sınırı ve sahte 100 yerine `n/a` ([SPEC §7](docs/SPEC.md#7-health-score)).
 - **Standard ve Deep modları.** Uyarlamalı turlar, OpenAPI GET temel testleri, görsel regresyon, statik güvenlik tarayıcısı ve yalnızca çalıştırmanın loopback origin'lerinde çalışan etkin güvenlik sondaları.
+- **Deep modunda güvenlik sondaları.** Ayrıntılı hata mesajları, yansıtılan XSS, açık yönlendirme, IDOR, çıkıştan sonra geçerliliğini koruyan oturum ve giriş denemesi sınırlandırması için altı adet sınırlı çalışma zamanı denetimi yapılır. Sondalar yalnızca çalıştırmanın yetkilendirilmiş loopback origin'lerinde çalışır; attach edilen veya yeniden kullanılan servisler için her çalıştırmada ayrı onay gerekir. Denetimler tamamlanamazsa güvenlik puanı kısmi olarak işaretlenir ([SPEC §9.7](docs/SPEC.md#97-security-probes), [ADR-0008](docs/adr/0008-active-security-probes.md)).
 - **Yerel ve bulut model sağlayıcıları.** Varsayılan olarak Ollama ve OpenAI uyumlu yerel sunucular (LM Studio, llama.cpp, vLLM); kendi API anahtarınız ve onayınızla Anthropic ve OpenAI uyumlu OpenAI, Google Gemini, Groq, OpenRouter ve Mistral gibi bulut uç noktaları. Planlayıcı ve analiz rollerinde farklı sağlayıcılar kullanılabilir.
 - **Standard modu.** Her biri sekiz takip testinden oluşan en fazla iki uyarlamalı tur; hatalara, bulgulara ve işlevsel testi olmayan sayfalara yönelir, ardından aynı hata analizi çalışır.
 - **OpenAPI temel testleri.** Bulunan OpenAPI belgesindeki GET işlemleri çağrılır ve yanıtlar şemaya göre doğrulanır. Attach edilen servislerde her işlem için onayınız gerekir; onaylanmayan hiçbir şey çağrılmaz, yönlendirmeler izlenmez ve GET dışındaki yöntemler asla gönderilmez.
@@ -155,6 +156,30 @@ Sağlık paneli güvenlik alt puanını gösterir ve doğrulanmamış yüksek g�
 
 ![Güvenlik alt puanı taslağı](docs/images/design/p5-health-panel.png)
 
+### Deep kontrol paneli ve sonda açıklaması
+
+Deep modu, hangi yerel hedeflerin denetlenebileceğini ve ne zaman onay gerektiğini açıklar.
+
+![Deep kontrol paneli taslağı](docs/images/design/p6-dashboard-deep.png)
+
+### Sonda yetkilendirmesi
+
+Yerel onay penceresi origin'i, izin verilen yöntemleri, istek sınırlarını ve onayın yalnızca bu çalıştırma için geçerli olduğunu belirtir.
+
+![Sonda yetkilendirme penceresi](docs/images/design/p6-probe-authorisation.png)
+
+### Çalıştırmada güvenlik sondaları
+
+Çalıştırma görünümü PROBING aşamasını, bulguları ve denetim özetini gösterir.
+
+![Güvenlik sondalarının çalıştırma görünümü](docs/images/design/p6-run-probes.png)
+
+### Sondalarla sağlık paneli
+
+Sağlık paneli sonda kapsamını bildirir ve güvenlik denetimi tamamlanmadığında sonucu kısmi olarak işaretler.
+
+![Sondalarla sağlık paneli](docs/images/design/p6-health-probes.png)
+
 ## Teknoloji yığını
 
 | Bileşen | Yol | Teknoloji |
@@ -216,6 +241,9 @@ node packages/cli/dist/main.js run --attach http://localhost:3000 --mode standar
 # npm kayıt deposu için bağımlılık denetimine izin veren Standard çalıştırma
 node packages/cli/dist/main.js run --attach http://localhost:3000 --mode standard --allow-audit-registry https://registry.npmjs.org
 
+# Bu yerel uygulama için güvenlik sondalarına izin veren Deep attach çalıştırması
+node packages/cli/dist/main.js run --attach http://localhost:3000 --mode deep --allow-probes http://localhost:3000
+
 # Son çalıştırmanın spec'lerini Playwright testleri olarak dışa aktarma
 node packages/cli/dist/main.js export --latest --out ./verdict-tests
 
@@ -223,7 +251,7 @@ node packages/cli/dist/main.js export --latest --out ./verdict-tests
 node packages/cli/dist/main.js mcp --root ./my-app --origin http://localhost:3000
 ```
 
-`verdict run` çıkış kodları: `0` temiz, `1` `--fail-on` düzeyinde veya üstünde başarısız test (varsayılan `p0`), `2` başlatma, tarama veya kullanım hatası, `130` iptal. `--approve-openapi-all-parameterless`, attach edilen servisin parametresiz tüm GET işlemlerini onaylar. `--allow-audit-registry <origin>` (tekrarlanabilir), bu çalıştırma için belirtilen kayıt deposu origin'inde bağımlılık denetimine izin verir; masaüstünde kayıtlı onaylar da geçerlidir ve `verdict mcp` başlatılırken aynı bayrak kabul edilir. MCP araçları bu izni veremez. MCP sunucusu `run_verdict`, `get_findings` ve `get_failure_bundle` araçlarını sunar; OpenAPI onayını asla beklemez, onaylanmamış işlemler atlanır.
+`verdict run` çıkış kodları: `0` temiz, `1` `--fail-on` düzeyinde veya üstünde başarısız test (varsayılan `p0`), `2` başlatma, tarama veya kullanım hatası, `130` iptal. `--approve-openapi-all-parameterless`, attach edilen servisin parametresiz tüm GET işlemlerini onaylar. `--allow-audit-registry <origin>` (tekrarlanabilir), bu çalıştırma için belirtilen kayıt deposu origin'inde bağımlılık denetimine izin verir; masaüstünde kayıtlı onaylar da geçerlidir ve `verdict mcp` başlatılırken aynı bayrak kabul edilir. MCP araçları bu izni veremez. MCP sondaları için yetki yalnızca sunucu başlatılırken verilen `verdict mcp --allow-probes <origin>` bayrağından gelir; elicitation yanıtları sondalara izin vermez. MCP sunucusu `run_verdict`, `get_findings` ve `get_failure_bundle` araçlarını sunar; OpenAPI onayını asla beklemez, onaylanmamış işlemler atlanır.
 
 ## Testler ve kalite kapıları
 
@@ -263,10 +291,10 @@ Bunlar şartnamedeki tasarım taahhütleridir; her birini uygulayan aşamada, bu
 | 3 | Bilinen hata kataloğu, source map üzerinden stack eşleme, hata analizi, deterministik eleştirmen, regresyon belleği, kararsızlık için yeniden deneme, onaylı self-heal | Tamamlandı |
 | 4 | Uyarlamalı turlarla Standard modu, spec'i `.spec.ts` dosyasına aktarma, OpenAPI temel testleri, görsel regresyon, MCP sunucusu | Tamamlandı |
 | 5 | Statik güvenlik tarayıcısı ve isteğe bağlı bağımlılık denetimi | Tamamlandı |
-| 6 | Etkin güvenlik sondaları, yalnızca loopback | Planlandı |
+| 6 | Etkin güvenlik sondaları, yalnızca loopback | Tamamlandı |
 | 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri, ilk çalıştırma hazırlığı, demo | Planlandı |
 
-0. ile 5. Aşamalar birleştirildi: workspace ve CI, engine sözleşmesi ve sidecar, keşif, başlatma ve attach, tarayıcı ve temel testler, model sağlayıcıları, hata analizi ve regresyon belleği, Standard modu, OpenAPI temel testleri, görsel regresyon, dışa aktarma, MCP sunucusu, statik güvenlik tarayıcısı ve isteğe bağlı bağımlılık denetimi. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Ölçülen çalışma süreleri ve algılama oranları, 1. ve 3. Aşamalar tamamlandığında değerlendirme düzeneğinden yayımlanacak.
+0. ile 6. Aşamalar birleştirildi: workspace ve CI, engine sözleşmesi ve sidecar, keşif, başlatma ve attach, tarayıcı ve temel testler, model sağlayıcıları, hata analizi ve regresyon belleği, Standard modu, OpenAPI temel testleri, görsel regresyon, dışa aktarma, MCP sunucusu, statik güvenlik tarayıcısı, isteğe bağlı bağımlılık denetimi ve Deep modunda loopback güvenlik sondaları. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Ölçülen çalışma süreleri ve algılama oranları, 1. ve 3. Aşamalar tamamlandığında değerlendirme düzeneğinden yayımlanacak.
 
 ### Bilinen sınırlamalar
 
@@ -276,6 +304,7 @@ Bunlar şartnamedeki tasarım taahhütleridir; her birini uygulayan aşamada, bu
 - **Süreçleri kapsamanın açıkları var:** iki adet 500 ms örnekleme arasında ayrılan bir alt süreç engine tarafından kaçırılabilir; Linux'ta sidecar'ın süreç grubundan ayrılan süreçler sidecar veya shell çöktüğünde çalışmayı sürdürebilir. Sahip olunan bir cgroup ve CLI için Job Object yardımcısı sonraki işler arasındadır ([ADR-0004](docs/adr/0004-process-supervision.md)).
 - **SQLite sürücüsü doğrulaması beklemede:** [ADR-0002](docs/adr/0002-sqlite-driver-abi.md), 0. Aşamada Windows ve Ubuntu'da CI ölçümleri alınması koşuluyla kabul edildi.
 - **Bağımlılık denetiminin dış bağlantıları:** Verdict kayıt deposunu sabitler ve denetim sürecinin ortam değişkenlerini ayıklar; ancak çıkış proxy'si olmadan paket yöneticisinin yaptığı yönlendirmeleri veya diğer istekleri göremez ya da engelleyemez ([ADR-0007](docs/adr/0007-dependency-audit-consent.md)).
+- **Sondaların yan etkileri:** Deep sondaları yerel uygulamanız üzerinde işlem yapar. Çıkış denetimi yapılandırılmış test hesabının oturumunu kapatabilir; hız sınırı denetimi en fazla 20 sentetik başarısız giriş denemesi gönderir. Başka bir yere yönlendiren loopback sunucuları yalnızca Verdict bilinen proxy ayarlarını algılarsa fark edilir ([ADR-0008](docs/adr/0008-active-security-probes.md)).
 - **Kapsam:** yönetilen başlatma JavaScript ve TypeScript projelerini destekler; diğer yığınlar yalnızca attach moduyla ele alınır. Windows ve Linux desteklenir; macOS kapsam dışıdır.
 
 ## Proje yapısı
