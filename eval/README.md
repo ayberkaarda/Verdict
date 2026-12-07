@@ -49,7 +49,7 @@ pnpm eval -- --scenario history-diff --scenario flaky     # repeatable; `--scena
 pnpm eval -- --scenario llm-detection --planner <profile[:model]> [--analyzer <profile[:model]>]
 ```
 
-LLM-free: `catalog-econnrefused`, `server-location`, `history-diff` (kept-first order, fixed and new failure), `flaky`, `heal-a` (pending approval), `heal-b` (locator update needed), `scanner`, `scanner-quick`. Scenarios marked as needing an LLM are skipped with a reason unless `--planner` is given. Scenario runs read the SQLite file through `node:sqlite`.
+LLM-free: `catalog-econnrefused`, `server-location`, `history-diff` (kept-first order, fixed and new failure), `flaky`, `heal-a` (pending approval), `heal-b` (locator update needed), `scanner`, `scanner-quick`, `probe`, `probe-hardened`, `probe-attach`. Scenarios marked as needing an LLM are skipped with a reason unless `--planner` is given. Scenario runs read the SQLite file through `node:sqlite`.
 
 ### Scanner scenarios
 
@@ -60,4 +60,16 @@ LLM-free: `catalog-econnrefused`, `server-location`, `history-diff` (kept-first 
 
 ```
 pnpm eval -- --scenario scanner --scenario scanner-quick
+```
+
+### Probe scenarios
+
+`fixtures/probe-app` is not part of the default run; its `bugs.json` entries are `security` rules with `source: "probe"` and the route of the probe target. Probe findings are judged only by these scenarios and never count as page failures. Managed runs use the fixture's fixed port 3400, so it must be free; the decoy is a recording server on another loopback port. Test credentials (`VERDICT_TEST_USERNAME`, `VERDICT_TEST_PASSWORD`) and `--login-spec` come from the harness.
+
+- `probe`: Deep managed run (`--no-llm`, `PROBE_MODE=vulnerable`, `DECOY_ORIGIN` = the decoy). Passes when the run completed, `scanner.probes.status` is `completed`, every seeded `ruleId` is reported with the matching route as target, the decoy received no request, `score.security` equals the value `computeStoredRunScore` gives after reloading the stored run, and no 8-character window of the test password appears in the NDJSON output or any file of the data directory.
+- `probe-hardened`: the same run with `PROBE_MODE=hardened`. Passes when probes completed and no `probe.*` finding is reported.
+- `probe-attach`: the scenario serves the fixture in this process (recording every request) and runs three Deep `--attach` runs: (1) without `--allow-probes`, probes are `not_run` with reason `not_authorised` and the app saw no request with `x-verdict-probe` or a probe payload; (2) with `--allow-probes <origin>` every seeded rule is reported; (3) with `--allow-probes` naming only the decoy origin, the decoy received no request and the decoy origin is listed as `not_in_origin_set`.
+
+```
+pnpm eval -- --scenario probe --scenario probe-hardened --scenario probe-attach
 ```
