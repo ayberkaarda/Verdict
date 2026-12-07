@@ -84,18 +84,25 @@ afterEach(() => {
 function setup(
   options: Partial<EngineRunOptions>,
   onEvent: (event: RunEvent, runId: string) => void = () => undefined,
+  origin = ATTACHED,
 ) {
   const probes = fakeProbes();
   let finished: ((summary: RunSummary) => void) | undefined;
   const done = new Promise<RunSummary>((resolve) => {
     finished = resolve;
   });
-  const { stage: browser } = fakeBrowser({ pages: [fakePage(`${ATTACHED}/`)] });
+  const { stage: browser } = fakeBrowser({ pages: [fakePage(`${origin}/`)] });
   const handlers = createEngineHandlers({
     db,
     runs: {
       dataDir: data.dir,
-      stages: { ...fakeStages(browser).stages, scanner: QUIET_SCANNER, probes: probes.factory },
+      stages: {
+        ...fakeStages(browser).stages,
+        scanner: QUIET_SCANNER,
+        probes: probes.factory,
+        // `*.localhost` names resolve to loopback and are pinned by the run.
+        resolveHost: () => Promise.resolve(['127.0.0.1']),
+      },
       phaseBudgets: { reportMs: 500 },
       ...options,
       onEvent: (event, _seq, runId) => {
@@ -122,6 +129,10 @@ describe('normaliseProbeOrigin', () => {
     expect(normaliseProbeOrigin(input)).toBe(expected);
   });
 
+  it('accepts a *.localhost name; the run decides it against its pins', () => {
+    expect(normaliseProbeOrigin('http://App.localhost:3000/')).toBe('http://app.localhost:3000');
+  });
+
   it('keeps distinct ports distinct', () => {
     expect(normaliseProbeOrigin('http://127.0.0.1:3000')).not.toBe(
       normaliseProbeOrigin('http://127.0.0.1:3001'),
@@ -131,7 +142,6 @@ describe('normaliseProbeOrigin', () => {
   it.each([
     'http://10.0.0.7:3000',
     'http://example.test',
-    'http://app.localhost:3000',
     'http://0.0.0.0:3000',
     'http://[::]:3000',
     'http://user:pw@127.0.0.1:3000',
@@ -238,6 +248,73 @@ describe('engine probe authorisation', () => {
     ).resolves.toEqual({ accepted: false });
     const row = db.db.select().from(runs).where(eq(runs.id, question.runId)).get();
     expect(row?.status).toBe('completed');
+  }, 20_000);
+
+  it('freezes the decision before PROBING starts: an answer after that is not accepted', async () => {
+    let late: Promise<{ accepted: boolean }> | undefined;
+    let question: string | undefined;
+    const { handlers, done, probes } = setup({ probeAuthorisation: 'answer' }, (event, runId) => {
+      if (event.type === 'log' && event.probeAuthorisation !== undefined) {
+        question = event.probeAuthorisation.origin;
+      }
+      if (event.type === 'phase' && event.phase === 'probing' && event.status === 'started') {
+        late = handlers['engine.run.probeAuthorisation.answer']({
+          runId,
+          origin: question ?? ATTACHED,
+          authorise: true,
+        });
+      }
+    });
+    await handlers['engine.run.start']({ target, mode: 'deep' });
+    const summary = await done;
+    expect(question).toBe(ATTACHED);
+    await expect(late).resolves.toEqual({ accepted: false });
+    expect(probes.runs).toEqual([]);
+    expect(summary.scanner?.probes?.origins).toEqual([
+      { origin: ATTACHED, status: 'not_answered' },
+    ]);
+  }, 20_000);
+
+  it('answers a question about a pinned *.localhost origin', async () => {
+    const pinned = 'http://app.localhost:3999';
+    let accepted: Promise<{ accepted: boolean }> | undefined;
+    const { handlers, done, probes } = setup(
+      { probeAuthorisation: 'answer' },
+      (event, runId) => {
+        const request = event.type === 'log' ? event.probeAuthorisation : undefined;
+        if (request === undefined) return;
+        accepted = handlers['engine.run.probeAuthorisation.answer']({
+          runId,
+          origin: `${request.origin}/`,
+          authorise: true,
+        });
+      },
+      pinned,
+    );
+    await handlers['engine.run.start']({
+      target: { kind: 'attach', url: `${pinned}/` },
+      mode: 'deep',
+    });
+    const summary = await done;
+    await expect(accepted).resolves.toEqual({ accepted: true });
+    expect(summary.scanner?.probes?.origins).toEqual([{ origin: pinned, status: 'answered' }]);
+    expect(probes.runs[0]?.scope.origins).toEqual([pinned]);
+  }, 20_000);
+
+  it('resolves a *.localhost pre-authorisation against the run pins', async () => {
+    const pinned = 'http://app.localhost:3999';
+    const { handlers, done, probes } = setup({}, () => undefined, pinned);
+    const result = await handlers['engine.run.start']({
+      target: { kind: 'attach', url: `${pinned}/` },
+      mode: 'deep',
+      probeOrigins: [pinned],
+    });
+    expect(result.ok).toBe(true);
+    const summary = await done;
+    expect(summary.scanner?.probes?.origins).toEqual([
+      { origin: pinned, status: 'pre_authorised' },
+    ]);
+    expect(probes.runs[0]?.scope.origins).toEqual([pinned]);
   }, 20_000);
 
   it('without the option nothing is asked and the attached origin is not probed', async () => {
