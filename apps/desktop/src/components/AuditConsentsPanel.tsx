@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { errorMessage, useBackend } from '../app/backend';
 import { useAuditConsent } from '../engine/audit-store';
-import type { AuditStatus } from '../engine/audit-types';
+import type { AuditConsentInfo, AuditStatus } from '../engine/audit-types';
 import type { RunBackend } from '../engine/run-backend';
 import { folderName } from '../engine/run-state';
 import { useRunStore } from '../engine/run-store';
@@ -11,34 +11,48 @@ import { Button } from './Button';
 import { CheckIcon, DashIcon, PackageIcon, WarningIcon } from './icons';
 import { Panel } from './primitives';
 
-/** One project row: its name and the audit status of its folder. */
+/** One project row: its name, its stored consent and the audit status of its folder. */
 export interface AuditProjectRow {
   path: string;
   name: string;
+  /** The consent `consents.list` returned for this folder; kept even when the status fails. */
+  consent: AuditConsentInfo | null;
   status: AuditStatus | null;
   error: string | null;
 }
 
-/** Recent projects and every folder with a stored consent, each with its audit status. */
+/**
+ * Recent projects and every folder with a stored consent, each with its audit status. A folder
+ * whose status cannot be read (deleted, inaccessible) keeps its stored consent, so it can still
+ * be revoked by the stored path.
+ */
 export async function loadAuditRows(
   backend: RunBackend,
   projects: readonly { path: string; name: string }[],
 ): Promise<AuditProjectRow[]> {
   const names = new Map(projects.map((project) => [project.path, project.name]));
+  const consents = new Map<string, AuditConsentInfo>();
   for (const consent of await backend.listAuditConsents()) {
+    consents.set(consent.projectPath, consent);
     if (!names.has(consent.projectPath)) {
       names.set(consent.projectPath, folderName(consent.projectPath));
     }
   }
   return Promise.all(
     [...names].map(async ([path, name]) => {
+      const consent = consents.get(path) ?? null;
       try {
-        return { path, name, status: await backend.auditStatus(path), error: null };
+        return { path, name, consent, status: await backend.auditStatus(path), error: null };
       } catch (error) {
-        return { path, name, status: null, error: errorMessage(error) };
+        return { path, name, consent, status: null, error: errorMessage(error) };
       }
     }),
   );
+}
+
+/** The status shown once a revoke succeeded: no consent, whatever a later reload says. */
+function withoutConsent(status: AuditStatus): AuditStatus {
+  return { ...status, consent: null, consented: false };
 }
 
 /** The status line under the switch (DESIGN.md "Settings › Projects row"). */
@@ -106,24 +120,77 @@ function Switch({
   );
 }
 
-function ProjectRow({ row, onChanged }: { row: AuditProjectRow; onChanged: () => void }) {
+function ProjectRow({
+  row,
+  revoked,
+  onRevoked,
+}: {
+  row: AuditProjectRow;
+  /** A revoke of this folder succeeded and no fresh list has arrived since. */
+  revoked: boolean;
+  onRevoked: (path: string) => void;
+}) {
   const backend = useBackend();
   const ask = useAuditConsent((state) => state.ask);
   const changed = useAuditConsent((state) => state.changed);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(row.error);
-  const status = row.status;
+  const [error, setError] = useState<string | null>(null);
   const switchId = useId();
-  if (status === null) {
+
+  const revoke = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await backend.revokeAudit(row.consent?.projectPath ?? row.path);
+      onRevoked(row.path);
+      changed();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (row.status === null) {
+    const stored = revoked ? null : row.consent;
     return (
-      <li className="px-4 py-3.5">
+      <li className="border-b border-line px-4 py-3.5 last:border-b-0" data-testid="audit-project">
         <p className="font-semibold text-text">{row.name}</p>
+        <p className="mt-0.5 truncate font-mono text-mono text-text-3">{row.path}</p>
         <p role="alert" className="mt-1 text-small text-failed">
-          {error ?? 'The audit status could not be read.'}
+          {row.error ?? 'The audit status could not be read.'}
         </p>
+        {stored === null ? (
+          revoked ? (
+            <p className="mt-1 text-small text-text-3">Consent revoked · nothing is sent</p>
+          ) : null
+        ) : (
+          <div className="mt-2.5 flex flex-wrap items-center gap-3">
+            <span className="text-small text-text-2">
+              Consent stored for <span className="font-mono">{stored.registryOrigin}</span>
+            </span>
+            <Button
+              variant="secondary"
+              size="sm"
+              busy={busy}
+              onClick={() => {
+                void revoke();
+              }}
+              data-testid="audit-revoke"
+            >
+              Revoke
+            </Button>
+          </div>
+        )}
+        {error === null ? null : (
+          <p role="alert" className="mt-1 text-small text-failed">
+            {error}
+          </p>
+        )}
       </li>
     );
   }
+  const status = revoked ? withoutConsent(row.status) : row.status;
   const line = auditLine(status);
   const on = status.consent !== null;
   const usable = status.trusted && status.supported && status.registry !== null;
@@ -136,16 +203,7 @@ function ProjectRow({ row, onChanged }: { row: AuditProjectRow; onChanged: () =>
       void ask(backend, row.path, row.name);
       return;
     }
-    setBusy(true);
-    try {
-      await backend.revokeAudit(row.path);
-      changed();
-      onChanged();
-    } catch (failure) {
-      setError(errorMessage(failure));
-    } finally {
-      setBusy(false);
-    }
+    await revoke();
   };
 
   return (
@@ -245,8 +303,18 @@ export function AuditConsentsPanel() {
   const projects = useRunStore((state) => state.projects);
   const version = useAuditConsent((state) => state.version);
   const key = `audit-rows:${String(version)}:${projects.map((project) => project.path).join('|')}`;
-  const [rows, reload] = useResource(key, () => loadAuditRows(backend, projects));
+  const [rows] = useResource(key, () => loadAuditRows(backend, projects));
   const list = rows.data ?? [];
+  // Folders revoked at this consent version: shown off at once, even if the reload fails. A fresh
+  // list, or any later consent change (a new version), supersedes them.
+  const [revoked, setRevoked] = useState<{ version: number; paths: ReadonlySet<string> }>(() => ({
+    version: -1,
+    paths: new Set(),
+  }));
+  const fresh = rows.status === 'ready';
+  const revokedNow = revoked.version === version ? revoked.paths : new Set<string>();
+  // A failed refresh is shown even while the last rows stay on screen.
+  const refreshError = rows.status === 'error' && rows.data !== undefined ? rows.message : null;
   return (
     <Panel
       title={
@@ -262,6 +330,11 @@ export function AuditConsentsPanel() {
         Consent is stored per project folder and exact registry origin. Verdict resolves the
         registry before every audit; when it changes, the audit is skipped and you are asked again.
       </p>
+      {refreshError === null ? null : (
+        <p role="alert" className="border-b border-line px-4 py-3 text-small text-failed">
+          The list could not be refreshed: {refreshError}. It shows the last answer.
+        </p>
+      )}
       {rows.status === 'error' && rows.data === undefined ? (
         <p role="alert" className="px-4 py-4 text-small text-failed">
           {rows.message}
@@ -275,7 +348,18 @@ export function AuditConsentsPanel() {
       ) : (
         <ul aria-labelledby={titleId} data-testid="audit-projects">
           {list.map((row) => (
-            <ProjectRow key={`${row.path}:${String(version)}`} row={row} onChanged={reload} />
+            <ProjectRow
+              key={row.path}
+              row={row}
+              revoked={!fresh && revokedNow.has(row.path)}
+              onRevoked={(path) => {
+                // `changed()` follows at once and bumps the version by one.
+                setRevoked((prev) => ({
+                  version: version + 1,
+                  paths: new Set(prev.version === version + 1 ? prev.paths : []).add(path),
+                }));
+              }}
+            />
           ))}
         </ul>
       )}
