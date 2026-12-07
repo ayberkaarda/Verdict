@@ -4,6 +4,7 @@ import type { HeaderPageInput, SecurityHeaderSnapshot } from '../../src/scanner/
 
 const NONE: SecurityHeaderSnapshot = {
   contentSecurityPolicy: null,
+  frameAncestors: false,
   xFrameOptions: null,
   xContentTypeOptions: null,
   strictTransportSecurity: null,
@@ -59,6 +60,7 @@ describe('scanSecurityHeaders', () => {
   it('accepts frame-ancestors or X-Frame-Options as frame protection', () => {
     const full = {
       contentSecurityPolicy: "default-src 'self'; Frame-Ancestors 'none'",
+      frameAncestors: true,
       xContentTypeOptions: 'nosniff',
       referrerPolicy: 'no-referrer',
       strictTransportSecurity: 'max-age=1',
@@ -69,13 +71,35 @@ describe('scanSecurityHeaders', () => {
         page('https://a.test/', {
           ...full,
           contentSecurityPolicy: "default-src 'self'",
+          frameAncestors: false,
           xFrameOptions: 'DENY',
         }),
       ]),
     ).toEqual([]);
     expect(
-      rules([page('https://a.test/', { ...full, contentSecurityPolicy: "default-src 'self'" })]),
+      rules([
+        page('https://a.test/', {
+          ...full,
+          contentSecurityPolicy: "default-src 'self'",
+          frameAncestors: false,
+        }),
+      ]),
     ).toEqual(['headers.missing-frame-protection']);
+  });
+
+  it('trusts the frame-ancestors flag over the capped CSP text', () => {
+    const base = {
+      xContentTypeOptions: 'nosniff',
+      referrerPolicy: 'no-referrer',
+      strictTransportSecurity: 'max-age=1',
+    };
+    // The directive was past the cap: the text lacks it, the flag still protects.
+    const capped = `default-src ${'a'.repeat(499)}`;
+    expect(
+      rules([
+        page('https://a.test/', { ...base, contentSecurityPolicy: capped, frameAncestors: true }),
+      ]),
+    ).toEqual([]);
   });
 
   it('skips non-2xx pages and pages without headers', () => {

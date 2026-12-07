@@ -28,10 +28,6 @@ function absent(value: string | null): boolean {
   return value === null || value.trim() === '';
 }
 
-function hasFrameAncestors(csp: string | null): boolean {
-  return csp !== null && /(?:^|;)\s*frame-ancestors\s/i.test(csp);
-}
-
 const MISSING_RULES: readonly MissingRule[] = [
   {
     ruleId: 'headers.missing-csp',
@@ -63,7 +59,8 @@ const MISSING_RULES: readonly MissingRule[] = [
     recommendation:
       "Send Content-Security-Policy: frame-ancestors 'self' (or X-Frame-Options: SAMEORIGIN).",
     httpsOnly: false,
-    missing: (h) => absent(h.xFrameOptions) && !hasFrameAncestors(h.contentSecurityPolicy),
+    // `frameAncestors` was decided on the full CSP, before the snapshot value was capped.
+    missing: (h) => absent(h.xFrameOptions) && !h.frameAncestors,
   },
   {
     ruleId: 'headers.missing-referrer-policy',
