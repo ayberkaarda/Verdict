@@ -65,6 +65,15 @@ describe('renderer engine calls', () => {
     }
   });
 
+  it('lets the renderer answer a probe authorisation request', () => {
+    expect(allowlist).toContainEqual(
+      expect.objectContaining({
+        name: 'engine.run.probeAuthorisation.answer',
+        exposure: 'renderer',
+      }),
+    );
+  });
+
   it('calls only methods in the generated shell allowlist', () => {
     const allowed = new Set(allowlist.map((entry) => entry.name));
     const missing = calledMethods().filter((name) => !allowed.has(name));

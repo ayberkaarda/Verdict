@@ -132,6 +132,10 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.run.probeAuthorisation.answer",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.run.start",
     "exposure": "renderer"
   },
