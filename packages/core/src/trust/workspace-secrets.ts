@@ -7,27 +7,34 @@ import type { PathPolicy } from '../policy/path-policy.js';
 import { readWorkspace } from '../project/workspace-detector.js';
 import { loadDotEnvSecrets } from '../security/dotenv.js';
 
-async function dotEnvFiles(
+/**
+ * Values of the `.env*` files (except `.env.example`) in the given directories, in a stable
+ * order. Every value is kept: a value left out would reach events and prompts unredacted.
+ */
+export async function readProjectDotEnvSecrets(
   paths: PathPolicy,
-  directory: string,
-): Promise<{ name: string; content: string }[]> {
-  const absolute = join(paths.root, directory);
-  let names: string[];
-  try {
-    names = await paths.listDir(absolute);
-  } catch {
-    return [];
-  }
-  const files: { name: string; content: string }[] = [];
-  for (const name of names) {
-    if (!name.startsWith('.env') || name === '.env.example') continue;
+  directories: readonly string[],
+): Promise<string[]> {
+  const values = new Set<string>();
+  for (const directory of directories) {
+    const absolute = join(paths.root, directory);
+    let names: string[];
     try {
-      files.push({ name, content: await paths.readFile(join(absolute, name)) });
+      names = await paths.listDir(absolute);
     } catch {
-      // Unreadable, outside the workspace or not a regular file: nothing to learn from it.
+      continue;
+    }
+    for (const name of [...names].sort()) {
+      if (!name.startsWith('.env') || name === '.env.example') continue;
+      try {
+        const content = await paths.readFile(join(absolute, name));
+        for (const value of loadDotEnvSecrets([{ name, content }])) values.add(value);
+      } catch {
+        // Unreadable, outside the workspace or not a regular file.
+      }
     }
   }
-  return files;
+  return [...values];
 }
 
 /** `.env*` values of the root and every workspace package. */
@@ -39,9 +46,5 @@ export async function readWorkspaceSecrets(paths: PathPolicy): Promise<string[]>
   } catch {
     // No readable manifest: the root's files are still read.
   }
-  const files: { name: string; content: string }[] = [];
-  for (const directory of [...directories].sort()) {
-    files.push(...(await dotEnvFiles(paths, directory)));
-  }
-  return loadDotEnvSecrets(files);
+  return readProjectDotEnvSecrets(paths, [...directories].sort());
 }

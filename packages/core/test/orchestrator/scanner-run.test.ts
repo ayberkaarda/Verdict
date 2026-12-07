@@ -6,6 +6,11 @@ import type { Finding, LogLevel } from '@verdict/shared';
 import { describe, expect, it } from 'vitest';
 import { PathPolicy } from '../../src/policy/path-policy.js';
 import {
+  MAX_SAST_SECRETS,
+  MAX_SCAN_CANDIDATES,
+  MAX_SECRET_LENGTH,
+} from '../../src/scanner/limits.js';
+import {
   ScannerRun,
   type ScannerRunHost,
   type ScannerVerifyInput,
@@ -103,6 +108,7 @@ interface HarnessOptions {
   readonly sast?: (input: SastInput) => Promise<SastResult>;
   readonly audit?: (input: AuditStageInput) => Promise<AuditOutcome>;
   readonly headers?: readonly ScanCandidate[];
+  readonly pagesChecked?: number;
   /** Calls the counter allows. */
   readonly calls?: number;
   readonly verdict?: (input: ScannerVerifyInput) => VerifyOutcome;
@@ -174,7 +180,11 @@ function harness(options: HarnessOptions = {}): Harness {
     verifyContext: () => Promise.resolve({ text: 'context', truncated: false }),
     scanHeaders: () => {
       calls.headers += 1;
-      return { status: 'completed', candidates: options.headers ?? [], pagesChecked: 1 };
+      return {
+        status: 'completed',
+        candidates: options.headers ?? [],
+        pagesChecked: options.pagesChecked ?? 1,
+      };
     },
   };
   return { host, reported, order, verified, logs, calls, work };
@@ -333,6 +343,13 @@ describe('ScannerRun', () => {
     });
   });
 
+  it('reports incomplete coverage on attach when zero documents were checked', async () => {
+    const scanner = new ScannerRun(harness({ pagesChecked: 0 }).host);
+    scanner.startBackground(null);
+    await scanner.scan({ pages: [], appStarted: true, phaseMs: 5_000 });
+    expect(scanner.summary().status).toBe('incomplete');
+  });
+
   it('Quick mode starts nothing and reports not_run quick_mode', async () => {
     const { paths, cleanup } = await folder();
     try {
@@ -416,6 +433,69 @@ describe('ScannerRun', () => {
       // Finishing twice reports nothing more.
       scanner.finish('cancelled');
       expect(h.reported).toHaveLength(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('finishes quickly with a large candidate set and keeps critical findings at the cap', async () => {
+    const { paths, cleanup } = await folder();
+    try {
+      const first = candidate({ ruleId: 'code.eval-non-literal', severity: 'low' });
+      const candidates = Array.from({ length: 20_000 }, (_, index) => ({
+        ...first,
+        target: `src/${String(Math.floor(index / 2))}.ts`,
+      }));
+      candidates.push({ ...first, target: 'src/critical.ts', severity: 'critical' });
+      const h = harness({ sast: () => Promise.resolve(sastResult(candidates)) });
+      const scanner = new ScannerRun(h.host);
+      scanner.startBackground(paths);
+      await Promise.resolve(); // The already-resolved SAST result is available to finish().
+      const start = performance.now();
+      scanner.finish('cancelled');
+      expect(performance.now() - start).toBeLessThan(1_000);
+      const targets = h.reported.map(({ finding }) => finding.target);
+      expect(new Set(targets).size).toBe(MAX_SCAN_CANDIDATES);
+      expect(targets).toHaveLength(MAX_SCAN_CANDIDATES);
+      expect(targets).toContain('src/critical.ts');
+      expect(scanner.summary()).toMatchObject({
+        status: 'incomplete',
+        sast: { status: 'incomplete' },
+      });
+      expect(
+        h.logs.some(({ level, text }) => level === 'warn' && text.includes('candidate limit')),
+      ).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('bounds registration across callbacks and skips source verification when literals were omitted', async () => {
+    const { paths, cleanup } = await folder();
+    try {
+      const values = Array.from(
+        { length: MAX_SAST_SECRETS + 1 },
+        (_, index) => `literal-${String(index).padStart(4, '0')}`,
+      );
+      const oversized = 'x'.repeat(MAX_SECRET_LENGTH + 1);
+      const h = harness({
+        sast: (input) => {
+          input.registerSecrets([oversized, ...values.slice(0, 2)]);
+          input.registerSecrets(values);
+          return Promise.resolve(sastResult([candidate({ ruleId: 'code.eval-non-literal' })]));
+        },
+      });
+      const scanner = new ScannerRun(h.host);
+      scanner.startBackground(paths);
+      await scanner.scan({ pages: [], appStarted: false, phaseMs: 5_000 });
+      const redactor = h.host.redactor();
+      const redact = (text: string): string => redactor.redact(text);
+      expect(redact(values[0] ?? '')).toBe('[REDACTED:dynamic]');
+      const overCount = values.at(-1) ?? '';
+      expect(redact(overCount)).toBe(overCount);
+      expect(redact(oversized)).toBe(oversized);
+      expect(h.verified).toEqual([]);
+      expect(scanner.summary().sast.status).toBe('incomplete');
     } finally {
       cleanup();
     }

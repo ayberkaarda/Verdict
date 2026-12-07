@@ -23,7 +23,15 @@ import type {
 import type { WorkspaceTrustCheck } from '../policy/command-policy.js';
 import type { PathPolicy } from '../policy/path-policy.js';
 import type { Redactor } from '../security/redactor.js';
+import { maskStructuralPath, structuralUrl } from '../security/structural-key.js';
 import { scanSecurityHeaders } from './headers.js';
+import {
+  CandidateBuffer,
+  MAX_SAST_SECRETS,
+  MAX_SCAN_CANDIDATES,
+  SEVERITY_RANK,
+  registerSecret,
+} from './limits.js';
 import {
   isSecretCandidate,
   type AuditOutcome,
@@ -47,13 +55,6 @@ export const SCANNER_ABORT_GRACE_MS = 2_000;
 const MAX_OBSERVATION_CHARS = 300;
 /** Evidence ids per observation (SPEC §6). */
 const MAX_EVIDENCE_IDS = 5;
-
-const SEVERITY_RANK: Readonly<Record<ScanCandidate['severity'], number>> = {
-  critical: 3,
-  high: 2,
-  medium: 1,
-  low: 0,
-};
 
 /**
  * One verification request (a code candidate with its context, a secret candidate with its
@@ -119,6 +120,7 @@ interface Pending {
   readonly candidate: ScanCandidate;
   /** Set once verification ran for it (or it was deterministic). */
   outcome: VerifyOutcome | null;
+  reported: boolean;
 }
 
 function quickSummary(): ScannerSummary {
@@ -168,8 +170,11 @@ export class ScannerRun {
   private auditRunning = false;
   private sastRunning = false;
   private headers: HeaderScanSummary = { status: 'incomplete' };
-  private readonly pending: Pending[] = [];
-  private readonly reported = new Set<string>();
+  private headerPagesChecked = 0;
+  private readonly candidates = new CandidateBuffer();
+  private pending: Pending[] | null = null;
+  private readonly sastSecrets = new Set<string>();
+  private secretLimitHit = false;
   private readonly counts: { -readonly [K in keyof VerificationCounts]: number } = {
     confirmed: 0,
     rejected: 0,
@@ -218,12 +223,19 @@ export class ScannerRun {
         // Called before the walk resolves: the literals join the redactor before anything is
         // built from the candidates (SPEC §4.7, §11.1).
         registerSecrets: (values) => {
-          if (values.length > 0) this.host.addSecrets(values);
+          if (this.pending !== null || this.outcome !== null) return;
+          const fresh: string[] = [];
+          for (const value of values) {
+            if (this.sastSecrets.has(value)) continue;
+            if (registerSecret(this.sastSecrets, value, MAX_SAST_SECRETS)) fresh.push(value);
+            else this.secretLimitHit = true;
+          }
+          if (fresh.length > 0) this.host.addSecrets(fresh);
         },
       })
       .then(
         (result) => {
-          this.sastResult = result;
+          if (this.outcome === null) this.sastResult = result;
         },
         (error: unknown) => {
           this.sastFailed = true;
@@ -251,9 +263,10 @@ export class ScannerRun {
         })
         .then(
           (outcome) => {
-            this.auditOutcome = outcome;
+            if (this.outcome === null) this.auditOutcome = outcome;
           },
           (error: unknown) => {
+            if (this.outcome !== null) return;
             this.auditError = this.host.redactor().redact(message(error));
             this.host.log('warn', `the dependency audit failed: ${this.auditError}`);
           },
@@ -287,6 +300,7 @@ export class ScannerRun {
       try {
         const result = (this.host.scanHeaders ?? scanSecurityHeaders)(input.pages);
         this.headers = { status: result.status };
+        this.headerPagesChecked = result.pagesChecked;
         this.collect(result.candidates);
       } catch (error) {
         this.headers = { status: 'incomplete' };
@@ -311,16 +325,16 @@ export class ScannerRun {
         this.host.work.throwIfAborted();
       }
     }
-    this.collectBackground();
+    const pending = this.prepareCandidates();
 
     // Deterministic candidates first, so a stop during verification still has them reported.
-    for (const item of this.pending) {
+    for (const item of pending) {
       if (item.candidate.verification === 'deterministic') this.reportItem(item);
     }
 
-    await this.verifyAll(scanSignal, phaseMs, phaseStart);
+    await this.verifyAll(pending, scanSignal, phaseMs, phaseStart);
     this.host.work.throwIfAborted();
-    for (const item of this.pending) this.reportItem(item);
+    for (const item of pending) this.reportItem(item);
     this.outcome = this.overall();
     this.logSummary();
   }
@@ -332,9 +346,9 @@ export class ScannerRun {
   finish(reason: 'deadline' | 'cancelled' | null): void {
     if (!this.active || this.outcome !== null) return;
     this.controller.abort(new Error('run ended'));
-    this.collectBackground();
-    for (const item of this.pending) this.reportItem(item);
-    if (this.pending.length > 0) this.scanned = true;
+    const pending = this.prepareCandidates();
+    for (const item of pending) this.reportItem(item);
+    if (pending.length > 0) this.scanned = true;
     this.outcome = reason === null ? { status: 'incomplete' } : { status: 'incomplete', reason };
   }
 
@@ -359,6 +373,9 @@ export class ScannerRun {
   // ---------------------------------------------------------------- parts
 
   private sastSummary(): SastSummary {
+    if (this.candidates.limitHit && this.paths === null && this.started) {
+      return { status: 'incomplete', filesScanned: 0, filesSkipped: 0 };
+    }
     if (this.paths === null && this.started) {
       return { status: 'not_run', reason: 'no_project_folder', filesScanned: 0, filesSkipped: 0 };
     }
@@ -373,7 +390,10 @@ export class ScannerRun {
       };
     }
     return {
-      status: result.status,
+      status:
+        this.candidates.limitHit || this.secretsCapped() || result.filesScanned === 0
+          ? 'incomplete'
+          : result.status,
       filesScanned: result.filesScanned,
       filesSkipped: result.filesSkipped,
       ...(result.limitHit === undefined ? {} : { limitHit: result.limitHit }),
@@ -431,50 +451,71 @@ export class ScannerRun {
       const reason = sast.reason ?? headers.reason;
       return reason === undefined ? { status: 'incomplete' } : { status: 'not_run', reason };
     }
+    if (sast.status === 'not_run' && this.headerPagesChecked === 0) {
+      return { status: 'incomplete' };
+    }
     return { status: 'completed' };
   }
 
   // ---------------------------------------------------------------- candidates
 
   private collect(candidates: readonly ScanCandidate[]): void {
-    for (const candidate of candidates) {
-      const key = JSON.stringify([candidate.ruleId, candidate.target]);
-      if (
-        this.pending.some(
-          (item) => key === JSON.stringify([item.candidate.ruleId, item.candidate.target]),
-        )
-      ) {
-        continue;
-      }
-      this.pending.push({ candidate, outcome: null });
-    }
+    for (const candidate of candidates) this.candidates.add(candidate);
   }
 
-  /** Moves the settled SAST and audit candidates into the pending list (once). */
-  private collectBackground(): void {
+  /** Freezes the bounded candidate set before the first finding is reported. */
+  private prepareCandidates(): Pending[] {
+    if (this.pending !== null) return this.pending;
     const sast = this.sastResult;
-    if (sast !== null && !this.sastCollected) {
-      this.sastCollected = true;
-      this.collect(sast.candidates);
-    }
+    if (sast !== null) this.collect(sast.candidates);
     const audit = this.auditOutcome;
-    if (audit !== null && !this.auditCollected) {
-      this.auditCollected = true;
-      this.collect(audit.candidates);
+    if (audit !== null) this.collect(audit.candidates);
+    if (
+      this.candidates.limitHit ||
+      (sast !== null && 'candidateLimitHit' in sast && sast.candidateLimitHit === true)
+    ) {
+      this.host.log(
+        'warn',
+        `scanner candidate limit (${String(MAX_SCAN_CANDIDATES)}) reached; SAST is incomplete`,
+      );
     }
+    if (this.secretsCapped()) {
+      this.host.log('warn', 'scanner secret registration limit reached; SAST is incomplete');
+    }
+    this.pending = Array.from(this.candidates.values(), (candidate) => ({
+      candidate,
+      outcome: null,
+      reported: false,
+    }));
+    return this.pending;
   }
 
-  private sastCollected = false;
-  private auditCollected = false;
+  private secretsCapped(): boolean {
+    const sast = this.sastResult;
+    return (
+      this.secretLimitHit ||
+      (sast !== null && 'secretLimitHit' in sast && sast.secretLimitHit === true)
+    );
+  }
 
   /**
    * Verifies the low-confidence candidates, most severe and most confident first (SPEC §3.2): each
    * call needs a model and a call left (none is reserved for it); it stops when either runs out
    * or the sub-budget ends. Whatever is not settled stays `unverified`.
    */
-  private async verifyAll(signal: AbortSignal, phaseMs: number, phaseStart: number): Promise<void> {
-    const queue = this.pending
-      .filter((item) => item.candidate.verification === 'unverified' && item.outcome === null)
+  private async verifyAll(
+    pending: readonly Pending[],
+    signal: AbortSignal,
+    phaseMs: number,
+    phaseStart: number,
+  ): Promise<void> {
+    const metadataOnly = this.secretsCapped();
+    const queue = pending
+      .filter(
+        ({ candidate }) =>
+          candidate.verification === 'unverified' &&
+          (!metadataOnly || isSecretCandidate(candidate)),
+      )
       .sort(
         (a, b) =>
           SEVERITY_RANK[b.candidate.severity] - SEVERITY_RANK[a.candidate.severity] ||
@@ -522,9 +563,8 @@ export class ScannerRun {
 
   private reportItem(item: Pending): void {
     const { candidate } = item;
-    const key = JSON.stringify([candidate.ruleId, candidate.target]);
-    if (this.reported.has(key)) return;
-    this.reported.add(key);
+    if (item.reported) return;
+    item.reported = true;
     const outcome = item.outcome;
     const verification =
       candidate.verification === 'deterministic'
@@ -543,7 +583,7 @@ export class ScannerRun {
     const first = candidate.locations[0];
     const location =
       first === undefined
-        ? candidate.target
+        ? (finding.target ?? candidate.target)
         : `${first.path}:${String(first.line)}:${String(first.column)}`;
     this.host.report(finding, location);
   }
@@ -555,6 +595,7 @@ export class ScannerRun {
     outcome: VerifyOutcome | null,
   ): Finding {
     const redact = (text: string): string => this.host.redactor().redact(text);
+    const target = this.structuralTarget(candidate);
     const observations = candidate.observations
       .map((observation) => this.observation(observation))
       .filter((observation) => observation.evidenceIds.length > 0);
@@ -585,18 +626,32 @@ export class ScannerRun {
       observations,
       hypothesis: redact(candidate.hypothesis),
       recommendation: redact(candidate.recommendation),
-      reproductionSteps: reproduction(candidate),
+      reproductionSteps: reproduction(candidate, target),
       patchDiff: null,
       patchStatus: 'none',
       files: candidate.locations.map(
         (location) => `${location.path}:${String(location.line)}:${String(location.column)}`,
       ),
       critic: {},
-      groupKey: `scanner:${candidate.ruleId}:${candidate.target}`,
+      groupKey: `scanner:${candidate.ruleId}:${target}`,
       ruleId: candidate.ruleId,
-      target: candidate.target,
+      target,
       verification,
     };
+  }
+
+  /**
+   * The finding's structural key (SPEC §6) with every secret masked by a keyed token, so distinct
+   * targets stay distinct for deduplication and scoring (see security/structural-key.ts).
+   */
+  private structuralTarget(candidate: ScanCandidate): string {
+    const redactor = this.host.redactor();
+    const target = candidate.target;
+    if (candidate.kind === 'headers') {
+      const url = structuralUrl(target, redactor);
+      if (url !== null) return url;
+    }
+    return maskStructuralPath(target, candidate.kind === 'audit' ? /([/#])/ : /(\/)/, redactor);
   }
 
   /** Redacts an observation and points `url:` ids at the stored page when there is one. */
@@ -627,15 +682,15 @@ export class ScannerRun {
   }
 }
 
-function reproduction(candidate: ScanCandidate): string[] {
+function reproduction(candidate: ScanCandidate, target: string): string[] {
   const first = candidate.locations[0];
   if (candidate.kind === 'headers') {
-    return [`Request ${candidate.target} and inspect the response headers of the document`];
+    return [`Request ${target} and inspect the response headers of the document`];
   }
   if (candidate.kind === 'audit') {
-    return [`Run the package manager's audit for ${candidate.target}`];
+    return [`Run the package manager's audit for ${target}`];
   }
   return first === undefined
-    ? [`Open ${candidate.target}`]
+    ? [`Open ${target}`]
     : [`Open ${first.path} at line ${String(first.line)}`];
 }
