@@ -110,6 +110,19 @@ export function NodeMissingAlert({
  * Managed / Attach inside the project card while Node.js is missing, with the attach URL field
  * under it when Attach is chosen.
  */
+/** Arrow keys in the two-option radio group: the index to select (0 Managed, 1 Attach), or null. */
+export function radioKeyTarget(key: string, attach: boolean): 0 | 1 | null {
+  switch (key) {
+    case 'ArrowRight':
+    case 'ArrowDown':
+    case 'ArrowLeft':
+    case 'ArrowUp':
+      return attach ? 0 : 1;
+    default:
+      return null;
+  }
+}
+
 export function LaunchSwitch({
   attach,
   url,
@@ -142,11 +155,23 @@ export function LaunchSwitch({
           role="radiogroup"
           aria-labelledby="launch-label"
           className="inline-flex gap-0.5 rounded-card border border-line bg-bg-0 p-[3px]"
+          onKeyDown={(event) => {
+            const next = radioKeyTarget(event.key, attach);
+            if (next === null) {
+              return;
+            }
+            event.preventDefault();
+            const radios =
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+            radios[next]?.focus();
+            (next === 0 ? onManaged : onAttach)();
+          }}
         >
           <button
             type="button"
             role="radio"
             aria-checked={!attach}
+            tabIndex={attach ? -1 : 0}
             className={segment(!attach)}
             onClick={onManaged}
           >
@@ -160,6 +185,7 @@ export function LaunchSwitch({
             type="button"
             role="radio"
             aria-checked={attach}
+            tabIndex={attach ? 0 : -1}
             className={segment(attach)}
             onClick={onAttach}
             data-testid="launch-attach"
