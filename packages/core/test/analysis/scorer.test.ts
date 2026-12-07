@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { computeHealthScore, type ScoreInput, type ScoreTestResult } from '../../src/analysis/index.js';
+import {
+  computeHealthScore,
+  type ScoreInput,
+  type ScoreTestResult,
+} from '../../src/analysis/index.js';
 
 const p2Passes = (): ScoreTestResult[] =>
   Array.from({ length: 4 }, (): ScoreTestResult => ({ priority: 'p2', status: 'passed' }));
@@ -127,11 +131,46 @@ describe('computeHealthScore', () => {
       security: {
         completed: true,
         findings: [
-          { source: 'scanner', severity: 'critical', ruleId: 'rule-critical', target: 'src/a.ts', verification: 'deterministic' },
-          { source: 'probe', severity: 'high', ruleId: 'rule-high-a', target: 'https://localhost/a', verification: 'deterministic' },
-          { source: 'probe', severity: 'high', ruleId: 'rule-high-b', target: 'https://localhost/b', verification: { kind: 'llm', confidence: 0.8 } },
-          { source: 'scanner', severity: 'critical', ruleId: 'rule-critical', target: 'src/a.ts', verification: 'deterministic' },
-          { source: 'scanner', severity: 'critical', ruleId: 'unverified', target: 'src/b.ts', verification: { kind: 'llm', confidence: 0.79 } },
+          {
+            source: 'scanner',
+            category: 'security',
+            severity: 'critical',
+            ruleId: 'rule-critical',
+            target: 'src/a.ts',
+            verification: 'deterministic',
+          },
+          {
+            source: 'probe',
+            category: 'security',
+            severity: 'high',
+            ruleId: 'rule-high-a',
+            target: 'https://localhost/a',
+            verification: 'deterministic',
+          },
+          {
+            source: 'probe',
+            category: 'security',
+            severity: 'high',
+            ruleId: 'rule-high-b',
+            target: 'https://localhost/b',
+            verification: { kind: 'llm', confidence: 0.8 },
+          },
+          {
+            source: 'scanner',
+            category: 'security',
+            severity: 'critical',
+            ruleId: 'rule-critical',
+            target: 'src/a.ts',
+            verification: 'deterministic',
+          },
+          {
+            source: 'scanner',
+            category: 'security',
+            severity: 'critical',
+            ruleId: 'unverified',
+            target: 'src/b.ts',
+            verification: { kind: 'llm', confidence: 0.79 },
+          },
         ],
       },
     };
@@ -144,18 +183,48 @@ describe('computeHealthScore', () => {
     expect(reloaded).toEqual(original);
   });
 
+  it('counts only category security findings, so scanner-sourced a11y findings do not move the score', () => {
+    const score = computeHealthScore({
+      tests: [],
+      pages: [],
+      security: {
+        completed: true,
+        findings: [
+          {
+            source: 'scanner',
+            category: 'a11y',
+            severity: 'critical',
+            ruleId: 'color-contrast',
+            target: 'http://localhost/',
+            verification: 'deterministic',
+          },
+        ],
+      },
+    });
+
+    expect(score.security).toBe(1);
+  });
+
   it('deduplicates axe violations by rule and page and ignores scans that failed', () => {
     const score = computeHealthScore({
       tests: [],
       pages: [
-        { id: 'page-1', pageError: false, axeStatus: 'ok', axeViolations: [
-          { ruleId: 'critical-rule', impact: 'critical' },
-          { ruleId: 'critical-rule', impact: 'critical' },
-          { ruleId: 'serious-rule', impact: 'serious' },
-        ] },
-        { id: 'page-2', pageError: false, axeStatus: 'failed', axeViolations: [
-          { ruleId: 'critical-rule', impact: 'critical' },
-        ] },
+        {
+          id: 'page-1',
+          pageError: false,
+          axeStatus: 'ok',
+          axeViolations: [
+            { ruleId: 'critical-rule', impact: 'critical' },
+            { ruleId: 'critical-rule', impact: 'critical' },
+            { ruleId: 'serious-rule', impact: 'serious' },
+          ],
+        },
+        {
+          id: 'page-2',
+          pageError: false,
+          axeStatus: 'failed',
+          axeViolations: [{ ruleId: 'critical-rule', impact: 'critical' }],
+        },
       ],
     });
 

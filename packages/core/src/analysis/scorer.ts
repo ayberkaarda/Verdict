@@ -1,6 +1,7 @@
 import type {
   AxeImpact,
   AxeStatus,
+  FindingCategory,
   FindingSource,
   Severity,
   TestPriority,
@@ -26,12 +27,11 @@ export interface ScorePage {
 }
 
 export type SecurityVerification =
-  | 'deterministic'
-  | { readonly kind: 'llm'; readonly confidence: number }
-  | 'unverified';
+  'deterministic' | { readonly kind: 'llm'; readonly confidence: number } | 'unverified';
 
 export interface ScoreSecurityFinding {
   readonly source: FindingSource;
+  readonly category: FindingCategory;
   readonly severity: Severity;
   readonly ruleId: string;
   readonly target: string;
@@ -48,7 +48,7 @@ export interface ScoreInput {
   readonly tests: readonly ScoreTestResult[];
   readonly pages: readonly ScorePage[];
   /** Omit when Phase 5 scanning was not part of the run. */
-  readonly security?: ScoreSecurityInput;
+  readonly security?: ScoreSecurityInput | undefined;
 }
 
 export interface HealthScore {
@@ -93,12 +93,10 @@ function uniqueAxeCounts(pages: readonly ScorePage[]): { critical: number; serio
 }
 
 function securityFindingSurvived(finding: ScoreSecurityFinding): boolean {
+  if (finding.category !== 'security') return false;
   if (finding.source !== 'scanner' && finding.source !== 'probe') return false;
   if (finding.verification === 'deterministic') return true;
-  return (
-    typeof finding.verification === 'object' &&
-    finding.verification.confidence >= 0.8
-  );
+  return typeof finding.verification === 'object' && finding.verification.confidence >= 0.8;
 }
 
 function roundScore(score: number | null): number | null {
@@ -151,10 +149,12 @@ export function computeHealthScore(input: ScoreInput): HealthScore {
   const timedOutTests = executed.filter(({ status }) => status === 'timeout').length;
   const flakyTests = executed.filter(({ status }) => status === 'flaky').length;
   const stabilityDenominator = input.pages.length + executed.length;
-  const stability = stabilityDenominator === 0
-    ? null
-    : 1 - (pageErrors + timedOutTests + flakyTests) / stabilityDenominator;
-  if (stability === null) notes.push('Stability score is n/a because no pages were crawled and no tests were executed.');
+  const stability =
+    stabilityDenominator === 0
+      ? null
+      : 1 - (pageErrors + timedOutTests + flakyTests) / stabilityDenominator;
+  if (stability === null)
+    notes.push('Stability score is n/a because no pages were crawled and no tests were executed.');
 
   const successfulAxeScans = input.pages.some(({ axeStatus }) => axeStatus === 'ok');
   let a11y: number | null = null;
@@ -166,7 +166,8 @@ export function computeHealthScore(input: ScoreInput): HealthScore {
   }
 
   const security = computeSecurityScore(input.security);
-  if (security === null) notes.push('Security score is n/a because the security scanner did not complete.');
+  if (security === null && input.security !== undefined)
+    notes.push('Security score is n/a because the security scanner did not complete.');
 
   // §7 explicitly makes functional n/a sufficient to make the overall score n/a.
   if (functional === null) {
@@ -182,23 +183,25 @@ export function computeHealthScore(input: ScoreInput): HealthScore {
     };
   }
 
-  const weightedScores: { score: number | null; weight: number }[] = input.security === undefined
-    ? [
-        { score: functional, weight: 0.5 },
-        { score: stability, weight: 0.3 },
-        { score: a11y, weight: 0.2 },
-      ]
-    : [
-        { score: functional, weight: 0.4 },
-        { score: stability, weight: 0.25 },
-        { score: a11y, weight: 0.15 },
-        { score: security, weight: 0.2 },
-      ];
+  const weightedScores: { score: number | null; weight: number }[] =
+    input.security === undefined
+      ? [
+          { score: functional, weight: 0.5 },
+          { score: stability, weight: 0.3 },
+          { score: a11y, weight: 0.2 },
+        ]
+      : [
+          { score: functional, weight: 0.4 },
+          { score: stability, weight: 0.25 },
+          { score: a11y, weight: 0.15 },
+          { score: security, weight: 0.2 },
+        ];
   const available = weightedScores.filter(
     (entry): entry is { score: number; weight: number } => entry.score !== null,
   );
   const availableWeight = available.reduce((sum, entry) => sum + entry.weight, 0);
-  const overall = available.reduce((sum, entry) => sum + entry.score * entry.weight, 0) / availableWeight;
+  const overall =
+    available.reduce((sum, entry) => sum + entry.score * entry.weight, 0) / availableWeight;
 
   return {
     overall: roundScore(overall),
