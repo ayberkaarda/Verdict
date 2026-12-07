@@ -64,6 +64,8 @@ export * from './visual/index.js';
 export * from './export/index.js';
 export * from './scanner/index.js';
 export * from './probes/index.js';
+export * from './consent-history/index.js';
+export * from './provisioning/index.js';
 export {
   normaliseProbeOrigin,
   ProbeOriginError,
