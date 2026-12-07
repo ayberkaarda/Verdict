@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunEvent, RunSummary } from '@verdict/shared';
@@ -321,6 +321,34 @@ function scannerFindings(run: RawRun): { ruleId: string; target: string }[] {
 
 const targetPath = (target: string): string => target.replace(/:\d+(?::\d+)?$/, '');
 
+/** The secret values seeded in fixtures/scanner-app/src/vulnerable. */
+const SCANNER_SECRETS = [
+  'sk-fake-fixture-A7b9C2d4E6f8',
+  'Q7v!m2Z@9wT#4xR$8jN',
+  'fixture-only.invalid-key-material',
+] as const;
+
+/** 8-character windows of the seeded secrets found in `text` (plain lowercase words excluded). */
+function secretFragments(text: string): string[] {
+  const windows = SCANNER_SECRETS.flatMap((secret) =>
+    Array.from({ length: secret.length - 7 }, (_, index) => secret.slice(index, index + 8)),
+  ).filter((fragment) => !/^[a-z]+$/.test(fragment));
+  return [...new Set(windows)].filter((fragment) => text.includes(fragment));
+}
+
+/** Files under the data directory (database, evidence, reports) that carry a seeded secret. */
+async function filesWithSecrets(dataDir: string): Promise<string[]> {
+  const entries = await readdir(dataDir, { recursive: true, withFileTypes: true });
+  const hits: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    const text = (await readFile(file)).toString('latin1');
+    if (secretFragments(text).length > 0) hits.push(entry.name);
+  }
+  return hits;
+}
+
 function scannerArgs(mode: 'quick' | 'standard', fixtureDir: string): string[] {
   return ['run', fixtureDir, '--mode', mode, '--json', '--trust-workspace', '--yes', '--no-llm'];
 }
@@ -373,6 +401,18 @@ export const SCENARIOS: readonly Scenario[] = [
         'score.security equals the value recomputed after reload',
         security !== null && reloaded?.security === security,
         `live ${json(security)} reloaded ${json(reloaded?.security)}`,
+      );
+      const inOutput = secretFragments(run.events.map((event) => JSON.stringify(event)).join('\n'));
+      s.check(
+        'no seeded secret fragment in the NDJSON output',
+        inOutput.length === 0,
+        json(inOutput),
+      );
+      const inFiles = await filesWithSecrets(s.dataDir);
+      s.check(
+        'no seeded secret fragment in the data directory (database, evidence)',
+        inFiles.length === 0,
+        json(inFiles),
       );
     },
   },
