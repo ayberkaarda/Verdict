@@ -435,29 +435,37 @@ describe('verdict mcp probe authorisation', () => {
     expect(asked).toHaveLength(1);
   });
 
-  it.each(['launch flag', 'approvals only'])(
-    'authorises a reused origin only by the launch flag (%s)',
-    async (variant) => {
+  it.each([
+    { service: 'reused', allow: [ORIGIN], status: 'pre_authorised' },
+    { service: 'reused', allow: ['http://127.0.0.1:4999'], status: 'not_answered' },
+    { service: 'reused', allow: [], status: 'not_answered' },
+    { service: 'managed', allow: [ORIGIN], status: 'managed' },
+    { service: 'managed', allow: ['http://127.0.0.1:4999'], status: 'not_answered' },
+    { service: 'managed', allow: [], status: 'not_answered' },
+  ])(
+    'probes a $service origin only when the launch flag names it ($allow)',
+    async ({ service, allow, status }) => {
       await new WorkspaceTrustStore(db).grant(project);
-      log.reuse = true;
-      const flagged = variant === 'launch flag';
+      log.reuse = service === 'reused';
       const { call, asked } = await connect({
         capabilities: { elicitation: { form: {} } },
         // Every approval the client is asked for is given.
         answer: true,
-        ...(flagged ? { allowProbes: [ORIGIN] } : {}),
+        allowProbes: allow,
         stages: withProbeStages(stubStages(log)),
       });
       const run = await call('run_verdict', { mode: 'deep', projectPath: project });
       expect(run.isError, run.text).toBe(false);
-      // The launch and the Deep run are approved; no question is asked about the reused origin.
+      // The launch and the Deep run are approved; no question is asked about any origin.
       expect(asked).toHaveLength(2);
-      expect(asked[1]).toContain(`Allow active security probes against ${project}`);
-      expect(asked.join(' ')).not.toContain(ORIGIN);
+      expect(asked[1]).toContain(`Start a Deep run of ${project}`);
+      expect(asked[1]).toContain(
+        allow.length === 0 ? 'Security probes will not run' : 'as allowed by --allow-probes',
+      );
       const { runId } = JSON.parse(run.text) as RunReport;
-      expect(await probeSummary(runId)).toMatchObject({
-        origins: [{ origin: ORIGIN, status: flagged ? 'pre_authorised' : 'not_answered' }],
-      });
+      const summary = await probeSummary(runId);
+      expect(summary?.origins).toContainEqual({ origin: ORIGIN, status });
+      if (status === 'not_answered') expect(summary?.status).toBe('not_run');
     },
   );
 });

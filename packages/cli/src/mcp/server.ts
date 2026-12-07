@@ -40,7 +40,7 @@ import type { RunEvent, RunSummary, RunTarget } from '@verdict/shared';
 import { auditConsentCheck } from '../audit.js';
 import { displayText } from '../display-text.js';
 import { childEnvironment, buildLlmStage, type LlmFlags } from '../llm.js';
-import { deepAttachMessage, probeApprovalMessage } from '../probes.js';
+import { deepAttachMessage, deepManagedMessage } from '../probes.js';
 import { clientRootFolders, effectiveGrants, type LaunchGrants } from './grants.js';
 
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
@@ -269,8 +269,9 @@ export async function createVerdictMcpServer(
       stages,
       dataDir: options.dataDir,
       confirm,
-      // No in-run question: attached and reused origins are probed only when the launch flag
-      // `--allow-probes` named them.
+      // No in-run question, and no origin, managed ones included, is probed unless the launch
+      // flag `--allow-probes` named it.
+      probeOnly: allowProbes,
       signal: runsStop.signal,
       onEvent: (event, _seq, runId) => {
         if (event.type !== 'run_finished') active.add(runId);
@@ -396,9 +397,9 @@ export async function createVerdictMcpServer(
         target = { kind: 'managed', projectPath };
       }
       if (args.mode === 'deep') {
-        // Deep mode sends active probes: the run needs approval in the client. That approval
-        // covers a managed launch's own services; an attached or reused app is probed only when
-        // `--allow-probes` named it at launch.
+        // Deep mode sends active probes: the run needs approval in the client. The approval only
+        // gates the run; any origin, managed or not, is probed only when `--allow-probes` named
+        // it at launch.
         if (!canElicit()) {
           return refused(
             'deep mode sends active probes, which need approval in the client, and this client offers no approval channel (elicitation)',
@@ -406,7 +407,7 @@ export async function createVerdictMcpServer(
         }
         const message =
           target.kind === 'managed'
-            ? probeApprovalMessage(approvalSubject)
+            ? deepManagedMessage(approvalSubject, allowProbes)
             : deepAttachMessage(approvalSubject, allowProbes);
         if (!(await approve(message))) {
           return refused('active probes were not approved');

@@ -45,6 +45,21 @@ export function deepAttachMessage(where: string, allowProbes: readonly string[])
   ].join(' ');
 }
 
+/**
+ * The MCP approval of a Deep managed run. It gates the run only: the services it starts are
+ * probed only when the server's `--allow-probes` launch flag named their origins.
+ */
+export function deepManagedMessage(project: string, allowProbes: readonly string[]): string {
+  const shown = displayText(project);
+  if (allowProbes.length === 0) {
+    return `Start a Deep run of ${shown}? Security probes will not run: no origin was named with --allow-probes when this server was started.`;
+  }
+  return [
+    `Start a Deep run of ${shown}? Active security probes run for this run only against these origins, as allowed by --allow-probes when this server was started: ${allowProbes.map((origin) => displayText(origin)).join(', ')}.`,
+    ...probeDisclosure(PROBE_LOGIN_ATTEMPTS),
+  ].join(' ');
+}
+
 /** What probes do, in sentences. */
 function probeDisclosure(loginAttempts: number): string[] {
   return [
