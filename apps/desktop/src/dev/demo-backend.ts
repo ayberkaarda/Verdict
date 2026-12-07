@@ -6,6 +6,7 @@ import type { RunBackend } from '../engine/run-backend';
 import type { RunEventEnvelope, RunMode, RunTarget } from '../engine/run-events';
 import type { RunStoreState } from '../engine/run-store';
 import type { StoreApi } from 'zustand/vanilla';
+import { createDemoAudit } from './demo-audit';
 import {
   DEMO_PROJECT_PATH,
   DEMO_TARGET,
@@ -14,6 +15,7 @@ import {
   demoTrustStatus,
   type TimedEvent,
 } from './demo-run';
+import type { DemoAuditKind, DemoScanner } from './demo-security';
 
 /** Like the engine: an attach URL is shown without credentials, query or fragment. */
 function displayTarget(target: RunTarget): RunTarget {
@@ -31,6 +33,25 @@ export interface DemoBackendOptions {
   firstRunId?: number;
   /** Whether a planner model is configured when a run starts (Plan and Generate then run). */
   planner?: () => boolean;
+  /** The audit outcome of Standard and Deep runs started through the backend. */
+  audit?: DemoAuditKind;
+  /** Start with no stored audit consent. */
+  noAuditConsents?: boolean;
+  /** northwind-shop's registry changed since its audit consent. */
+  registryChanged?: boolean;
+}
+
+/** What SCANNING reports for a demo run: none in Quick, no folder to audit when attached. */
+export function demoScannerFor(
+  mode: RunMode,
+  target: RunTarget,
+  audit: DemoAuditKind = 'no_consent',
+  incomplete = false,
+): DemoScanner | undefined {
+  if (mode === 'quick') {
+    return undefined;
+  }
+  return { audit: target.kind === 'attach' ? 'attach' : audit, incomplete };
 }
 
 export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend {
@@ -47,6 +68,23 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
   const targets = new Map<string, RunTarget>();
   const modes = new Map<string, RunMode>();
   let nextRun = options.firstRunId ?? 42;
+  const audit = createDemoAudit({
+    isTrusted: (path) => trusted.has(path),
+    empty: options.noAuditConsents === true,
+    demoRegistryChanged: options.registryChanged === true,
+  });
+
+  // Like the engine: the audit runs only with a consent for the registry resolved now.
+  const auditKindOf = (target: RunTarget): DemoAuditKind => {
+    if (target.kind === 'attach') {
+      return 'attach';
+    }
+    const status = audit.status(target.projectPath);
+    if (status.consented) {
+      return 'ran';
+    }
+    return status.consent === null ? (options.audit ?? 'no_consent') : 'registry_changed';
+  };
 
   const emit = (envelope: RunEventEnvelope) => {
     for (const handler of handlers) {
@@ -85,6 +123,7 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
         adaptive: params.mode !== 'quick',
         openapi: params.target.kind === 'attach',
         visual: true,
+        scanner: demoScannerFor(params.mode, params.target, auditKindOf(params.target)),
       }).map(({ atMs, event }) =>
         setTimeout(() => {
           emit({ runId, event: bindDemoEvent(event, runId) });
@@ -149,6 +188,18 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       }, 250);
       return Promise.resolve(true);
     },
+    auditStatus(path) {
+      return Promise.resolve(audit.status(path));
+    },
+    grantAudit(shown) {
+      return Promise.resolve(audit.grant(shown));
+    },
+    revokeAudit(path) {
+      return Promise.resolve(audit.revoke(path));
+    },
+    listAuditConsents() {
+      return Promise.resolve(audit.list());
+    },
     onRunEvent(handler) {
       handlers.add(handler);
       return () => {
@@ -171,6 +222,10 @@ export function playDemoRunFrom(
     mode?: RunMode;
     /** An attach run whose reused api asks for an OpenAPI approval. */
     openapi?: boolean;
+    /** The dependency audit outcome of a Standard or Deep run. */
+    audit?: DemoAuditKind;
+    /** The scan runs out of its share of the budget. */
+    incompleteScan?: boolean;
   } = {},
 ): () => void {
   const startedAt = Date.now() - offsetMs;
@@ -192,6 +247,7 @@ export function playDemoRunFrom(
       adaptive: mode !== 'quick',
       openapi: variant.openapi === true,
       visual: true,
+      scanner: demoScannerFor(mode, target, variant.audit, variant.incompleteScan === true),
     });
   for (const { atMs, event } of events) {
     const bound = bindDemoEvent(event, runId);
