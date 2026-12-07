@@ -6,7 +6,7 @@
 // - roots and origins come from the launch configuration or the client's roots (grants.ts);
 // - every lookup goes through the core GrantScope; foreign and unknown ids are both "not found";
 // - managed launch and deep runs (active probes) need the user's approval through MCP elicitation,
-//   and are refused when the client offers none; attach runs on granted origins need no approval;
+//   and are refused when the client offers none; Quick and Standard attaches use origin grants;
 // - cloud LLM origins are allowed only by the launch configuration (`--allow-cloud-provider`);
 // - dependency audits use stored consent and launch flags (`--allow-audit-registry`).
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -23,10 +23,12 @@ import {
   createEngineHandlers,
   ENGINE_VERSION,
   findingWithoutSource,
+  grantOrigin,
   GrantScope,
   hasWorkspaceGrant,
-  isOriginGranted,
   isPathGranted,
+  normaliseProbeOrigin,
+  ProbeOriginError,
   resolveGrantedProjectPath,
   runDetailWithoutSource,
   type DatabaseService,
@@ -38,6 +40,7 @@ import type { RunEvent, RunSummary, RunTarget } from '@verdict/shared';
 import { auditConsentCheck } from '../audit.js';
 import { displayText } from '../display-text.js';
 import { childEnvironment, buildLlmStage, type LlmFlags } from '../llm.js';
+import { probeApprovalMessage } from '../probes.js';
 import { clientRootFolders, effectiveGrants, type LaunchGrants } from './grants.js';
 
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
@@ -260,6 +263,10 @@ export async function createVerdictMcpServer(
       stages,
       dataDir: options.dataDir,
       confirm,
+      probeAuthorisation: ({ origin, kind, loginAttempts }) =>
+        kind === 'reused'
+          ? approve(probeApprovalMessage(origin, loginAttempts))
+          : Promise.resolve(false),
       signal: runsStop.signal,
       onEvent: (event, _seq, runId) => {
         if (event.type !== 'run_finished') active.add(runId);
@@ -344,11 +351,16 @@ export async function createVerdictMcpServer(
       }
 
       let target: RunTarget;
+      let attachGrant: string | undefined;
+      let approvalSubject: string;
       let approvedTrust: { scriptsHash: string; lockfileHash: string | null } | undefined;
       if (args.url !== undefined) {
-        if (!isOriginGranted(current, args.url)) {
+        const requestedOrigin = grantOrigin(args.url);
+        attachGrant = current.origins.find((origin) => origin === requestedOrigin);
+        if (attachGrant === undefined) {
           return refused('the url is not on a granted origin');
         }
+        approvalSubject = attachGrant;
         target = {
           kind: 'attach',
           url: args.url,
@@ -376,17 +388,17 @@ export async function createVerdictMcpServer(
         );
         if (!approved) return refused('the launch was not approved');
         approvedTrust = status;
+        approvalSubject = projectPath;
         target = { kind: 'managed', projectPath };
       }
       if (args.mode === 'deep') {
         // Deep mode sends active probes; they need their own approval, never from arguments.
-        const where = target.kind === 'attach' ? target.url : target.projectPath;
         if (!canElicit()) {
           return refused(
             'deep mode sends active probes, which need approval in the client, and this client offers no approval channel (elicitation)',
           );
         }
-        if (!(await approve(`Allow active security probes against ${where} for this run?`))) {
+        if (!(await approve(probeApprovalMessage(approvalSubject)))) {
           return refused('active probes were not approved');
         }
       }
@@ -422,10 +434,23 @@ export async function createVerdictMcpServer(
           return refused('projectPath is not a trusted workspace');
         }
       }
-      if (target.kind === 'attach' && !isOriginGranted(latest, target.url)) {
+      if (attachGrant !== undefined && !latest.origins.includes(attachGrant)) {
         return refused('the url is not on a granted origin');
       }
-      const started = await handlers['engine.run.start']({ target, mode: args.mode });
+      let probeOrigin: string | undefined;
+      if (args.mode === 'deep' && attachGrant !== undefined) {
+        try {
+          probeOrigin = normaliseProbeOrigin(attachGrant);
+        } catch (error) {
+          // An attach grant can name a remote origin. The probe grant is loopback-only.
+          if (!(error instanceof ProbeOriginError)) throw error;
+        }
+      }
+      const started = await handlers['engine.run.start']({
+        target,
+        mode: args.mode,
+        ...(probeOrigin === undefined ? {} : { probeOrigins: [probeOrigin] }),
+      });
       if (!started.ok) return refused(started.message);
       const { runId } = started;
       if (!args.wait) return json({ runId, status: 'running' });

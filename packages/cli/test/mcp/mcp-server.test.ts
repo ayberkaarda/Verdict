@@ -10,14 +10,20 @@ import {
   type ClientCapabilities,
 } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { schema, WorkspaceTrustStore, type DatabaseService } from '@verdict/core';
-import { openDataDirDatabase } from '@verdict/cli';
+import {
+  createEngineHandlers,
+  schema,
+  WorkspaceTrustStore,
+  type DatabaseService,
+} from '@verdict/core';
+import { openDataDirDatabase, type RunStages } from '@verdict/cli';
 import {
   createVerdictMcpServer,
   NOT_FOUND,
   resolveLaunchGrants,
   type VerdictMcpServer,
 } from '../../src/mcp/index.js';
+import { withProbeStages } from '../fixtures/probe-stages.js';
 import { stubStages, type StubLog } from './stages.js';
 
 // The MCP server in process, over a linked transport pair, with engine stages that need no
@@ -65,6 +71,7 @@ afterEach(async () => {
 interface Connect {
   readonly roots?: string[];
   readonly origins?: string[];
+  readonly stages?: RunStages;
   readonly capabilities?: ClientCapabilities;
   /** The answer to every approval request; recorded in `asked`. */
   readonly answer?: boolean | (() => Promise<boolean>);
@@ -89,7 +96,7 @@ async function connect(options: Connect = {}) {
     llm: { noLlm: true },
     stderr: process.stderr,
     env: {},
-    engine: { stages: stubStages(log) },
+    engine: { stages: options.stages ?? stubStages(log) },
   });
   if ('error' in created) throw new Error(created.error);
   const client = new Client(
@@ -252,6 +259,13 @@ describe('verdict mcp tools', () => {
       allowAuditRegistry: ['https://registry.example.test'],
     });
     expect(audit.isError).toBe(true);
+    const probes = await call('run_verdict', {
+      url: `${ORIGIN}/`,
+      mode: 'deep',
+      probeOrigins: [ORIGIN],
+    });
+    expect(probes.isError).toBe(true);
+    expect(probes.text).toContain('probeOrigins');
     const badId = await call('get_failure_bundle', { resultId: '../../etc/passwd' });
     expect(badId.isError).toBe(true);
     const badMode = await call('run_verdict', { url: `${ORIGIN}/`, mode: 'turbo' });
@@ -320,6 +334,81 @@ describe('verdict mcp tools', () => {
     );
     expect(scoped.text).not.toContain(displayed);
   });
+});
+
+describe('verdict mcp probe authorisation', () => {
+  async function probeSummary(runId: string) {
+    const run = await createEngineHandlers({ db })['engine.runs.get']({ runId });
+    return run?.scanner?.probes;
+  }
+
+  it('forwards only the canonical grant for an approved Deep attach', async () => {
+    const { call, asked } = await connect({
+      origins: ['http://127.0.0.1:80/', ORIGIN],
+      capabilities: { elicitation: { form: {} } },
+      answer: true,
+      stages: withProbeStages(stubStages(log)),
+    });
+    const { runId } = await attachRun(call, {
+      mode: 'deep',
+      url: 'http://127.0.0.1/landing?token=opaque-value',
+    });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('Allow active security probes against http://127.0.0.1:80');
+    expect(asked[0]).not.toContain('opaque-value');
+    expect(await probeSummary(runId)).toMatchObject({
+      status: 'completed',
+      origins: [{ origin: 'http://127.0.0.1', status: 'pre_authorised' }],
+    });
+  });
+
+  it('refuses a Deep attach when pre-run approval is declined', async () => {
+    const { call, asked } = await connect({
+      capabilities: { elicitation: { form: {} } },
+      answer: false,
+    });
+    expect(await call('run_verdict', { mode: 'deep', url: ORIGIN })).toEqual({
+      isError: true,
+      text: 'active probes were not approved',
+    });
+    expect(asked).toHaveLength(1);
+  });
+
+  it.each(['approved', 'declined', 'unavailable'])(
+    'elicits separate consent for a reused origin (%s)',
+    async (outcome) => {
+      await new WorkspaceTrustStore(db).grant(project);
+      log.reuse = true;
+      let questions = 0;
+      const { call, asked, server } = await connect({
+        capabilities: { elicitation: { form: {} } },
+        answer: () => Promise.resolve(++questions <= 2 || outcome === 'approved'),
+        stages: withProbeStages(stubStages(log)),
+      });
+      const capabilities = vi.spyOn(server.server.server, 'getClientCapabilities');
+      if (outcome === 'unavailable') {
+        log.beforeLaunch = () => {
+          capabilities.mockReturnValue({});
+          return Promise.resolve();
+        };
+      }
+      try {
+        const run = await call('run_verdict', { mode: 'deep', projectPath: project });
+        expect(run.isError, run.text).toBe(false);
+        expect(asked).toHaveLength(outcome === 'unavailable' ? 2 : 3);
+        expect(asked[1]).toContain(`Allow active security probes against ${project}`);
+        if (outcome !== 'unavailable') {
+          expect(asked[2]).toContain(`Allow active security probes against ${ORIGIN}`);
+        }
+        const { runId } = JSON.parse(run.text) as RunReport;
+        expect(await probeSummary(runId)).toMatchObject({
+          origins: [{ origin: ORIGIN, status: outcome === 'approved' ? 'answered' : 'declined' }],
+        });
+      } finally {
+        capabilities.mockRestore();
+      }
+    },
+  );
 });
 
 describe('verdict mcp denials', () => {

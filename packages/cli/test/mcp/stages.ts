@@ -57,6 +57,7 @@ function result(slug: string, failed: boolean): SpecResult {
 export interface StubLog {
   readonly launches: string[];
   beforeLaunch?: () => Promise<void>;
+  reuse?: boolean;
 }
 
 export function stubStages(log: StubLog = { launches: [] }): RunStages {
@@ -91,11 +92,12 @@ export function stubStages(log: StubLog = { launches: [] }): RunStages {
       launch: async () => {
         log.launches.push('web');
         await log.beforeLaunch?.();
-        input.onStatus({ service: 'web', status: 'up', url: 'http://127.0.0.1:4100' });
+        const status = log.reuse === true ? 'reused' : 'up';
+        input.onStatus({ service: 'web', status, url: 'http://127.0.0.1:4100' });
         return [
           {
             name: 'web',
-            status: 'up' as const,
+            status,
             origin: 'http://127.0.0.1:4100',
             servesHtml: true,
             error: undefined,
