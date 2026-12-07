@@ -18,7 +18,11 @@ describe('verbose errors probe', () => {
   it('reports a stack trace even in a 200 response, targeted at the origin', async () => {
     const run = harness('verbose_errors', {
       surface,
-      app: (url) => (url.pathname === '/product' ? html(`<pre>${STACK}</pre>`, 200) : html('ok')),
+      // The crawled URL (`id=1`) is clean; only the malformed value shows the trace.
+      app: (url) =>
+        url.pathname === '/product' && url.searchParams.get('id') !== '1'
+          ? html(`<pre>${STACK}</pre>`, 200)
+          : html('ok'),
     });
     const outcome = await verboseErrorsCheck.run(run.context);
     expect(outcome.status).toBe('completed');
@@ -32,8 +36,8 @@ describe('verbose errors probe', () => {
       verification: 'deterministic',
     });
     expect(candidate?.observations[0]?.text).toContain('/product?id');
-    // The first payload hit on /product; /search got both payloads.
-    expect(run.requests).toHaveLength(3);
+    // The first payload hit on /product (then its baseline); /search got both payloads.
+    expect(run.requests).toHaveLength(4);
   });
 
   it('reports nothing without stack traces and sends two payloads per URL', async () => {

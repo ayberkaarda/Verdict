@@ -1,6 +1,8 @@
 // Verbose errors (SPEC §9.7, `probe.errors.stack-trace`): sends a value that breaks naive parsing,
 // then a 2 KB value, to up to six parameterised URLs and reports a stack trace in any response,
-// whatever its status. One finding per origin, targeted at `<origin>/`, listing the paths.
+// whatever its status. A trace the unmodified URL also shows without a server error (a help page
+// quoting a stack trace) was not caused by the value and is not reported. One finding per origin,
+// targeted at `<origin>/`, listing the paths.
 
 import { PROBE_LIMITS, probeCandidate } from '../limits.js';
 import { ERROR_PAYLOAD, LONG_ERROR_PAYLOAD, findStackTrace } from '../markers.js';
@@ -37,6 +39,15 @@ export const verboseErrorsCheck: ProbeCheck<'verbose_errors'> = {
           if (response === null) continue;
           const label = findStackTrace(response.text());
           if (label === null) continue;
+          // The same trace on the page as crawled (and not a server error there) is content.
+          const baseline = await tryGet(context, url.href);
+          if (
+            baseline !== null &&
+            baseline.status < 500 &&
+            findStackTrace(baseline.text()) !== null
+          ) {
+            break;
+          }
           const list = hits.get(url.origin) ?? [];
           list.push({
             path: displayPath(url),
