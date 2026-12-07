@@ -1,12 +1,26 @@
 // `verdict export <runId|--latest> --out <dir>`: the specs a run executed go to the exporter with
 // the origin the run tested.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { RunEvent, TestSpec } from '@verdict/shared';
-import { exportCommand, runCommand, type RunStages, type SpecExporter } from '@verdict/cli';
+import { SharedReportSchema, type RunEvent, type TestSpec } from '@verdict/shared';
+import {
+  exportCommand,
+  registerExportCommand,
+  runCommand,
+  type RunStages,
+  type SpecExporter,
+} from '@verdict/cli';
 
 type BrowserStage = RunStages['browser'];
 type CrawledPage = Parameters<BrowserStage['buildSmokeSpecs']>[0][number];
@@ -55,13 +69,17 @@ function stages(apiFirst: boolean): RunStages {
         launchPlan: {
           kind: apiFirst ? 'multi' : 'single',
           services: [
-            ...(apiFirst ? [{
-              name: 'api',
-              cwd: '.',
-              command: { pm: 'npm' as const, verb: 'run' as const, script: 'dev' },
-              healthPath: '/',
-              servesHtml: false,
-            }] : []),
+            ...(apiFirst
+              ? [
+                  {
+                    name: 'api',
+                    cwd: '.',
+                    command: { pm: 'npm' as const, verb: 'run' as const, script: 'dev' },
+                    healthPath: '/',
+                    servesHtml: false,
+                  },
+                ]
+              : []),
             {
               name: 'web',
               cwd: '.',
@@ -77,14 +95,18 @@ function stages(apiFirst: boolean): RunStages {
       launch: () => {
         input.onStatus({ service: 'web', status: 'up', url: 'http://localhost:4100' });
         return Promise.resolve([
-          ...(apiFirst ? [{
-            name: 'api',
-            status: 'up' as const,
-            origin: 'http://localhost:4200',
-            servesHtml: false,
-            error: undefined,
-            stderrTail: [],
-          }] : []),
+          ...(apiFirst
+            ? [
+                {
+                  name: 'api',
+                  status: 'up' as const,
+                  origin: 'http://localhost:4200',
+                  servesHtml: false,
+                  error: undefined,
+                  stderrTail: [],
+                },
+              ]
+            : []),
           {
             name: 'web',
             status: 'up',
@@ -236,6 +258,36 @@ describe('verdict export', () => {
     expect(calls).toHaveLength(1);
     expect(latest).not.toBe('');
   }, 60_000);
+
+  it('writes the share bundle from the CLI flag with either run selector', async () => {
+    const runId = await runOnce();
+    const { exporter, calls } = recorder();
+    const destination = realpathSync.native(root);
+    const previousExitCode = process.exitCode;
+    try {
+      for (const [selector, suffix] of [
+        [runId, ''],
+        ['--latest', '-1'],
+      ] as const) {
+        const program = new Command().exitOverride();
+        registerExportCommand(program, exporter);
+        await program.parseAsync(
+          ['export', selector, '--share', '--out', destination, '--data-dir', dataDir],
+          { from: 'user' },
+        );
+        expect(process.exitCode).toBe(0);
+        const directory = join(destination, `verdict-report-${runId}${suffix}`);
+        expect(readdirSync(directory).sort()).toEqual(['report.html', 'report.json']);
+        const report = SharedReportSchema.parse(
+          JSON.parse(readFileSync(join(directory, 'report.json'), 'utf8')),
+        );
+        expect(report.run.id).toBe(runId);
+      }
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+    expect(calls).toEqual([]);
+  }, 30_000);
 
   it('refuses an unknown run, a missing selector and both selectors', async () => {
     await runOnce();
