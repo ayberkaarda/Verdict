@@ -3,6 +3,7 @@ import { AppShell } from './app/AppShell';
 import { BackendContext } from './app/backend';
 import { HistoryContext } from './app/history';
 import { type ViewName, testKeyOf, useNav } from './app/nav';
+import { AuditConsentHost } from './components/AuditConsentHost';
 import { ConsentHost } from './components/ConsentHost';
 import { EngineFailurePanel } from './components/EngineFailurePanel';
 import { engineCall, onEngineStatus } from './engine/client';
@@ -169,6 +170,7 @@ export function App({ backend, history }: { backend: RunBackend; history: Histor
           </ViewTransition>
         </AppShell>
         <ConsentHost />
+        <AuditConsentHost />
       </HistoryContext.Provider>
     </BackendContext.Provider>
   );
