@@ -18,6 +18,10 @@ const QUERY_METHODS = new Set([
 const DIRECT_PROCESS_METHODS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'fork']);
 const HEADER_METHODS = new Set(['setHeader', 'header', 'set']);
 const SANITIZERS = new Set(['sanitize', 'sanitizeHtml', 'xss']);
+/** Names of the global object whose `eval` and `Function` are the global ones. */
+const GLOBAL_OBJECTS = new Set(['globalThis', 'window', 'global', 'self']);
+/** A child_process method whose name is computed at run time. */
+const ANY_METHOD = '*';
 const SQL_VERB = /\b(select|insert|update|delete|replace|merge)\b/i;
 const SQL_CLAUSE = /\b(from|into|set|where)\b/i;
 
@@ -73,8 +77,23 @@ function childProcessMethod(callee: Node, bindings: Bindings): string | undefine
     receiver.type === A.Identifier
       ? bindings.resolve(receiver, receiver.name)
       : requiredModule(receiver);
-  return binding?.module === 'child_process' && binding.member === undefined
-    ? memberName(callee)
+  if (binding?.module !== 'child_process' || binding.member !== undefined) return undefined;
+  // A method chosen at run time (`cp[name](…)`) could be any of them.
+  return memberName(callee) ?? ANY_METHOD;
+}
+
+/** `eval` or `Function` called directly, indirectly (`(0, eval)`) or through the global object. */
+function evaluator(callee: Node, bindings: Bindings): string | undefined {
+  const target = callee.type === A.SequenceExpression ? unwrap(callee.expressions.at(-1)) : callee;
+  if (target?.type === A.Identifier) {
+    return bindings.resolve(target, target.name) === undefined ? target.name : undefined;
+  }
+  if (target?.type !== A.MemberExpression) return undefined;
+  const receiver = unwrap(target.object);
+  return receiver.type === A.Identifier &&
+    GLOBAL_OBJECTS.has(receiver.name) &&
+    bindings.resolve(receiver, receiver.name) === undefined
+    ? memberName(target)
     : undefined;
 }
 
@@ -163,10 +182,9 @@ function callRules(
   matches: RuleMatch[],
 ): void {
   const callee = unwrap(node.callee);
+  const evaluated = evaluator(callee, bindings);
   if (
-    callee.type === A.Identifier &&
-    bindings.resolve(callee, callee.name) === undefined &&
-    (callee.name === 'Function' || (callee.name === 'eval' && node.type === A.CallExpression)) &&
+    (evaluated === 'Function' || (evaluated === 'eval' && node.type === A.CallExpression)) &&
     node.arguments.some((argument) => literal(argument) === undefined)
   ) {
     matches.push({ ruleId: 'code.eval-non-literal', offset });
@@ -185,6 +203,8 @@ function callRules(
     const dynamicCommand = literal(command) === undefined;
     if ((method === 'exec' || method === 'execSync') && dynamicCommand) {
       matches.push({ ruleId: 'exec.child-process-non-literal', offset, severity: 'critical' });
+    } else if (method === ANY_METHOD && dynamicCommand) {
+      matches.push({ ruleId: 'exec.child-process-non-literal', offset });
     } else if (
       DIRECT_PROCESS_METHODS.has(method) &&
       (dynamicCommand || shellWithDynamicArgs(node.arguments))

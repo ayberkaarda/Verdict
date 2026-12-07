@@ -88,6 +88,11 @@ export interface SourceFile {
   readonly content: string;
   readonly kind: 'code' | 'config' | 'key';
   readonly test: boolean;
+  /**
+   * Named like a minified bundle (`*.min.js`). Only content that really looks minified is then
+   * treated as vendored (secret rules only); the name alone does not exempt code from the rules.
+   */
+  readonly minified?: boolean;
 }
 
 export interface ScanBatchResult {

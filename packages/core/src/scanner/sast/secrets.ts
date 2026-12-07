@@ -11,11 +11,11 @@ const PROVIDERS = [
   { name: 'google', pattern: /(?<!\w)AIza[0-9A-Za-z_-]{35}(?![\w-])/g },
 ] as const;
 const TOKEN_PLACEHOLDER = /example|xxxx/i;
-const SECRET_IDENTIFIER = /secret|token|api[_-]?key|passw(or)?d|private[_-]?key/i;
+export const SECRET_IDENTIFIER = /secret|token|api[_-]?key|passw(or)?d|private[_-]?key/i;
 const LITERAL_PLACEHOLDER =
   /^(?:<[^>]*>|\$\{[^}]*\}|\$[A-Za-z_]\w*|(?:your|insert|replace|placeholder|dummy|sample|changeme|change[-_ ]me)(?:[-_ ].*)?)$/i;
 const PEM_MARKER =
-  /-----(BEGIN|END) ((?:(?:RSA|EC|OPENSSH|DSA|PGP) )?PRIVATE KEY(?: BLOCK)?)-----/g;
+  /-----(BEGIN|END) ((?:(?:RSA|EC|OPENSSH|DSA|PGP|ENCRYPTED) )?PRIVATE KEY(?: BLOCK)?)-----/g;
 
 function describe(
   value: string,

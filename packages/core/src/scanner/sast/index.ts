@@ -45,15 +45,18 @@ const TEST_DIRS = new Set(['__tests__', 'test', 'tests', 'e2e', '__mocks__']);
 const BATCH_FILES = 24;
 const BATCH_BYTES = 2 * 1024 * 1024;
 
+/** Default OpenSSH private-key file names, which have no extension. */
+const KEY_FILES = new Set(['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519']);
+const KEY_EXTENSIONS = new Set(['.pem', '.key', '.p8']);
+
 function sourceKind(filename: string): SourceFile['kind'] | undefined {
   if (filename === '.env.example' || filename === 'dockerfile') return 'config';
-  if (filename.startsWith('.env') || filename.endsWith('.min.js') || LOCKFILES.has(filename)) {
-    return undefined;
-  }
+  if (filename.startsWith('.env') || LOCKFILES.has(filename)) return undefined;
+  if (KEY_FILES.has(filename)) return 'key';
   const extension = posix.extname(filename);
   if (CODE_EXTENSIONS.has(extension)) return 'code';
   if (CONFIG_EXTENSIONS.has(extension)) return 'config';
-  return extension === '.pem' || extension === '.key' ? 'key' : undefined;
+  return KEY_EXTENSIONS.has(extension) ? 'key' : undefined;
 }
 
 type SourceEntry = Omit<SourceFile, 'content'>;
@@ -115,7 +118,12 @@ async function* eligibleFiles(
     } else if (entry.kind === 'file') {
       const kind = sourceKind(name);
       if (kind !== undefined) {
-        yield { path, kind, test: inTestDir || /\.(?:test|spec)\./.test(name) };
+        yield {
+          path,
+          kind,
+          test: inTestDir || /\.(?:test|spec)\./.test(name),
+          ...(name.endsWith('.min.js') ? { minified: true } : {}),
+        };
       }
     }
   }
@@ -223,7 +231,8 @@ export async function runSast(
       );
       if (file.kind !== 'read') {
         filesSkipped += 1;
-        if (entry.kind === 'code' && !entry.test) coverageGap = true;
+        // A `*.min.js` bundle too large to read counts as vendored, as it would when read.
+        if (entry.kind === 'code' && !entry.test && entry.minified !== true) coverageGap = true;
         if (file.kind === 'bytes') {
           limitHit = 'bytes';
           break;

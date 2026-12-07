@@ -56,10 +56,12 @@ describe('SAST workspace walk', () => {
     });
 
     expect(result.status).toBe('incomplete');
-    expect(result.filesScanned).toBe(4);
+    // A hand-written `*.min.js` file is scanned like other code; only a real bundle is not.
+    expect(result.filesScanned).toBe(5);
     expect(result.filesSkipped).toBe(4);
     expect(result.candidates.map(({ target }) => target)).toEqual([
       '.env.example',
+      'bundle.min.js',
       'root.ts',
       'sub/one.ts',
     ]);

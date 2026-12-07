@@ -118,6 +118,15 @@ function matchesInFile(file: SourceFile, starts: readonly number[]) {
   }
 }
 
+/** Average characters per line from which a `*.min.js` file counts as a minified bundle. */
+const MINIFIED_LINE_CHARS = 200;
+
+/** Whether a file named like a minified bundle really is one (long lines, not hand-written). */
+function looksMinified(content: string): boolean {
+  const lines = content.split(/\r\n|[\r\n\p{Zl}\p{Zp}]/u).length;
+  return content.length / lines >= MINIFIED_LINE_CHARS;
+}
+
 export function scanBatch(files: readonly SourceFile[]): ScanBatchResult {
   const candidates: ScanCandidate[] = [];
   const secretValues = new Set<string>();
@@ -125,7 +134,13 @@ export function scanBatch(files: readonly SourceFile[]): ScanBatchResult {
   let codeFilesScanned = 0;
   let codeFilesSkipped = 0;
   let secretLimitHit = false;
-  for (const file of files) {
+  for (const named of files) {
+    // A minified bundle gets the secret rules only, like test code; hand-written code does not
+    // escape the rules by its name.
+    const file =
+      named.minified === true && !named.test && looksMinified(named.content)
+        ? { ...named, test: true }
+        : named;
     const code = file.kind === 'code' && !file.test;
     if (file.content.includes('\0')) {
       if (code) codeFilesSkipped += 1;

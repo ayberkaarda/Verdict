@@ -58,15 +58,46 @@ export function requiredModule(node: Node | null | undefined): ModuleBinding | n
       return importedMember(source.module, memberName(expression));
     }
   }
-  if (
-    expression?.type !== A.CallExpression ||
-    expression.callee.type !== A.Identifier ||
-    expression.callee.name !== 'require'
-  ) {
-    return null;
+  // `await import('child_process')` resolves to the module namespace.
+  if (expression?.type === A.AwaitExpression && expression.argument.type === A.ImportExpression) {
+    const module = sourceModule(text(unwrap(expression.argument.source)));
+    return module === undefined ? null : { module };
   }
+  if (expression?.type !== A.CallExpression) return null;
+  // `require(…)`, and `module.require(…)` or `process.mainModule.require(…)` alike.
+  const callee = unwrap(expression.callee);
+  const isRequire =
+    callee.type === A.Identifier
+      ? callee.name === 'require'
+      : callee.type === A.MemberExpression && memberName(callee) === 'require';
+  if (!isRequire) return null;
   const module = sourceModule(text(unwrap(expression.arguments[0])));
   return module === undefined ? null : { module };
+}
+
+/** The binding an identifier has in `scope` while bindings are still being collected. */
+function lookup(scope: Scope, identifier: string): ModuleBinding | null {
+  for (let current: Scope | undefined = scope; current !== undefined; current = current.outer) {
+    const binding = current.bindings.get(identifier);
+    if (binding !== undefined) return binding;
+  }
+  return null;
+}
+
+/**
+ * A module binding read through an existing local: `const run = cp.exec` or
+ * `const { exec } = cp`, where `cp` holds the module.
+ */
+function aliasedModule(node: Node | null | undefined, scope: Scope): ModuleBinding | null {
+  const expression = unwrap(node);
+  if (expression?.type === A.Identifier) return lookup(scope, expression.name);
+  if (expression?.type !== A.MemberExpression) return null;
+  const receiver = unwrap(expression.object);
+  if (receiver.type !== A.Identifier) return null;
+  const source = lookup(scope, receiver.name);
+  return source !== null && source.member === undefined
+    ? importedMember(source.module, memberName(expression))
+    : null;
 }
 
 type FunctionNode =
@@ -152,7 +183,11 @@ function collectBindings(node: Node, scope: Scope, parent: Node | undefined): vo
         : undefined;
     bind(scope, node.id, module === undefined ? null : { module });
   } else if (node.type === A.VariableDeclarator) {
-    bind(declarationScope(scope, parent), node.id, requiredModule(node.init));
+    bind(
+      declarationScope(scope, parent),
+      node.id,
+      requiredModule(node.init) ?? aliasedModule(node.init, scope),
+    );
   } else if (isFunction(node)) {
     if (node.type !== A.ArrowFunctionExpression && node.id !== null) {
       bind(node.type === A.FunctionDeclaration ? (scope.outer ?? scope) : scope, node.id, null);
