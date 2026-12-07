@@ -706,61 +706,84 @@ describe('RunOrchestrator: PROBING', () => {
     expect(probes.runs[0]?.scope.origins).toEqual([MANAGED]);
   });
 
-  it('collects the logged-in surface for the probes when a login exists', async () => {
-    const probes = fakeProbes();
-    const crawls: (string | undefined)[] = [];
-    const { stage: base } = fakeBrowser({ pages: [fakePage(`${MANAGED}/`)] });
-    const browser: BrowserStage = {
-      ...base,
-      async crawl(pool, options) {
-        crawls.push(options.storageState);
-        if (options.storageState === undefined) return base.crawl(pool, options);
-        // Only a logged-in user sees the logout form and the links to their own orders.
-        const page = fakePage(`${MANAGED}/orders`, {
-          forms: [],
-          queryLinks: [
-            { url: `${MANAGED}/search?q=x`, pageUrl: `${MANAGED}/orders`, params: ['q'] },
-          ],
-          sessionLinks: [
-            {
-              url: `${MANAGED}/logout`,
-              pageUrl: `${MANAGED}/orders`,
-              via: 'form',
-              method: 'POST',
-              label: 'Sign out',
-            },
-          ],
-        });
-        options.onPage(page);
-        return { pages: [page], cancelled: false, skippedByLimit: 0, durationMs: 1 };
-      },
-    };
-    const statePath = join(data.dir, 'state.json');
-    const auth: AuthStage = {
-      credentials: {
-        load: () => Promise.resolve({ username: 'alice@example.test', password: 'fixture-pass' }),
-        persistence: 'keyring',
-      },
-      loginSpec: {
-        path: '/login',
-        username: { by: 'label', text: 'Email' },
-        password: { by: 'label', text: 'Password' },
-      },
-      bootstrap: () =>
-        Promise.resolve({ status: 'ok', storageState: statePath, origins: [MANAGED], cookies: 1 }),
-    };
-    const { summary } = await run({ probes, browser, auth });
-    expect(crawls).toEqual([undefined, statePath]);
-    const surface = probes.runs[0]?.surface;
-    expect(surface?.sessionLinks.map((link) => link.url)).toEqual([`${MANAGED}/logout`]);
-    expect(surface?.pages.find((page) => page.url === `${MANAGED}/orders`)?.authenticated).toBe(
-      true,
-    );
-    expect(surface?.hasCredentials).toBe(true);
-    // The logged-in pages are not recorded as run pages.
-    expect(summary.pages.map((page) => page.url)).toEqual([`${MANAGED}/`]);
-    expect(JSON.stringify(surface)).not.toContain('fixture-pass');
-  });
+  it.each(['keyring', 'session'] as const)(
+    'collects the logged-in surface for the probes (%s login state)',
+    async (persistence) => {
+      const probes = fakeProbes();
+      const crawls: unknown[] = [];
+      const { stage: base } = fakeBrowser({ pages: [fakePage(`${MANAGED}/`)] });
+      const browser: BrowserStage = {
+        ...base,
+        async crawl(pool, options) {
+          crawls.push(options.storageState);
+          if (options.storageState === undefined) return base.crawl(pool, options);
+          // Only a logged-in user sees the logout form and the links to their own orders.
+          const page = fakePage(`${MANAGED}/orders`, {
+            forms: [],
+            queryLinks: [
+              { url: `${MANAGED}/search?q=x`, pageUrl: `${MANAGED}/orders`, params: ['q'] },
+            ],
+            sessionLinks: [
+              {
+                url: `${MANAGED}/logout`,
+                pageUrl: `${MANAGED}/orders`,
+                via: 'form',
+                method: 'POST',
+                label: 'Sign out',
+              },
+            ],
+          });
+          options.onPage(page);
+          return { pages: [page], cancelled: false, skippedByLimit: 0, durationMs: 1 };
+        },
+      };
+      // A keyring login is saved to a file; a session-only one stays in memory and is handed over
+      // as is.
+      const state =
+        persistence === 'keyring'
+          ? join(data.dir, 'state.json')
+          : {
+              cookies: [
+                {
+                  name: 'sid',
+                  value: 'session-7f3a',
+                  domain: 'localhost',
+                  path: '/',
+                  expires: -1,
+                  httpOnly: true,
+                  secure: false,
+                  sameSite: 'Lax' as const,
+                },
+              ],
+              origins: [],
+            };
+      const auth: AuthStage = {
+        credentials: {
+          load: () => Promise.resolve({ username: 'alice@example.test', password: 'fixture-pass' }),
+          persistence,
+        },
+        loginSpec: {
+          path: '/login',
+          username: { by: 'label', text: 'Email' },
+          password: { by: 'label', text: 'Password' },
+        },
+        bootstrap: () =>
+          Promise.resolve({ status: 'ok', storageState: state, origins: [MANAGED], cookies: 1 }),
+      };
+      const { summary } = await run({ probes, browser, auth });
+      expect(crawls).toEqual([undefined, state]);
+      const surface = probes.runs[0]?.surface;
+      expect(surface?.sessionLinks.map((link) => link.url)).toEqual([`${MANAGED}/logout`]);
+      expect(surface?.pages.find((page) => page.url === `${MANAGED}/orders`)?.authenticated).toBe(
+        true,
+      );
+      expect(surface?.hasCredentials).toBe(true);
+      // The logged-in pages are not recorded as run pages.
+      expect(summary.pages.map((page) => page.url)).toEqual([`${MANAGED}/`]);
+      expect(JSON.stringify(surface)).not.toContain('fixture-pass');
+      expect(JSON.stringify(surface)).not.toContain('session-7f3a');
+    },
+  );
 
   it('a run stopped before PROBING reports the probes not run', async () => {
     const probes = fakeProbes();

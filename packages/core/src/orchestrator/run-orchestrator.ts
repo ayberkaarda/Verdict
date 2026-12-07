@@ -1109,14 +1109,6 @@ class RunExecution {
       if (outcome.status !== 'ok') return;
       state = outcome.storageState;
     }
-    if (typeof state !== 'string') {
-      // The crawler takes a saved state only; session-only credentials leave nothing on disk.
-      this.log(
-        'info',
-        'the logged-in pages were not crawled for the security probes: the login state is kept in memory only',
-      );
-      return;
-    }
     let pages = 0;
     try {
       await raceAbort(
