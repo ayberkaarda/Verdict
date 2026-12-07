@@ -50,6 +50,7 @@ describe('engine contract', () => {
       | 'engine.run.openapiApproval.answer'
       | 'engine.run.probeAuthorisation.answer'
       | 'engine.run.probeAuthorisation.confirm'
+      | 'engine.run.probeAuthorisation.pending'
       | 'engine.openapi.approvals.list'
       | 'engine.openapi.approvals.set'
       | 'engine.openapi.approvals.clear'
@@ -455,6 +456,15 @@ describe('engine contract', () => {
     const ref = { runId: 'r1', origin: params.origin };
     expect(confirm.params.parse(ref)).toEqual(ref);
     expect(confirm.params.safeParse(params).success).toBe(false);
+    const pending = contract['engine.run.probeAuthorisation.pending'];
+    expect(pending.exposure).toBe('internal');
+    expect(pending.result.parse({ request: null })).toEqual({ request: null });
+    const proxied = { ...request, kind: 'attached', upstreams: ['https://api.staging.example'] };
+    expect(pending.result.parse({ request: proxied })).toEqual({ request: proxied });
+    expect(
+      ProbeAuthorisationRequestSchema.safeParse({ ...request, upstreams: Array(9).fill('x') })
+        .success,
+    ).toBe(false);
     const shellConfirm = contract['shell.probeAuthorisation.confirm'];
     expect(shellConfirm.exposure).toBe('shell-local');
     expect(shellConfirm.params.parse(ref)).toEqual(ref);
@@ -632,7 +642,11 @@ describe('engine contract', () => {
     expect(generated).toEqual(expect.arrayContaining(methods));
     expect(generated.map(({ name }) => name)).not.toContain('engine.shutdown');
     // Probe grants stay off the renderer's allowlist; the shell sends them after its dialog.
-    for (const name of ['engine.run.startWithProbes', 'engine.run.probeAuthorisation.confirm']) {
+    for (const name of [
+      'engine.run.startWithProbes',
+      'engine.run.probeAuthorisation.confirm',
+      'engine.run.probeAuthorisation.pending',
+    ]) {
       expect(generated.map((entry) => entry.name)).not.toContain(name);
     }
     expect(generated).toEqual(

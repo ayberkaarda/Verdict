@@ -1240,6 +1240,11 @@ export const ProbeAuthorisationRequestSchema = z
      * after. Absent when no estimate exists (front ends then show no countdown).
      */
     answerByMs: z.number().nonnegative().optional(),
+    /**
+     * Known non-loopback destinations the service forwards requests to (a managed dev server's
+     * proxy): probes sent to `origin` can reach them. Absent when none is known.
+     */
+    upstreams: z.array(z.string().min(1).max(2048)).max(8).optional(),
   })
   .superRefine((request, ctx) => {
     const issue = (message: string, path: (string | number)[]): void => {
@@ -1421,6 +1426,16 @@ export const contract = Object.freeze({
   'engine.run.probeAuthorisation.confirm': defineMethod('engine.run.probeAuthorisation.confirm', {
     params: ProbeQuestionRef,
     result: z.object({ accepted: z.boolean() }),
+    exposure: 'internal',
+  }),
+  /**
+   * The run's pending probe question for `origin`, or `null` when it is not waiting for one.
+   * Engine-only: the desktop shell reads it to show the engine's own facts (such as known proxy
+   * upstreams) in its native confirmation.
+   */
+  'engine.run.probeAuthorisation.pending': defineMethod('engine.run.probeAuthorisation.pending', {
+    params: ProbeQuestionRef,
+    result: z.object({ request: ProbeAuthorisationRequestSchema.nullable() }),
     exposure: 'internal',
   }),
   /** The stored OpenAPI approvals of a project, by service origin. */
@@ -1715,7 +1730,8 @@ export const contract = Object.freeze({
   /**
    * Asks the user in a native shell dialog to authorise probes of `origin` for run `runId`; only
    * an explicit "Authorise" there sends `engine.run.probeAuthorisation.confirm`. `confirmed` is
-   * `false` when the user cancelled (nothing was sent); `accepted` is the engine's answer.
+   * `false` only when the user cancelled (nothing was sent); `accepted` is the engine's answer,
+   * `false` without a dialog when the run no longer waits for that origin.
    */
   'shell.probeAuthorisation.confirm': defineMethod('shell.probeAuthorisation.confirm', {
     params: ProbeQuestionRef,

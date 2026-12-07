@@ -60,6 +60,12 @@ export const RunOptionsSchema = z.strictObject({
    * without asking; declining wins over `probeOrigins`. Same checks as `probeOrigins`.
    */
   probeDeclined: z.array(z.string().min(1).max(2048)).max(8).optional(),
+  /**
+   * When present, the only origins probes may reach in this run, managed ones included (a front
+   * end whose grants come from its launch configuration, such as MCP's `--allow-probes`). Empty:
+   * nothing is probed. Same checks as `probeOrigins`.
+   */
+  probeOnly: z.array(z.string().min(1).max(2048)).max(8).optional(),
 });
 export type RunOptions = z.infer<typeof RunOptionsSchema>;
 export type RunOptionsInput = z.input<typeof RunOptionsSchema>;
