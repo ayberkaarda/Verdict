@@ -473,14 +473,17 @@ export const AuditSummarySchema = z
 // Probes (SPEC §4.6, §9.7): what the PROBING phase of a Deep run did, carried inside the scanner
 // summary (`runs.scanner_json`). A `not_run` part always names its reason.
 
-/** Requests each probe may send at most (core's `PROBE_CAPS` is this object). */
+/**
+ * Requests each probe may send at most (core's `PROBE_CAPS` is this object). The rate-limit cap is
+ * one navigation to the login page plus `PROBE_LOGIN_ATTEMPTS` submits.
+ */
 export const PROBE_REQUEST_CAPS = {
   verbose_errors: 12,
   reflected_xss: 16,
   open_redirect: 16,
   idor: 24,
   auth_bypass: 24,
-  rate_limit: 20,
+  rate_limit: 21,
 } as const satisfies Readonly<Record<z.infer<typeof ContractProbeIdSchema>, number>>;
 
 /** Requests (HTTP, navigations, form submits) over all probes and origins of one run. */

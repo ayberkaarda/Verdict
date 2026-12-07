@@ -13,6 +13,9 @@ import {
   jsonRpcNotificationSchema,
   jsonRpcResponseSchema,
   JSON_RPC_ERROR_CODES,
+  PROBE_LOGIN_ATTEMPTS,
+  PROBE_MAX_REQUESTS,
+  PROBE_REQUEST_CAPS,
   ProbeAuthorisationRequestSchema,
   ProbeSummarySchema,
   RunDetailSchema,
@@ -374,11 +377,18 @@ describe('engine contract', () => {
     );
   });
 
+  it('fits every probe cap in the shared request cap', () => {
+    const caps = Object.values(PROBE_REQUEST_CAPS);
+    expect(caps.reduce((sum, cap) => sum + cap, 0)).toBeLessThanOrEqual(PROBE_MAX_REQUESTS);
+    // One navigation to the login page, then one submit per synthetic login attempt.
+    expect(PROBE_REQUEST_CAPS.rate_limit).toBe(PROBE_LOGIN_ATTEMPTS + 1);
+  });
+
   it('refuses an authorisation request that understates what the probes do', () => {
     const all = [
       { id: 'verbose_errors', title: 'Verbose errors', maxRequests: 12 },
       { id: 'idor', title: 'IDOR', maxRequests: 24 },
-      { id: 'rate_limit', title: 'Login rate limit', maxRequests: 20 },
+      { id: 'rate_limit', title: 'Login rate limit', maxRequests: 21 },
     ];
     const request = {
       origin: 'http://127.0.0.1:3000',
@@ -413,7 +423,7 @@ describe('engine contract', () => {
     const request = {
       origin: 'http://127.0.0.1:3000',
       kind: 'reused',
-      probes: [{ id: 'rate_limit', title: 'Login rate limit', maxRequests: 20 }],
+      probes: [{ id: 'rate_limit', title: 'Login rate limit', maxRequests: 21 }],
       methods: ['GET', 'HEAD', 'POST'],
       loginAttempts: 20,
     };
