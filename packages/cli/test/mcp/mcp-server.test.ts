@@ -10,7 +10,7 @@ import {
   type ClientCapabilities,
 } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WorkspaceTrustStore, type DatabaseService } from '@verdict/core';
+import { schema, WorkspaceTrustStore, type DatabaseService } from '@verdict/core';
 import { openDataDirDatabase } from '@verdict/cli';
 import {
   createVerdictMcpServer,
@@ -100,7 +100,8 @@ async function connect(options: Connect = {}) {
   if (options.capabilities?.elicitation !== undefined) {
     client.setRequestHandler(ElicitRequestSchema, async (request) => {
       asked.push(request.params.message);
-      const approved = typeof options.answer === 'function' ? await options.answer() : options.answer;
+      const approved =
+        typeof options.answer === 'function' ? await options.answer() : options.answer;
       return approved === true
         ? { action: 'accept', content: { approve: true } }
         : { action: 'decline' };
@@ -200,13 +201,16 @@ describe('verdict mcp tools', () => {
       'get_findings',
       'run_verdict',
     ]);
-    const run = tools.find((tool) => tool.name === 'run_verdict');
-    expect(Object.keys(run?.inputSchema.properties ?? {}).sort()).toEqual([
-      'mode',
-      'projectPath',
-      'url',
-      'wait',
-    ]);
+    const fields = Object.fromEntries(
+      tools.map(
+        (tool) => [tool.name, Object.keys(tool.inputSchema.properties ?? {}).sort()] as const,
+      ),
+    );
+    expect(fields).toEqual({
+      get_failure_bundle: ['resultId'],
+      get_findings: ['limit', 'runId'],
+      run_verdict: ['mode', 'projectPath', 'url', 'wait'],
+    });
   });
 
   it('runs an attach run on a granted origin and reads its failure bundle', async () => {
@@ -242,10 +246,67 @@ describe('verdict mcp tools', () => {
       allowCloudProvider: 'https://api.example.test',
     });
     expect(widened.isError).toBe(true);
+    const audit = await call('run_verdict', {
+      url: `${ORIGIN}/`,
+      mode: 'standard',
+      allowAuditRegistry: ['https://registry.example.test'],
+    });
+    expect(audit.isError).toBe(true);
     const badId = await call('get_failure_bundle', { resultId: '../../etc/passwd' });
     expect(badId.isError).toBe(true);
     const badMode = await call('run_verdict', { url: `${ORIGIN}/`, mode: 'turbo' });
     expect(badMode.isError).toBe(true);
+  });
+
+  it('exposes finding verification with and without source access', async () => {
+    await new WorkspaceTrustStore(db).grant(project);
+    const owner = await connect();
+    const { runId } = await attachRun(owner.call, { projectPath: project });
+    const target = 'src/example.js';
+    db.db
+      .insert(schema.findings)
+      .values({
+        id: 'scanner-finding-1',
+        runId,
+        source: 'scanner',
+        severity: 'high',
+        confidence: 0.9,
+        category: 'security',
+        title: 'Dynamic code evaluation',
+        observationsJson: '[]',
+        hypothesis: 'A string is evaluated as code.',
+        recommendation: 'Use a fixed set of operations.',
+        reproductionStepsJson: '[]',
+        patchStatus: 'none',
+        filesJson: JSON.stringify([target]),
+        criticJson: 'null',
+        groupKey: 'scanner-finding-1',
+        ruleId: 'code.eval-non-literal',
+        target,
+        verification: 'deterministic',
+      })
+      .run();
+
+    const full = await owner.call('get_findings', { runId });
+    expect(full.isError).toBe(false);
+    const fullFindings = (JSON.parse(full.text) as { findings: Record<string, unknown>[] })
+      .findings;
+    expect(fullFindings).toContainEqual(
+      expect.objectContaining({ verification: 'deterministic', target }) as Record<string, unknown>,
+    );
+
+    const reader = await connect({ roots: [outside] });
+    const scoped = await reader.call('get_findings', { runId });
+    expect(scoped.isError).toBe(false);
+    const scopedFindings = (JSON.parse(scoped.text) as { findings: Record<string, unknown>[] })
+      .findings;
+    expect(scopedFindings).toContainEqual(
+      expect.objectContaining({ verification: 'deterministic', target: null }) as Record<
+        string,
+        unknown
+      >,
+    );
+    expect(scoped.text).not.toContain(target);
   });
 });
 
@@ -452,7 +513,8 @@ describe('verdict mcp denials', () => {
     const refreshing = pause();
     const stale = pause();
     let staleSignal: AbortSignal | undefined;
-    const list = vi.spyOn(server.server.server, 'listRoots')
+    const list = vi
+      .spyOn(server.server.server, 'listRoots')
       .mockImplementationOnce(async (_params, options) => {
         staleSignal = options?.signal;
         refreshing.release();
