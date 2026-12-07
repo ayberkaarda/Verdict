@@ -200,8 +200,25 @@ function hasActionWord(text: string): boolean {
     .some((token) => token !== '' && ACTION_WORD.test(token));
 }
 
-/** Whether a GET to `url` may change state (see `ACTION_WORD`); such URLs are never probed. */
+/** A path segment that names one record: a numeric id or a UUID. */
+const RECORD_ID = /^(?:\d{1,20}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+/**
+ * Whether a path goes on after a record id (`/orders/12/buy`): the segment after it names a
+ * sub-resource or an action on that record, and no word list can tell which.
+ */
+function continuesAfterRecordId(pathname: string): boolean {
+  const segments = pathname.split('/');
+  const id = segments.findIndex((segment) => RECORD_ID.test(segment));
+  return id !== -1 && segments.slice(id + 1).some((segment) => segment !== '');
+}
+
+/**
+ * Whether a GET to `url` may change state (see `ACTION_WORD`, and a path that goes on after a
+ * record id); such URLs are never probed.
+ */
 export function isStateChanging(url: URL, fieldNames: readonly string[] = []): boolean {
+  if (continuesAfterRecordId(url.pathname)) return true;
   if (url.pathname.split('/').some((segment) => hasActionWord(segment))) return true;
   for (const [name, value] of url.searchParams) {
     if (ACTION_PARAM.test(name) || hasActionWord(name) || hasActionWord(value)) return true;
