@@ -1,6 +1,7 @@
 import { createServer, type Server, type Socket } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createBrowserPool, type BrowserPool } from '../../src/browser/pool.js';
+import { chromium } from 'playwright';
+import { probeBrowserArgs, type BrowserPool } from '../../src/browser/pool.js';
 import { dedicatedProbePool, probeContextOptions } from '../../src/probes/browser.js';
 import { createProbeScope } from '../../src/probes/scope.js';
 import { createRedactor } from '../../src/security/redactor.js';
@@ -102,21 +103,37 @@ describe('dedicated probe browser', () => {
     expect(connections.length).toBe(0);
   });
 
-  it('is what makes the difference: a shared browser connects natively', async () => {
-    const controller = new AbortController();
-    const pool = await createBrowserPool({
-      workers: 1,
-      headless: true,
-      signal: controller.signal,
-      hostPins: { [DECOY_NAME]: '127.0.0.1' },
-    });
+  // Unpoliced contexts show what the launch arguments alone do: the document hardening of every
+  // policed context also removes speculation rules, so a policed control would prove nothing.
+  async function rawVisit(args: readonly string[]): Promise<number> {
+    const browser = await chromium.launch({ headless: true, args: [...args] });
     connections.length = 0;
     try {
-      expect(await visit(pool)).toBe('preconnect page');
+      const context = await browser.newContext();
+      // The page is served by the route, as the policy serves every page; nothing else is.
+      await context.route(
+        () => true,
+        (route) =>
+          route.request().url().startsWith(app.origin)
+            ? route.fulfill({ contentType: 'text/html', body: page() })
+            : route.abort(),
+      );
+      const tab = await context.newPage();
+      await tab.goto(`${app.origin}/`);
+      await tab.waitForTimeout(1_500);
     } finally {
-      await pool.close();
-      controller.abort();
+      await browser.close();
     }
-    expect(connections.length).toBeGreaterThan(0);
+    return connections.length;
+  }
+
+  it('connects natively from an ordinary browser (the page is a valid trigger)', async () => {
+    expect(await rawVisit([`--host-resolver-rules=MAP ${DECOY_NAME} 127.0.0.1`])).toBeGreaterThan(
+      0,
+    );
+  });
+
+  it('connects nowhere with the probe browser arguments alone', async () => {
+    expect(await rawVisit(probeBrowserArgs({ [DECOY_NAME]: '127.0.0.1' }))).toBe(0);
   });
 });
