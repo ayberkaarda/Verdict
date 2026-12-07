@@ -5,7 +5,7 @@
 // `engine.ping` and shuts down on `engine.shutdown`.
 //
 // Usage:
-//   node scripts/package/smoke.mjs <install-dir>
+//   node scripts/package/smoke.mjs <install-dir> [--expect-version <x.y.z>]
 //     <install-dir> is an installed (NSIS) or extracted (AppImage `squashfs-root`) bundle, or
 //     the cargo release directory after `tauri build`; the bundled Node and the engine entry
 //     are found inside it.
@@ -72,8 +72,15 @@ function strippedEnvironment() {
 }
 
 async function main() {
-  const target = process.argv[2];
-  if (target === undefined) fail('usage: smoke.mjs <install-dir>');
+  const [target, option, expectedVersion, ...rest] = process.argv.slice(2);
+  if (
+    !target ||
+    target.startsWith('--') ||
+    (option !== undefined && (option !== '--expect-version' || !expectedVersion)) ||
+    rest.length > 0
+  ) {
+    fail('usage: smoke.mjs <install-dir> [--expect-version <x.y.z>]');
+  }
   const { node, entry } = locate(resolve(target));
   if (!isAbsolute(entry)) fail('the entry path is not absolute');
   log(`node:  ${node}`);
@@ -110,11 +117,19 @@ async function main() {
   if (ping.result?.message !== 'packaged smoke') {
     fail(`unexpected ping reply: ${JSON.stringify(ping)}\nstderr:\n${stderr}`);
   }
+  if (expectedVersion !== undefined && ping.result.engineVersion !== expectedVersion) {
+    child.kill();
+    fail(`expected engineVersion ${expectedVersion}, got ${JSON.stringify(ping.result)}`);
+  }
   log(`ping answered: ${JSON.stringify(ping.result)}`);
   if (!existsSync(join(dataDir, 'verdict.db'))) fail('the engine did not open its database');
 
   const exited = new Promise((resolveExit) => child.on('exit', resolveExit));
-  await call(2, 'engine.shutdown', {});
+  const shutdown = await call(2, 'engine.shutdown', {});
+  if (shutdown.result?.ok !== true) {
+    child.kill();
+    fail(`unexpected shutdown reply: ${JSON.stringify(shutdown)}\nstderr:\n${stderr}`);
+  }
   child.stdin.end();
   const code = await exited;
   clearTimeout(timer);
