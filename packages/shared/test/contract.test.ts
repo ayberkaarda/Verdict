@@ -13,7 +13,10 @@ import {
   jsonRpcNotificationSchema,
   jsonRpcResponseSchema,
   JSON_RPC_ERROR_CODES,
+  ProbeAuthorisationRequestSchema,
+  ProbeSummarySchema,
   RunDetailSchema,
+  RunScoreSchema,
   ScannerSummarySchema,
 } from '@verdict/shared';
 import type { MethodHandlers, MethodName, ParamsOf, ResultOf } from '@verdict/shared';
@@ -41,6 +44,7 @@ describe('engine contract', () => {
       | 'engine.run.cancel'
       | 'engine.run.llmFallback.answer'
       | 'engine.run.openapiApproval.answer'
+      | 'engine.run.probeAuthorisation.answer'
       | 'engine.openapi.approvals.list'
       | 'engine.openapi.approvals.set'
       | 'engine.openapi.approvals.clear'
@@ -242,6 +246,142 @@ describe('engine contract', () => {
         audit: { status: 'completed', packageManager: 'npm', advisories: 3 },
       }).success,
     ).toBe(true);
+  });
+
+  it('validates the probe summary: reasons, consistency with its probes, unique entries', () => {
+    const completed = {
+      status: 'completed',
+      origins: [
+        { origin: 'http://127.0.0.1:3000', status: 'managed' },
+        { origin: 'http://127.0.0.1:4000', status: 'declined' },
+      ],
+      probes: [
+        { id: 'verbose_errors', status: 'completed', requests: 7, findings: 1 },
+        { id: 'auth_bypass', status: 'not_run', reason: 'no_logout', requests: 0, findings: 0 },
+      ],
+      requests: 9,
+    };
+    expect(ProbeSummarySchema.parse(completed)).toEqual(completed);
+    const notRun = {
+      status: 'not_run',
+      reason: 'not_authorised',
+      origins: [{ origin: 'http://127.0.0.1:3000', status: 'not_answered' }],
+      probes: [],
+      requests: 0,
+    };
+    expect(ProbeSummarySchema.parse(notRun)).toEqual(notRun);
+    const bad = (value: unknown): boolean => !ProbeSummarySchema.safeParse(value).success;
+    // A part that did not run names its reason.
+    expect(bad({ ...notRun, reason: undefined })).toBe(true);
+    expect(
+      bad({
+        ...completed,
+        probes: [{ id: 'idor', status: 'not_run', requests: 0, findings: 0 }],
+      }),
+    ).toBe(true);
+    // An incomplete probe makes the phase incomplete; a phase that did not run sent nothing.
+    const cut = { id: 'idor', status: 'incomplete', reason: 'deadline', requests: 3, findings: 0 };
+    expect(bad({ ...completed, probes: [cut] })).toBe(true);
+    expect(
+      ProbeSummarySchema.safeParse({ ...completed, status: 'incomplete', probes: [cut] }).success,
+    ).toBe(true);
+    expect(bad({ ...notRun, requests: 1 })).toBe(true);
+    expect(bad({ ...notRun, probes: [{ ...cut, status: 'completed' }] })).toBe(true);
+    // Per-probe requests never exceed the shared total; probes and origins are listed once.
+    expect(bad({ ...completed, requests: 6 })).toBe(true);
+    expect(
+      bad({ ...completed, probes: [completed.probes[0], completed.probes[0]], requests: 14 }),
+    ).toBe(true);
+    expect(bad({ ...completed, origins: [completed.origins[0], completed.origins[0]] })).toBe(true);
+    expect(bad({ ...completed, origins: [{ origin: 'x', status: 'authorised' }] })).toBe(true);
+  });
+
+  it('keeps probes outside the scanner status refinement', () => {
+    const scanner = {
+      status: 'completed',
+      sast: { status: 'completed', filesScanned: 1, filesSkipped: 0 },
+      headers: { status: 'completed' },
+      verification: { confirmed: 0, rejected: 0, unverified: 0 },
+      audit: { status: 'not_run', reason: 'no_consent' },
+    };
+    const probes = {
+      status: 'incomplete',
+      reason: 'deadline',
+      origins: [{ origin: 'http://127.0.0.1:3000', status: 'answered' }],
+      probes: [{ id: 'verbose_errors', status: 'incomplete', requests: 2, findings: 0 }],
+      requests: 2,
+    };
+    // Incomplete probes leave a completed scanner completed (the scorer marks the score partial).
+    expect(ScannerSummarySchema.parse({ ...scanner, probes })).toEqual({ ...scanner, probes });
+    expect(ScannerSummarySchema.parse(scanner)).toEqual(scanner);
+    expect(ScannerSummarySchema.safeParse({ ...scanner, probes: null }).success).toBe(false);
+    expect(
+      ScannerSummarySchema.safeParse({ ...scanner, probes: { ...probes, reason: 'quick_mode' } })
+        .success,
+    ).toBe(false);
+  });
+
+  it('validates the probe authorisation request and the answer method', () => {
+    const request = {
+      origin: 'http://127.0.0.1:3000',
+      kind: 'reused',
+      probes: [{ id: 'rate_limit', title: 'Login rate limit', maxRequests: 20 }],
+      methods: ['GET', 'HEAD', 'POST'],
+      loginAttempts: 20,
+    };
+    expect(ProbeAuthorisationRequestSchema.parse(request)).toEqual(request);
+    expect(
+      ProbeAuthorisationRequestSchema.parse({ ...request, answerByMs: 12_000 }).answerByMs,
+    ).toBe(12_000);
+    expect(ProbeAuthorisationRequestSchema.safeParse({ ...request, answerByMs: -1 }).success).toBe(
+      false,
+    );
+    expect(ProbeAuthorisationRequestSchema.safeParse({ ...request, kind: 'managed' }).success).toBe(
+      false,
+    );
+    const answer = contract['engine.run.probeAuthorisation.answer'];
+    expect(answer.exposure).toBe('renderer');
+    const params = { runId: 'r1', origin: 'http://127.0.0.1:3000', authorise: true };
+    expect(answer.params.parse(params)).toEqual(params);
+    expect(answer.params.safeParse({ ...params, authorise: 'yes' }).success).toBe(false);
+    expect(answer.params.safeParse({ ...params, extra: 1 }).success).toBe(false);
+    expect(answer.result.parse({ accepted: false })).toEqual({ accepted: false });
+    const start = contract['engine.run.start'].params;
+    const target = { kind: 'attach', url: 'http://127.0.0.1:3000' };
+    expect(
+      start.parse({ target, mode: 'deep', probeOrigins: ['http://127.0.0.1:3000'] }).probeOrigins,
+    ).toEqual(['http://127.0.0.1:3000']);
+    expect(
+      start.safeParse({ target, mode: 'deep', probeOrigins: Array(9).fill('http://127.0.0.1:1') })
+        .success,
+    ).toBe(false);
+  });
+
+  it('reports incomplete probes in the security breakdown and reads older breakdowns', () => {
+    const security = {
+      completed: true,
+      penalty: 0.25,
+      counted: [],
+      partial: true,
+      unverifiedHigh: 0,
+      probesIncomplete: true,
+    };
+    const weights = { functional: 0.5, stability: 0.2, a11y: 0.15, security: 0.15 };
+    const score = {
+      overall: 0.8,
+      functional: 1,
+      stability: 1,
+      a11y: 1,
+      security: 0.75,
+      notes: [],
+      breakdown: { baseWeights: weights, weights, security },
+    };
+    expect(RunScoreSchema.parse(score)).toEqual(score);
+    const older: Partial<typeof security> = { ...security };
+    delete older.probesIncomplete;
+    expect(
+      RunScoreSchema.parse({ ...score, breakdown: { ...score.breakdown, security: older } }),
+    ).toEqual({ ...score, breakdown: { ...score.breakdown, security: older } });
   });
 
   it('carries scanner data in run details and finding lists', () => {

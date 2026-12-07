@@ -185,6 +185,7 @@ export const ContractRunPhaseSchema = z.enum([
   'analyzing',
   'adapting',
   'scanning',
+  'probing',
   'reporting',
   'done',
   'cancelled',
@@ -264,6 +265,37 @@ export const ContractAuditNotRunReasonSchema = z.enum([
   'timeout',
 ]);
 export const ContractAuditPackageManagerSchema = z.enum(['npm', 'pnpm', 'yarn', 'bun']);
+export const ContractProbeIdSchema = z.enum([
+  'verbose_errors',
+  'reflected_xss',
+  'open_redirect',
+  'idor',
+  'auth_bypass',
+  'rate_limit',
+]);
+export const ContractProbeNotRunReasonSchema = z.enum([
+  'mode',
+  'app_not_started',
+  'not_authorised',
+  'non_loopback',
+  'no_targets',
+  'no_credentials',
+  'no_login_page',
+  'login_failed',
+  'no_logout',
+  'budget',
+  'deadline',
+  'cancelled',
+]);
+export const ContractProbeOriginStatusSchema = z.enum([
+  'managed',
+  'pre_authorised',
+  'answered',
+  'declined',
+  'not_answered',
+  'non_loopback',
+  'not_in_origin_set',
+]);
 
 const HistoryCount = z.int().nonnegative();
 const HistoryEpoch = z.int().nonnegative();
@@ -298,6 +330,11 @@ export const SecurityBreakdownSchema = z.object({
   partial: z.boolean(),
   /** Unique (ruleId, target) pairs of unverified high or critical security findings. */
   unverifiedHigh: z.int().nonnegative(),
+  /**
+   * PROBING started but did not finish (deadline, cancel, request cap): `partial` is then true.
+   * Probes that did not run never set it. Absent on breakdowns stored before probes existed.
+   */
+  probesIncomplete: z.boolean().optional(),
 });
 
 /** How the scorer arrived at its numbers; front ends display it and never recompute it. */
@@ -433,6 +470,103 @@ export const AuditSummarySchema = z
   })
   .superRefine(reasonWhenNotRun);
 
+// Probes (SPEC §4.6, §9.7): what the PROBING phase of a Deep run did, carried inside the scanner
+// summary (`runs.scanner_json`). A `not_run` part always names its reason.
+
+/** One origin of the run and how it was decided for probing; only in-scope origins are probed. */
+export const ProbeOriginDecisionSchema = z.object({
+  origin: z.string(),
+  status: ContractProbeOriginStatusSchema,
+});
+
+/** One probe: its outcome, the requests it sent and the findings it reported. */
+export const ProbeResultSummarySchema = z
+  .object({
+    id: ContractProbeIdSchema,
+    status: ContractScannerStatusSchema,
+    /** Required when `not_run`; may explain `incomplete` (`budget`, `deadline`, `cancelled`). */
+    reason: ContractProbeNotRunReasonSchema.optional(),
+    /** HTTP requests, navigations and form submits charged to the probe. */
+    requests: HistoryCount,
+    findings: HistoryCount,
+  })
+  .superRefine(reasonWhenNotRun);
+
+/** PROBING as a whole. Incomplete probes mark the security score partial; `not_run` never does. */
+export const ProbeSummarySchema = z
+  .object({
+    status: ContractScannerStatusSchema,
+    /**
+     * Required when `not_run` (`mode`, `app_not_started`, `not_authorised`, `non_loopback`); may
+     * explain `incomplete` (`budget`, `deadline`, `cancelled`).
+     */
+    reason: ContractProbeNotRunReasonSchema.optional(),
+    /** Every origin of the run with its probe decision. */
+    origins: z.array(ProbeOriginDecisionSchema),
+    /** One entry per probe, in run order; empty when PROBING did not start. */
+    probes: z.array(ProbeResultSummarySchema),
+    /** Requests sent over all probes and origins (one shared cap). */
+    requests: HistoryCount,
+  })
+  .superRefine(reasonWhenNotRun)
+  .superRefine((summary, ctx) => {
+    const ids = new Set<string>();
+    let charged = 0;
+    for (const [index, probe] of summary.probes.entries()) {
+      if (ids.has(probe.id)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'a probe is listed once',
+          path: ['probes', index],
+        });
+      }
+      ids.add(probe.id);
+      charged += probe.requests;
+      if (probe.status === 'incomplete' && summary.status !== 'incomplete') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'an incomplete probe makes the probe phase incomplete',
+          path: ['status'],
+        });
+      }
+      if (summary.status === 'not_run' && probe.status !== 'not_run') {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'no probe ran when the probe phase did not run',
+          path: ['probes', index, 'status'],
+        });
+      }
+    }
+    if (charged > summary.requests) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'per-probe requests exceed the total',
+        path: ['requests'],
+      });
+    }
+    if (summary.status === 'not_run' && summary.requests !== 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a probe phase that did not run sent no request',
+        path: ['requests'],
+      });
+    }
+    const origins = new Set<string>();
+    for (const [index, decision] of summary.origins.entries()) {
+      if (origins.has(decision.origin)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'an origin is listed once',
+          path: ['origins', index, 'origin'],
+        });
+      }
+      origins.add(decision.origin);
+    }
+  });
+export type ProbeOriginDecision = z.infer<typeof ProbeOriginDecisionSchema>;
+export type ProbeResultSummary = z.infer<typeof ProbeResultSummarySchema>;
+export type ProbeSummary = z.infer<typeof ProbeSummarySchema>;
+
 /** The scanner as a whole; the security sub-score is computed only when `completed`. */
 export const ScannerSummarySchema = z
   .object({
@@ -443,6 +577,11 @@ export const ScannerSummarySchema = z
     headers: HeaderScanSummarySchema,
     verification: VerificationCountsSchema,
     audit: AuditSummarySchema,
+    /**
+     * PROBING (Deep runs; SPEC §9.7). Its status is independent of the scanner's: the refinements
+     * below never look at it. Absent from runs that predate probes.
+     */
+    probes: ProbeSummarySchema.optional(),
   })
   .superRefine(reasonWhenNotRun)
   .superRefine((summary, ctx) => {
@@ -1009,6 +1148,34 @@ export const OpenApiApprovalInfoSchema = z.object({
 });
 export type OpenApiApprovalInfo = z.infer<typeof OpenApiApprovalInfoSchema>;
 
+/** The request methods a probe may use; POST only to the app's own login and logout forms. */
+export const ProbeMethodSchema = z.enum(['GET', 'HEAD', 'POST']);
+
+/**
+ * A run asks to authorise active security probes against an attached or reused loopback service
+ * (SPEC §4.6). It is carried by a `log` event; the answer is
+ * `engine.run.probeAuthorisation.answer`. The authorisation covers this run only.
+ */
+export const ProbeAuthorisationRequestSchema = z.object({
+  /** The loopback origin the probes would send requests to. */
+  origin: z.string(),
+  /** The run attached to the service, or found it already running and reused it. */
+  kind: z.enum(['attached', 'reused']),
+  /** The probes that would run, with their request caps (all share the run's request cap). */
+  probes: z.array(
+    z.object({ id: ContractProbeIdSchema, title: z.string(), maxRequests: HistoryCount }),
+  ),
+  methods: z.array(ProbeMethodSchema),
+  /** Failed logins of a synthetic `@example.invalid` user sent by the rate-limit probe. */
+  loginAttempts: HistoryCount,
+  /**
+   * Estimated milliseconds until PROBING starts; an unanswered request is withdrawn shortly after.
+   * Absent when no estimate exists (front ends then show no countdown).
+   */
+  answerByMs: z.number().nonnegative().optional(),
+});
+export type ProbeAuthorisationRequest = z.infer<typeof ProbeAuthorisationRequestSchema>;
+
 /** A PNG of a visual check (SPEC §9.5), base64-encoded. */
 export const VisualImageSchema = z.object({
   mimeType: z.literal('image/png'),
@@ -1056,6 +1223,11 @@ export const contract = Object.freeze({
       mode: ContractRunModeSchema.default('quick'),
       /** Per-run confirmation of a non-loopback attach URL; the setting must also allow it. */
       confirmNonLoopback: z.boolean().optional(),
+      /**
+       * Loopback origins authorised for active security probes in this run (Deep only; SPEC
+       * §4.6). A non-loopback or malformed origin refuses the run (`invalid_target`).
+       */
+      probeOrigins: z.array(OriginParam).max(8).optional(),
     }),
     /** A refused run (untrusted folder, non-loopback URL, bad target) starts nothing. */
     result: z.discriminatedUnion('ok', [
@@ -1095,6 +1267,20 @@ export const contract = Object.freeze({
       runId: ContractIdSchema,
       origin: OriginParam,
       operations: OpenApiOperationKeys.nullable(),
+    }),
+    result: z.object({ accepted: z.boolean() }),
+    exposure: 'renderer',
+  }),
+  /**
+   * The answer to a run's probe authorisation request (SPEC §4.6): `authorise: true` lets this
+   * run probe `origin`; `false` declines. Nothing is stored. `accepted` is `false` when the run is
+   * not waiting for that origin (unknown, finished, already answered or withdrawn).
+   */
+  'engine.run.probeAuthorisation.answer': defineMethod('engine.run.probeAuthorisation.answer', {
+    params: z.strictObject({
+      runId: ContractIdSchema,
+      origin: OriginParam,
+      authorise: z.boolean(),
     }),
     result: z.object({ accepted: z.boolean() }),
     exposure: 'renderer',
