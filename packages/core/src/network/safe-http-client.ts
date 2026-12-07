@@ -29,7 +29,9 @@ export type SafeHttpErrorCode =
   | 'unsupported_encoding'
   | 'timeout'
   | 'aborted'
-  | 'network';
+  | 'network'
+  /** The method is not in the client's `allowedMethods`; nothing was sent. */
+  | 'method_not_allowed';
 
 export class SafeHttpError extends Error {
   override readonly name = 'SafeHttpError';
@@ -68,6 +70,16 @@ export interface SafeHttpClientOptions {
   readonly resolveHost?: HostResolver;
   /** Defaults to undici's `buildConnector`. */
   readonly createConnector?: SafeHttpConnectorFactory;
+  /**
+   * Keep a caller's `Cookie` header instead of dropping it (default false). Only the probe client
+   * opts in, to replay a probe session's cookies to an in-scope origin; no cookie jar exists.
+   */
+  readonly allowCookieHeader?: boolean;
+  /**
+   * The methods this client may send; any other request fails with `method_not_allowed` before a
+   * connection is opened. Absent: every {@link SafeHttpMethod}.
+   */
+  readonly allowedMethods?: readonly SafeHttpMethod[];
 }
 
 export type SafeHttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
@@ -80,6 +92,12 @@ export interface SafeHttpRequest {
   readonly maxResponseBytes?: number;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  /**
+   * `follow` (default) follows up to `maxRedirects` checked hops. `manual` returns the first 3xx
+   * as the response, with its headers (`location` included) and an empty body; the `Location`
+   * target is never contacted.
+   */
+  readonly redirect?: 'follow' | 'manual';
 }
 
 /**
