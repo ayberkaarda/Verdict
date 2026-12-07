@@ -320,8 +320,33 @@ async function readTitle(page: Page, redact: (text: string) => string): Promise<
 }
 
 const MAX_HEADER_VALUE = 512;
-/** A `frame-ancestors` directive in any of the (comma-joined) policies. */
-const FRAME_ANCESTORS = /(?:^|[;,])\s*frame-ancestors(?:\s|;|,|$)/i;
+
+/** How a CSP treats framing: no directive, only restrictive ones, or only permissive ones. */
+export type FrameAncestorsState = 'absent' | 'restrictive' | 'permissive';
+
+/** A source that lets any site (or any site of a scheme) embed the page. */
+function permissiveFrameSource(source: string): boolean {
+  return source === '*' || /^[a-z][a-z0-9+.-]*:$/i.test(source);
+}
+
+/**
+ * Evaluates the `frame-ancestors` directives of the (comma-joined) policies. Browsers enforce
+ * every policy, so one restrictive policy is enough to restrict framing; a directive that
+ * allows `*` or a whole scheme restricts nothing.
+ */
+export function frameAncestorsState(csp: string | undefined): FrameAncestorsState {
+  if (csp === undefined) return 'absent';
+  let found = false;
+  for (const policy of csp.split(',')) {
+    for (const directive of policy.split(';')) {
+      const [name, ...sources] = directive.trim().split(/\s+/);
+      if (name?.toLowerCase() !== 'frame-ancestors') continue;
+      found = true;
+      if (!sources.some(permissiveFrameSource)) return 'restrictive';
+    }
+  }
+  return found ? 'permissive' : 'absent';
+}
 /** The directive the network policy appends to every document to disable workers. */
 const POLICY_WORKER_CSP = "worker-src 'none'";
 
@@ -352,11 +377,15 @@ async function snapshotHeaders(
     const value = name === 'content-security-policy' ? pageCsp : headers[name];
     return value === undefined ? null : redact(value).slice(0, MAX_HEADER_VALUE);
   };
+  const framing = frameAncestorsState(pageCsp);
   return {
     contentSecurityPolicy: read('content-security-policy'),
-    // Decided on the full header: the capped value may have lost a late directive.
-    frameAncestors: pageCsp !== undefined && FRAME_ANCESTORS.test(pageCsp),
-    xFrameOptions: read('x-frame-options'),
+    // Decided on the full header: the capped value may have lost a late directive. True only
+    // when a `frame-ancestors` directive actually restricts framing (not `*` or a bare scheme).
+    frameAncestors: framing === 'restrictive',
+    // A permissive CSP `frame-ancestors` takes precedence over X-Frame-Options, which then
+    // protects nothing: report it as absent.
+    xFrameOptions: framing === 'permissive' ? null : read('x-frame-options'),
     xContentTypeOptions: read('x-content-type-options'),
     strictTransportSecurity: read('strict-transport-security'),
     referrerPolicy: read('referrer-policy'),

@@ -87,6 +87,24 @@ describe('scanSecurityHeaders', () => {
     ).toEqual(['headers.missing-frame-protection']);
   });
 
+  it('rejects invalid X-Frame-Options values and accepts DENY or SAMEORIGIN in any case', () => {
+    const base = {
+      contentSecurityPolicy: "default-src 'self'",
+      frameAncestors: false,
+      xContentTypeOptions: 'nosniff',
+      referrerPolicy: 'no-referrer',
+      strictTransportSecurity: 'max-age=1',
+    };
+    for (const value of ['ALLOWALL', 'ALLOW-FROM https://x.test', 'yes', 'DENY, ALLOWALL']) {
+      expect(rules([page('https://a.test/', { ...base, xFrameOptions: value })])).toEqual([
+        'headers.missing-frame-protection',
+      ]);
+    }
+    for (const value of ['deny', ' SameOrigin ', 'SAMEORIGIN, SAMEORIGIN']) {
+      expect(rules([page('https://a.test/', { ...base, xFrameOptions: value })])).toEqual([]);
+    }
+  });
+
   it('trusts the frame-ancestors flag over the capped CSP text', () => {
     const base = {
       xContentTypeOptions: 'nosniff',

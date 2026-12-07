@@ -9,6 +9,7 @@ import {
   type BrowserPool,
   type CrawledPage,
 } from '../../src/browser/index.js';
+import { frameAncestorsState } from '../../src/browser/crawler.js';
 import { OriginSet } from '../../src/network/index.js';
 import { createRedactor } from '../../src/security/index.js';
 import { html, page, startServer, type TestServer } from './servers.js';
@@ -116,5 +117,20 @@ describe('crawler document headers', () => {
 
   it('leaves absent headers null', () => {
     expect(find('/').documentHeaders?.contentSecurityPolicy).toBeNull();
+  });
+});
+
+describe('frameAncestorsState', () => {
+  it('treats only restrictive directives as protection', () => {
+    expect(frameAncestorsState(undefined)).toBe('absent');
+    expect(frameAncestorsState("default-src 'self'")).toBe('absent');
+    expect(frameAncestorsState("frame-ancestors 'none'")).toBe('restrictive');
+    expect(frameAncestorsState("a b; Frame-Ancestors 'self' https://x.test")).toBe('restrictive');
+    expect(frameAncestorsState('frame-ancestors *.example.com')).toBe('restrictive');
+    expect(frameAncestorsState('frame-ancestors *')).toBe('permissive');
+    expect(frameAncestorsState("frame-ancestors 'self' https:")).toBe('permissive');
+    expect(frameAncestorsState('frame-ancestors data:')).toBe('permissive');
+    // Every policy is enforced, so one restrictive policy restricts framing.
+    expect(frameAncestorsState("frame-ancestors *, frame-ancestors 'none'")).toBe('restrictive');
   });
 });

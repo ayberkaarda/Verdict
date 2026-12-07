@@ -28,6 +28,13 @@ function absent(value: string | null): boolean {
   return value === null || value.trim() === '';
 }
 
+/** Only DENY and SAMEORIGIN restrict framing; other values (ALLOWALL, ALLOW-FROM) are ignored. */
+function effectiveFrameOptions(value: string | null): boolean {
+  if (value === null) return false;
+  const values = value.split(',').map((part) => part.trim().toUpperCase());
+  return values.every((part) => part === 'DENY' || part === 'SAMEORIGIN');
+}
+
 const MISSING_RULES: readonly MissingRule[] = [
   {
     ruleId: 'headers.missing-csp',
@@ -55,12 +62,14 @@ const MISSING_RULES: readonly MissingRule[] = [
     severity: 'low',
     title: 'Clickjacking protection is missing',
     hypothesis:
-      'Neither X-Frame-Options nor a CSP frame-ancestors directive is set, so other sites can embed the page in a frame and trick users into clicking.',
+      'Neither a restrictive CSP frame-ancestors directive nor a valid X-Frame-Options (DENY or SAMEORIGIN) is set, so other sites can embed the page in a frame and trick users into clicking.',
     recommendation:
       "Send Content-Security-Policy: frame-ancestors 'self' (or X-Frame-Options: SAMEORIGIN).",
     httpsOnly: false,
-    // `frameAncestors` was decided on the full CSP, before the snapshot value was capped.
-    missing: (h) => absent(h.xFrameOptions) && !h.frameAncestors,
+    // `frameAncestors` was decided on the full CSP (true only for a restrictive directive,
+    // before the snapshot value was capped); the crawler nulls X-Frame-Options when a
+    // permissive CSP directive overrides it.
+    missing: (h) => !h.frameAncestors && !effectiveFrameOptions(h.xFrameOptions),
   },
   {
     ruleId: 'headers.missing-referrer-policy',
