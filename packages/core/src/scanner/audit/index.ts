@@ -5,6 +5,7 @@ export {
   AuditConsentStore,
   anyAuditConsent,
   auditConsentText,
+  destinationOrigin,
   parseAuditRegistryOrigin,
   SessionAuditConsents,
   type AuditConsentGrant,
@@ -34,12 +35,17 @@ export {
   type ResolveAuditRegistryInput,
 } from './registry.js';
 export {
+  assertAuditLauncher,
+  AUDIT_ENV_ALLOWLIST,
   AUDIT_KILL_SETTLE_MS,
+  AUDIT_STDERR_KEEP_CHARS,
   AUDIT_MAX_STDOUT_BYTES,
   AUDIT_PROCESS_NAME,
   AUDIT_TIMEOUT_MS,
   auditEnvironment,
   runDependencyAudit,
+  type AuditRunnerHooks,
+  type AuditTreeKill,
 } from './runner.js';
 export { inspectAudit, type AuditStatusOptions } from './status.js';
 export { advisoriesToCandidates, advisoryTarget } from './to-findings.js';
