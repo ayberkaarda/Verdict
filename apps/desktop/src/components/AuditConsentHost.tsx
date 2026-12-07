@@ -13,8 +13,8 @@ export function AuditConsentHost() {
     <AuditConsentDialog
       open={open}
       prompt={prompt}
-      onAllow={() => {
-        void allow(backend);
+      onAllow={(requestId) => {
+        void allow(backend, requestId);
       }}
       onDecline={close}
     />

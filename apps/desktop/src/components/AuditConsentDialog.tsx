@@ -139,7 +139,8 @@ export function AuditConsentDialog({
 }: {
   open: boolean;
   prompt: AuditPrompt | null;
-  onAllow: () => void;
+  /** Allows the question with this request id (the one the dialog rendered). */
+  onAllow: (requestId: number) => void;
   onDecline: () => void;
 }) {
   const declineRef = useRef<HTMLButtonElement>(null);
@@ -148,7 +149,13 @@ export function AuditConsentDialog({
   const changed = variant === 'changed';
   const name = prompt?.projectName ?? 'this project';
   const pm = status?.packageManager ?? 'pnpm';
-  const blocked = status === null ? null : auditBlockedReason(status);
+  const blocked =
+    status === null
+      ? null
+      : (auditBlockedReason(status) ??
+        (status.consentText.trim() === ''
+          ? 'Verdict did not describe what the audit would send, so it cannot be allowed.'
+          : null));
   const origin = status?.registry?.origin;
   const host = origin === undefined ? 'the registry' : hostOf(origin);
 
@@ -179,8 +186,12 @@ export function AuditConsentDialog({
           <Button
             variant="primary"
             busy={prompt?.busy === true}
-            disabled={status === null || blocked !== null}
-            onClick={onAllow}
+            disabled={!open || prompt === null || status === null || blocked !== null}
+            onClick={() => {
+              if (prompt !== null) {
+                onAllow(prompt.requestId);
+              }
+            }}
             data-testid="audit-allow"
           >
             Allow audit via {host}
@@ -238,7 +249,15 @@ export function AuditConsentDialog({
               {blocked}
             </p>
           )}
-          <Payload key={prompt?.path} status={status} />
+          <Payload key={prompt?.requestId} status={status} />
+          {status.consentText.trim() === '' ? null : (
+            <section className="mt-4" data-testid="audit-consent-text">
+              <h3 className="text-[13px] leading-5 font-semibold text-text">What you allow</h3>
+              <p className="mt-1.5 rounded-card border border-line-2 bg-bg-0 px-4 py-3 text-[13px] leading-5 text-text-2">
+                {status.consentText}
+              </p>
+            </section>
+          )}
           <ul className="mt-5 space-y-3 text-[13px] leading-5 text-text-3">
             <li className="flex gap-2.5">
               <ShieldIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
@@ -249,10 +268,13 @@ export function AuditConsentDialog({
             <li className="flex gap-2.5">
               <LockIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
               <span>
-                Stored for <span className="font-semibold text-text">{name}</span> and this exact
-                registry origin. Verdict resolves the registry before every audit; if it changes,
-                the audit is skipped and you are asked again. Turn it off any time in Settings ›
-                Projects.
+                Stored for <span className="font-semibold text-text">{name}</span> (
+                <code className="font-mono break-all text-text-2" data-testid="audit-folder">
+                  {status.canonicalPath}
+                </code>
+                ) and this exact registry origin. Verdict resolves the registry before every audit;
+                if it changes, the audit is skipped and you are asked again. Turn it off any time in
+                Settings › Projects.
               </span>
             </li>
             <li className="flex gap-2.5">
