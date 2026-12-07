@@ -66,7 +66,7 @@ describe('scanner fields in history', () => {
     expect(detail !== null && 'scanner' in detail).toBe(false);
   });
 
-  it('lets verification and ruleId through the source-withheld MCP allowlist', async () => {
+  it('lets verification through (and withholds the source-derived rule id) the source-withheld MCP allowlist', async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), 'verdict-scan-grants-')));
     const folder = join(base, 'shop');
     mkdirSync(folder, { recursive: true });
@@ -91,11 +91,49 @@ describe('scanner fields in history', () => {
     const scan = withheld?.find((f) => f.id === 'f-scan');
     expect(scan).toMatchObject({
       verification: 'llm_confirmed',
-      ruleId: 'secrets.key',
+      ruleId: null,
       target: null,
     });
     expect(scan?.title).not.toContain('Hardcoded');
     const detail = await scope.getRun(seeded.run2);
     expect(detail !== null && 'scanner' in detail).toBe(false);
+  });
+
+  it('withholds source-derived rule ids from browser-only grants', async () => {
+    const insert = seeded.db.sqlite.prepare(
+      `insert into findings (id, run_id, source, severity, confidence, category, title,
+        observations_json, hypothesis, recommendation, reproduction_steps_json, patch_status,
+        files_json, critic_json, group_key, rule_id, target, verification)
+       values (?, ?, 'scanner', 'high', 1, 'security', 't', '[]', 'h', 'r', '[]', 'none', '[]',
+        '{}', ?, ?, ?, 'deterministic')`,
+    );
+    insert.run('f-dep', seeded.run2, 'g1', 'deps.advisory:GHSA-1', 'package-lock.json#lodash');
+    insert.run('f-sast', seeded.run2, 'g2', 'secrets.key', 'src/b.ts');
+    insert.run('f-hdr', seeded.run2, 'g3', 'headers.missing-csp', `${ORIGIN}/`);
+    const base = realpathSync(mkdtempSync(join(tmpdir(), 'verdict-scan-rules-')));
+    const outside = join(base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    seeded.db.sqlite
+      .prepare('update runs set target_json = ?, origins_json = ? where id = ?')
+      .run(
+        JSON.stringify({ kind: 'attach', url: `${ORIGIN}/` }),
+        JSON.stringify([ORIGIN]),
+        seeded.run2,
+      );
+    const scope = new GrantScope({
+      db: seeded.db,
+      history: handlers,
+      grants: () => ({ roots: [outside], origins: [ORIGIN] }),
+    });
+    const items = (await scope.findings(seeded.run2)) ?? [];
+    const byId = new Map(items.map((f) => [f.id, f]));
+    expect(byId.get('f-dep')).toMatchObject({
+      ruleId: null,
+      severity: 'high',
+      category: 'security',
+    });
+    expect(byId.get('f-sast')?.ruleId).toBeNull();
+    expect(byId.get('f-hdr')?.ruleId).toBe('headers.missing-csp');
+    expect(JSON.stringify(items)).not.toContain('GHSA-1');
   });
 });
