@@ -1,0 +1,19 @@
+{
+  "actions": [],
+  "advisories": {
+    "1500": {
+      "findings": [{ "version": "1.2.0", "paths": ["yargs-parser"] }],
+      "id": 1500,
+      "created": "2020-03-26T19:21:50.174Z",
+      "title": "Prototype Pollution",
+      "module_name": "yargs-parser",
+      "vulnerable_versions": "<13.1.2 || >=14.0.0 <15.0.1 || >=16.0.0 <18.1.2",
+      "patched_versions": ">=13.1.2 <14.0.0 || >=15.0.1 <16.0.0 || >=18.1.2",
+      "severity": "low",
+      "url": "https://npmjs.com/advisories/1500"
+    }
+  },
+  "muted": [],
+  "metadata": { "vulnerabilities": { "info": 0, "low": 1, "moderate": 0, "high": 0, "critical": 0 } },
+  "runId": "1d2e3f40-0000-4000-8000-000000000000"
+}
