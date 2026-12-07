@@ -51,34 +51,74 @@ export function probeHeaders(
 export const PROBE_SECRET_MIN_CHARS = 6;
 
 /**
- * The run's redactor plus the secrets the probes learn while they run: session cookie values
- * (also those a response sets) and the synthetic user's passwords. They are registered before
- * the response that may echo them is turned into an exchange.
+ * Limits on the cookie values responses set that join the redactor: per response and per run. An
+ * app answering every probe with hundreds of fresh cookies would otherwise grow the matcher
+ * without bound. Session cookies and generated passwords (`add`) are never limited.
+ */
+export const PROBE_RESPONSE_SECRET_LIMITS = { perResponse: 64, perRun: 512 } as const;
+
+/**
+ * The run's redactor plus the secrets the probes learn while they run: session cookie values and
+ * the synthetic user's passwords (`add`), and the cookie values responses set
+ * (`addResponseValues`, limited). They are registered before the response that may echo them is
+ * turned into an exchange. The matcher is rebuilt once, at the next redaction, however many
+ * values were added since.
  */
 export interface ProbeRedactor extends Redactor {
   add(secret: string): void;
+  addResponseValues(values: readonly string[]): void;
 }
 
 export function createProbeRedactor(base: Redactor): ProbeRedactor {
   const secrets = new Set<string>();
+  let responseValues = 0;
   let extra: Redactor | null = null;
+  let dirty = false;
+  const register = (secret: string): boolean => {
+    if (secret.length < PROBE_SECRET_MIN_CHARS || secrets.has(secret)) return false;
+    secrets.add(secret);
+    for (const form of [
+      encodeURIComponent(secret),
+      new URLSearchParams({ v: secret }).toString().slice(2),
+    ]) {
+      if (form.length >= PROBE_SECRET_MIN_CHARS) secrets.add(form);
+    }
+    dirty = true;
+    return true;
+  };
+  const current = (): Redactor | null => {
+    if (dirty) {
+      extra = createRedactor({ dynamicSecrets: [...secrets] });
+      dirty = false;
+    }
+    return extra;
+  };
   return {
     add(secret): void {
-      if (secret.length < PROBE_SECRET_MIN_CHARS) return;
-      const before = secrets.size;
-      secrets.add(secret);
-      for (const form of [
-        encodeURIComponent(secret),
-        new URLSearchParams({ v: secret }).toString().slice(2),
-      ]) {
-        if (form.length >= PROBE_SECRET_MIN_CHARS) secrets.add(form);
-      }
-      if (secrets.size !== before) extra = createRedactor({ dynamicSecrets: [...secrets] });
+      register(secret);
     },
-    redact: (text) => base.redact(extra === null ? text : extra.redact(text)),
+    addResponseValues(values): void {
+      let taken = 0;
+      for (const value of values) {
+        if (
+          taken >= PROBE_RESPONSE_SECRET_LIMITS.perResponse ||
+          responseValues >= PROBE_RESPONSE_SECRET_LIMITS.perRun
+        ) {
+          return;
+        }
+        if (register(value)) {
+          taken += 1;
+          responseValues += 1;
+        }
+      }
+    },
+    redact: (text) => {
+      const matcher = current();
+      return base.redact(matcher === null ? text : matcher.redact(text));
+    },
     stream(): RedactionStream {
       const outer = base.stream();
-      const inner = extra?.stream() ?? null;
+      const inner = current()?.stream() ?? null;
       return {
         push: (chunk) => outer.push(inner === null ? chunk : inner.push(chunk)),
         end: () => (inner === null ? '' : outer.push(inner.end())) + outer.end(),
@@ -369,7 +409,7 @@ export function createProbeHttp(options: ProbeHttpOptions): ProbeHttpPool {
     }
     const durationMs = performance.now() - started;
     // Cookies this response sets are secrets before anything of it is recorded.
-    for (const value of setCookieValues(response.headers['set-cookie'])) redactor.add(value);
+    redactor.addResponseValues(setCookieValues(response.headers['set-cookie']));
     const visible = withoutSecretHeaders(response.headers);
     const rawLocation = visible['location'];
     const location =

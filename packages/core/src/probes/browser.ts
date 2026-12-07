@@ -674,7 +674,7 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
     body?: string,
   ): Promise<ProbeExchange> => {
     const raw = response === null ? {} : await response.allHeaders();
-    for (const value of setCookieValues(raw['set-cookie'])) redactor.add(value);
+    redactor.addResponseValues(setCookieValues(raw['set-cookie']));
     await registerJar(context);
     const headers = withoutSecretHeaders(raw);
     let text = body ?? '';
