@@ -17,7 +17,12 @@ import { canonicalProbeOrigin, matchUrlPattern, type ProbeId } from '@verdict/sh
 import type { BrowserContext, Frame, Page, Response } from 'playwright';
 import { resolveLocator, type LoginSpec } from '../auth/bootstrap.js';
 import type { TestCredentials, TestCredentialSource } from '../auth/credentials.js';
-import type { BrowserPool, StorageState, WithContextOptions } from '../browser/pool.js';
+import {
+  createBrowserPool,
+  type BrowserPool,
+  type StorageState,
+  type WithContextOptions,
+} from '../browser/pool.js';
 import type {
   GuardedRequest,
   NetworkDispatchGate,
@@ -953,9 +958,52 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
 export interface ProbeClientDependencies extends ProbeNetworkOptions {
   /** The run's browser pool; null disables the browser probes. */
   readonly pool: BrowserPool | null;
+  /**
+   * Launch a dedicated probe browser (`probeIsolation`: resolver limited to the scope's pinned
+   * names and `localhost`, no prediction or prefetch, Chromium's own connections to a dead proxy)
+   * on first use instead of using `pool`, which then only says whether a browser may run.
+   * Closed with the clients.
+   */
+  readonly dedicatedBrowser?: boolean;
   readonly engineVersion?: string;
   /** Resolves `localhost` in probe browser contexts (injectable for tests). */
   readonly resolveBrowserHost?: NetworkPolicyOptions['resolveHost'];
+}
+
+/**
+ * A one-context pool over a probe browser launched on first use for `scope`'s pinned names,
+ * aborted with `signal`.
+ */
+export function dedicatedProbePool(
+  hostPins: Readonly<Record<string, string>>,
+  signal: AbortSignal,
+): BrowserPool {
+  let launched: Promise<BrowserPool> | null = null;
+  let closed = false;
+  const launch = (): Promise<BrowserPool> => {
+    launched ??= createBrowserPool({
+      workers: 1,
+      headless: true,
+      signal,
+      hostPins,
+      probeIsolation: true,
+    });
+    return launched;
+  };
+  return {
+    workers: 1,
+    get closed(): boolean {
+      return closed;
+    },
+    async withContext(fn, opts) {
+      return (await launch()).withContext(fn, opts);
+    },
+    async close(): Promise<void> {
+      closed = true;
+      const pool = launched;
+      if (pool !== null) await (await pool.catch(() => null))?.close();
+    },
+  };
 }
 
 /** The `ProbeClientFactory` of a run: the probe HTTP client and, with a pool, the probe browser. */
@@ -974,11 +1022,17 @@ export function createProbeClientFactory(deps: ProbeClientDependencies): ProbeCl
       ...(deps.resolveHost === undefined ? {} : { resolveHost: deps.resolveHost }),
       ...(deps.createConnector === undefined ? {} : { createConnector: deps.createConnector }),
     });
-    const browser =
+    const pool =
       deps.pool === null
         ? null
+        : deps.dedicatedBrowser === true
+          ? dedicatedProbePool(scope.hostPins, budget.signal)
+          : deps.pool;
+    const browser =
+      pool === null
+        ? null
         : createProbeBrowser({
-            pool: deps.pool,
+            pool,
             scope,
             budget,
             redactor: probeRedactor,
@@ -1007,6 +1061,7 @@ export function createProbeClientFactory(deps: ProbeClientDependencies): ProbeCl
       },
       async close(): Promise<void> {
         await browser?.close();
+        if (pool !== null && pool !== deps.pool) await pool.close();
         await http.close();
       },
     };

@@ -226,7 +226,11 @@ export interface DefaultStagesOptions {
 /** The PROBING stage over the probe scope, the policed probe clients and `runProbes`. */
 export const createProbeStage: ProbeStageFactory = ({ pool }) => ({
   createScope: createProbeScope,
-  createClients: createProbeClientFactory({ pool, engineVersion: ENGINE_VERSION }),
+  createClients: createProbeClientFactory({
+    pool,
+    dedicatedBrowser: true,
+    engineVersion: ENGINE_VERSION,
+  }),
   run: (input) => runProbes(input),
 });
 

@@ -209,7 +209,14 @@ async function withClients<T>(
   path = '/login',
 ): Promise<T> {
   const budget = createProbeBudget({ timeMs: 60_000 });
-  const clients = createProbeClientFactory({ pool })({
+  // The run's shared pool only says a browser may run; the probes launch their own browser.
+  const shared: BrowserPool = {
+    workers: 1,
+    closed: false,
+    withContext: () => Promise.reject(new Error('the shared browser was used for probes')),
+    close: () => Promise.resolve(),
+  };
+  const clients = createProbeClientFactory({ pool: shared, dedicatedBrowser: true })({
     scope: scope(),
     budget,
     redactor: createRedactor({ dynamicSecrets: [PASSWORD] }),
