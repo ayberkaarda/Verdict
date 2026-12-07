@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { RunMode } from '../engine/run-events';
 
 export type ViewName = 'dashboard' | 'run' | 'history' | 'settings' | 'test';
 
@@ -23,6 +24,15 @@ export function testKeyOf(test: TestTarget | null): string {
   return test === null ? '' : (test.resultId ?? `finding:${test.findingId ?? ''}`);
 }
 
+/**
+ * What the Dashboard opens with after "Authorise on the next run": Deep, and the attach URL of
+ * the origin to ask about (null for a reused service of a managed run, asked during the run).
+ */
+export interface DashboardPrefill {
+  mode: RunMode;
+  attachUrl: string | null;
+}
+
 interface NavState {
   view: ViewName;
   /** A finished run opened from History (RunView read-only); `null` shows the current run. */
@@ -41,9 +51,13 @@ interface NavState {
   openTest: (target: TestTarget) => void;
   /** Leaves TestDetail for the screen it was opened from. */
   closeTest: () => void;
+  /** Set by `openDashboardWith`, consumed (and cleared) by the Dashboard. */
+  dashboardPrefill: DashboardPrefill | null;
+  openDashboardWith: (prefill: DashboardPrefill) => void;
+  takeDashboardPrefill: () => DashboardPrefill | null;
 }
 
-export const useNav = create<NavState>()((set) => ({
+export const useNav = create<NavState>()((set, get) => ({
   view: 'dashboard',
   historyRunId: null,
   projectPath: null,
@@ -71,6 +85,17 @@ export const useNav = create<NavState>()((set) => ({
   },
   closeTest() {
     set((state) => ({ view: state.test?.from ?? 'run', test: null }));
+  },
+  dashboardPrefill: null,
+  openDashboardWith(prefill) {
+    set({ view: 'dashboard', historyRunId: null, test: null, dashboardPrefill: prefill });
+  },
+  takeDashboardPrefill() {
+    const prefill = get().dashboardPrefill;
+    if (prefill !== null) {
+      set({ dashboardPrefill: null });
+    }
+    return prefill;
   },
 }));
 
