@@ -6,6 +6,8 @@
 
 pub mod allowlist;
 pub mod caller;
+#[cfg(feature = "e2e")]
+pub mod e2e_hooks;
 pub mod engine_call;
 pub mod ndjson;
 pub mod probe_confirm;
@@ -163,6 +165,11 @@ impl FolderPicker for DialogPicker {
         &self,
         params: PickFolderParams,
     ) -> Result<Option<String>, EngineCallError> {
+        // The E2E window is never shown: a preset file answers instead of the native picker.
+        #[cfg(feature = "e2e")]
+        if let Some(answer) = e2e_hooks::preset_folder() {
+            return answer.map_err(|message| EngineCallError::new(ErrorCode::ShellError, message));
+        }
         let (sender, receiver) = oneshot::channel();
         let mut dialog = self.0.dialog().file();
         if let Some(title) = params.title {
@@ -440,6 +447,42 @@ mod tests {
             .find(|line| line.starts_with("tauri = "))
             .unwrap();
         assert!(!tauri.contains("devtools"), "{tauri}");
+    }
+
+    /// The folder-picker preset of the E2E build is compiled only with the `e2e` feature: its
+    /// module and its single call site are both behind `#[cfg(feature = "e2e")]`, so a release
+    /// build has no path that answers the picker without the native dialog. (The packaged smoke
+    /// also scans the installed executable for the preset's variable name.)
+    #[test]
+    fn the_folder_preset_exists_only_in_the_e2e_build() {
+        let source = include_str!("lib.rs");
+        let gate = "#[cfg(feature = \"e2e\")]";
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        let uses: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| {
+                !line.starts_with("//")
+                    && !line.contains("line.contains(")
+                    && (line.contains("mod e2e_hooks") || line.contains("e2e_hooks::"))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(uses.len(), 2, "one module declaration and one call site");
+        for index in uses {
+            assert_eq!(
+                lines[index - 1],
+                gate,
+                "line {}: {}",
+                index + 1,
+                lines[index]
+            );
+        }
+        #[cfg(not(feature = "e2e"))]
+        assert!(
+            !source.contains(concat!("VERDICT_E2E_", "PICK_FOLDER")),
+            "the preset variable is named outside the e2e module"
+        );
     }
 
     const ENV_HELPER: &str = "VERDICT_SANITIZE_ENV_HELPER";
