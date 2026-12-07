@@ -5,6 +5,7 @@ import {
   createPolicedContext,
   type BlockedRequest,
   type NetworkPolicy,
+  type NetworkRequestGuard,
   type OriginSet,
 } from '../network/index.js';
 import { CancelledError, isAborted, onAbort } from './abort.js';
@@ -65,6 +66,14 @@ export interface WithContextOptions {
   readonly onBlocked?: (entry: BlockedRequest) => void;
   /** Redacts the URLs of the context's `blocked_requests` log before they are capped. */
   readonly redact?: (text: string) => string;
+  /** Probe contexts: abort every non-loopback host except names pinned to loopback. */
+  readonly loopbackOnly?: boolean;
+  /** Probe contexts: decides every request before it is forwarded (`false` aborts it). */
+  readonly requestGuard?: NetworkRequestGuard;
+  /** Sent with every request of the context (probe identification headers). */
+  readonly extraHTTPHeaders?: Readonly<Record<string, string>>;
+  /** The context's user agent (probe contexts). */
+  readonly userAgent?: string;
 }
 
 export interface BrowserPool {
@@ -134,10 +143,16 @@ class Pool implements BrowserPool {
           ...(opts.onBlocked === undefined ? {} : { onBlocked: opts.onBlocked }),
           ...(opts.redact === undefined ? {} : { redact: opts.redact }),
           ...(this.#hostPins === undefined ? {} : { hostPins: this.#hostPins }),
+          ...(opts.loopbackOnly === undefined ? {} : { loopbackOnly: opts.loopbackOnly }),
+          ...(opts.requestGuard === undefined ? {} : { requestGuard: opts.requestGuard }),
         },
         {
           ...CONTEXT_DEFAULTS,
           ...(opts.storageState === undefined ? {} : { storageState: opts.storageState }),
+          ...(opts.extraHTTPHeaders === undefined
+            ? {}
+            : { extraHTTPHeaders: { ...opts.extraHTTPHeaders } }),
+          ...(opts.userAgent === undefined ? {} : { userAgent: opts.userAgent }),
         },
       );
       const unsubscribe = onAbort(opts.signal, () => {
