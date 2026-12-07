@@ -50,6 +50,7 @@ export function SecuritySummaryStrip({
   scanner,
   scanMs,
   audit,
+  probeUnverified,
 }: {
   state: SecurityState;
   /** The scorer's penalty (or the stored sub-score's complement); null when n/a. */
@@ -66,6 +67,11 @@ export function SecuritySummaryStrip({
   /** SCANNING's duration, when it ran. */
   scanMs: number | null;
   audit: AuditBlockState;
+  /**
+   * Deep runs: unverified probe findings (recorded verification of the loaded findings), added to
+   * the scanner's own count; null while the findings load. Absent for runs without probes.
+   */
+  probeUnverified?: number | null | undefined;
 }) {
   const scored = state.kind === 'scored' ? state.value : null;
   const band = scoreBand(scored);
@@ -82,7 +88,13 @@ export function SecuritySummaryStrip({
         : null,
     scanMs === null ? null : clock(scanMs),
   ].filter((part): part is string => part !== null);
-  const unverified = scanner?.verification.unverified ?? counts?.unverified ?? null;
+  const scannerUnverified = scanner?.verification.unverified ?? counts?.unverified ?? null;
+  const unverified =
+    probeUnverified === undefined || scanner === undefined
+      ? scannerUnverified
+      : probeUnverified === null || scannerUnverified === null
+        ? null
+        : scannerUnverified + probeUnverified;
   const rejected = scanner?.verification.rejected ?? counts?.rejected ?? null;
   const auditValue =
     audit.kind === 'ran' ? audit.chip : audit.kind === 'failed' ? 'Failed' : 'Not run';

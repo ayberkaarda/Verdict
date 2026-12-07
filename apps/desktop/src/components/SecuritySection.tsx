@@ -2,10 +2,12 @@ import { useMemo, useState } from 'react';
 import type { AuditStatus } from '../engine/audit-types';
 import type { RunState } from '../engine/run-state';
 import { ViewTransition } from '../motion/ViewTransition';
+import { probeCardView, probeFindingFacts } from '../ui/probes';
 import {
   type FindingsLoad,
   type SecurityFindingInfo,
   type SeverityFilter,
+  type SourceFilter,
   type StateFilter,
   auditBlockState,
   auditShortState,
@@ -20,6 +22,7 @@ import {
   unverifiedReason,
 } from '../ui/security';
 import { DependencyAuditBlock } from './DependencyAuditBlock';
+import { ProbeSummaryCard } from './ProbeSummaryCard';
 import { SecurityFindingDetail } from './SecurityFindingDetail';
 import { SecurityFindingList } from './SecurityFindingList';
 import { SecuritySummaryStrip } from './SecuritySummaryStrip';
@@ -60,12 +63,13 @@ export function SecuritySection({
   );
   const counts = useMemo(() => securityCounts(rows), [rows]);
   const [severity, setSeverity] = useState<SeverityFilter>('all');
+  const [source, setSource] = useState<SourceFilter>('all');
   const [stateFilter, setStateFilter] = useState<StateFilter>('open');
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<string | null>(null);
   const shown = useMemo(
-    () => filterRows(rows, { severity, state: stateFilter, query }),
-    [rows, severity, stateFilter, query],
+    () => filterRows(rows, { severity, state: stateFilter, query, source }),
+    [rows, severity, stateFilter, query, source],
   );
 
   const complete = load.status === 'ready';
@@ -76,11 +80,22 @@ export function SecuritySection({
   // The detail follows the filters: a row they hide is never shown as selected.
   const selected = resolveSelection(shown, picked);
   const sast = scanner?.sast.status === 'not_run' ? null : 'SAST';
-  const scope = [sast, auditShortState(audit)].filter((part) => part !== null).join(' · ');
+  const deep = run.mode === 'deep';
+  const scope = [
+    sast,
+    deep ? 'crawl responses' : null,
+    deep ? 'probes' : null,
+    auditShortState(audit),
+  ]
+    .filter((part) => part !== null)
+    .join(' · ');
   const advisories = rows.filter((row) => row.source === 'audit');
+  // Deep runs: the probe summary card, and the Source group with badges in the list.
+  const probeView = probeCardView(run, run.lastEventMs, complete ? rows : null);
 
   return (
     <div className="space-y-4" data-testid="security-section">
+      {probeView === null ? null : <ProbeSummaryCard run={run} view={probeView} />}
       <SecuritySummaryStrip
         state={state}
         penalty={securityPenalty(run.score)}
@@ -91,6 +106,14 @@ export function SecuritySection({
         scanner={scanner}
         scanMs={scanDuration(run)}
         audit={audit}
+        {...(scanner?.probes === undefined
+          ? {}
+          : {
+              probeUnverified: complete
+                ? rows.filter((row) => row.source === 'probe' && row.verification === 'unverified')
+                    .length
+                : null,
+            })}
       />
       <div className="grid items-start gap-4 min-[1180px]:grid-cols-[minmax(0,1fr)_500px]">
         <div className="min-w-0 space-y-4">
@@ -108,6 +131,7 @@ export function SecuritySection({
             onState={setStateFilter}
             onQuery={setQuery}
             onSelect={setPicked}
+            {...(deep ? { source, onSource: setSource, probes: true } : {})}
           />
           <DependencyAuditBlock
             state={audit}
@@ -136,7 +160,11 @@ export function SecuritySection({
             </p>
           ) : (
             <ViewTransition viewKey={selected.id}>
-              <SecurityFindingDetail row={selected} />
+              <SecurityFindingDetail
+                row={selected}
+                runId={run.runId}
+                probe={selected.source === 'probe' ? probeFindingFacts(run, selected) : null}
+              />
             </ViewTransition>
           )}
         </section>
