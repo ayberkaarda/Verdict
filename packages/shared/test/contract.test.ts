@@ -208,11 +208,29 @@ describe('engine contract', () => {
     expect(
       ScannerSummarySchema.safeParse({ ...summary, audit: { status: 'not_run' } }).success,
     ).toBe(false);
+    const capped = { ...summary.sast, status: 'incomplete', limitHit: 'bytes' };
+    // A capped walk cannot sit under a completed scanner, nor under a completed SAST status.
+    expect(ScannerSummarySchema.safeParse({ ...summary, sast: capped }).success).toBe(false);
+    expect(
+      ScannerSummarySchema.safeParse({ ...summary, status: 'incomplete', sast: capped }).success,
+    ).toBe(true);
     expect(
       ScannerSummarySchema.safeParse({
         ...summary,
-        sast: { ...summary.sast, status: 'incomplete', limitHit: 'bytes' },
+        status: 'incomplete',
+        sast: { ...summary.sast, limitHit: 'files' },
       }).success,
+    ).toBe(false);
+    expect(
+      ScannerSummarySchema.safeParse({
+        ...summary,
+        headers: { status: 'incomplete', reason: 'deadline' },
+      }).success,
+    ).toBe(false);
+    // A skipped or failed audit leaves a completed scan completed.
+    expect(
+      ScannerSummarySchema.safeParse({ ...summary, audit: { status: 'failed', message: 'x' } })
+        .success,
     ).toBe(true);
     expect(
       ScannerSummarySchema.safeParse({ ...summary, sast: { ...summary.sast, limitHit: 'depth' } })

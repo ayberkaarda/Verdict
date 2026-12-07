@@ -402,12 +402,61 @@ export const ScannerSummarySchema = z
     verification: VerificationCountsSchema,
     audit: AuditSummarySchema,
   })
-  .superRefine(reasonWhenNotRun);
+  .superRefine(reasonWhenNotRun)
+  .superRefine((summary, ctx) => {
+    // A capped or cut-short walk never validates as a completed scan (the security sub-score
+    // would get full credit for skipped files). A skipped or failed audit does not count here.
+    if (summary.sast.limitHit !== undefined && summary.sast.status !== 'incomplete') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a SAST walk that hit a limit is incomplete',
+        path: ['sast', 'status'],
+      });
+    }
+    const partIncomplete =
+      summary.sast.status === 'incomplete' ||
+      summary.sast.limitHit !== undefined ||
+      summary.headers.status === 'incomplete';
+    if (partIncomplete && summary.status !== 'incomplete') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'an incomplete SAST walk or header check makes the scanner incomplete',
+        path: ['status'],
+      });
+    }
+  });
 export type SastSummary = z.infer<typeof SastSummarySchema>;
 export type HeaderScanSummary = z.infer<typeof HeaderScanSummarySchema>;
 export type VerificationCounts = z.infer<typeof VerificationCountsSchema>;
 export type AuditSummary = z.infer<typeof AuditSummarySchema>;
 export type ScannerSummary = z.infer<typeof ScannerSummarySchema>;
+
+/**
+ * Security findings of the scanner or a probe are scored by (ruleId, target): both must be
+ * present and nonblank. Other categories (legacy a11y scanner findings included) are not checked.
+ */
+export function securityKeys(
+  finding: {
+    source: string;
+    category: string;
+    ruleId?: string | null | undefined;
+    target?: string | null | undefined;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (finding.category !== 'security') return;
+  if (finding.source !== 'scanner' && finding.source !== 'probe') return;
+  for (const key of ['ruleId', 'target'] as const) {
+    const value = finding[key];
+    if (typeof value !== 'string' || value.trim() === '') {
+      ctx.addIssue({
+        code: 'custom',
+        message: `security ${finding.source} findings require a nonblank ${key}`,
+        path: [key],
+      });
+    }
+  }
+}
 
 /** Where the audit registry came from (SPEC §11.3): env > project `.npmrc`/`.yarnrc` > user `.npmrc` > default. */
 export const AuditRegistrySourceSchema = z.enum([
@@ -833,28 +882,30 @@ export const RunExportSchema = z.object({
     }),
   ),
   findings: z.array(
-    z.object({
-      id: z.string(),
-      resultId: z.string().nullable(),
-      pageId: z.string().nullable(),
-      source: ContractFindingSourceSchema,
-      severity: ContractSeveritySchema,
-      confidence: z.number().min(0).max(1),
-      category: ContractFindingCategorySchema,
-      title: z.string(),
-      observations: z.array(FindingObservationSchema),
-      hypothesis: z.string(),
-      recommendation: z.string(),
-      reproductionSteps: z.array(z.string()),
-      patchDiff: z.string().nullable(),
-      patchStatus: ContractPatchStatusSchema,
-      files: z.array(z.string()),
-      critic: z.json(),
-      groupKey: z.string(),
-      ruleId: z.string().nullable(),
-      target: z.string().nullable(),
-      verification: ContractFindingVerificationSchema.nullable().optional(),
-    }),
+    z
+      .object({
+        id: z.string(),
+        resultId: z.string().nullable(),
+        pageId: z.string().nullable(),
+        source: ContractFindingSourceSchema,
+        severity: ContractSeveritySchema,
+        confidence: z.number().min(0).max(1),
+        category: ContractFindingCategorySchema,
+        title: z.string(),
+        observations: z.array(FindingObservationSchema),
+        hypothesis: z.string(),
+        recommendation: z.string(),
+        reproductionSteps: z.array(z.string()),
+        patchDiff: z.string().nullable(),
+        patchStatus: ContractPatchStatusSchema,
+        files: z.array(z.string()),
+        critic: z.json(),
+        groupKey: z.string(),
+        ruleId: z.string().nullable(),
+        target: z.string().nullable(),
+        verification: ContractFindingVerificationSchema.nullable().optional(),
+      })
+      .superRefine(securityKeys),
   ),
   evidence: z.array(
     z.object({
