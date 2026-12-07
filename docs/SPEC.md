@@ -92,18 +92,20 @@ interface RunBudget {
   securityProbes: boolean;
   scanMs: number;
   scanReserveMs: number;
+  probeMs: number;
+  probeReserveMs: number;
 }
 
 const BUDGETS: Record<RunMode, RunBudget> = {
-  quick:    { totalMs: 5 * 60_000,  maxTests: 25,  llmCalls: 6,  adaptiveRounds: 0, sast: false, securityProbes: false, scanMs: 0,       scanReserveMs: 0 },
-  standard: { totalMs: 15 * 60_000, maxTests: 80,  llmCalls: 20, adaptiveRounds: 2, sast: true,  securityProbes: false, scanMs: 90_000,  scanReserveMs: 30_000 },
-  deep:     { totalMs: 45 * 60_000, maxTests: 200, llmCalls: 60, adaptiveRounds: 5, sast: true,  securityProbes: true,  scanMs: 180_000, scanReserveMs: 60_000 },
+  quick:    { totalMs: 5 * 60_000,  maxTests: 25,  llmCalls: 6,  adaptiveRounds: 0, sast: false, securityProbes: false, scanMs: 0,       scanReserveMs: 0,      probeMs: 0,      probeReserveMs: 0 },
+  standard: { totalMs: 15 * 60_000, maxTests: 80,  llmCalls: 20, adaptiveRounds: 2, sast: true,  securityProbes: false, scanMs: 90_000,  scanReserveMs: 30_000, probeMs: 0,      probeReserveMs: 0 },
+  deep:     { totalMs: 45 * 60_000, maxTests: 200, llmCalls: 60, adaptiveRounds: 5, sast: true,  securityProbes: true,  scanMs: 180_000, scanReserveMs: 60_000, probeMs: 90_000, probeReserveMs: 45_000 },
 };
 ```
 
 - `RunOrchestrator` enforces the global deadline. When it expires, a **partial report** is produced from everything gathered so far. "Timed out, no results" never happens.
 - Each phase has its own sub-budget. Quick mode: discover 20 s, app start 60 s, plan 45 s, generate 60 s, run 120 s, analyze 45 s. An exhausted phase is shortened, never fatal.
-- For runs that scan, ADAPTING stops when remaining time is below `max(2_000, scanReserveMs + 2_000)`; scanning is capped by `scanMs`.
+- For runs that scan, ADAPTING stops when remaining time is below `max(2_000, scanReserveMs + probeReserveMs + 2_000)`; scanning is capped by `scanMs`. Deep reserves 45 s for probes after scanning; PROBING receives `min(probeMs, remaining time)`.
 - **One test cap.** `maxTests` caps every test of a run together, smoke and generated alike. Smoke specs take their share as pages are discovered; planning and generation get what is left (`min(calibratedMaxTests, maxTests - accepted)`, §3.5). Once the cap is reached, further pages are crawled but not tested, and a run with no room left plans and generates nothing (`planning` and `generating` reported `skipped`). LLM-generated specs are counted on their own in the report.
 - **First result.** The 30 s first-result target means the first *diagnostic* event (`service_status`, `page_discovered` or a finished smoke test) on a **warm** project: dependencies installed, `ProjectAnalysis` cached and the launch plan persisted. A cold start (install, first discovery) is not bound by it. A diagnostic is not a completed test: "app failed to start: EADDRINUSE" counts. If startup consumes its sub-budget, the run ends with a partial diagnostic report (service status, stderr tails, catalog diagnosis) instead of waiting for the global deadline.
 - An `AbortSignal` flows through every LLM stream, Playwright action, child process and DB batch. Cancel stops everything within **2 s**, including every process Verdict started and every descendant it observed (§4.5). Processes Verdict did not start (attached or reused services) are never stopped.
@@ -314,7 +316,7 @@ The desktop shell is Tauri v2 with the engine in a Node sidecar ([ADR-0005](adr/
 - **Method allowlist and envelope.** The shell forwards only methods from an allowlist generated at build time from the engine contract in `packages/shared`. The renderer sends `{ method, params }`; Rust builds the JSON-RPC 2.0 request itself, with an `id` allocated per sidecar instance, keeps a map from `id` to the pending invoke and resolves each invoke from its reply. A frame that cannot be correlated (unparseable, unknown `id`, or an oversized line whose `id` is lost), and the exit of the sidecar, reject **every** outstanding call of that instance. The shell checks only the method and size; it does not interpret engine params.
 - **Size caps.** A renderer request over 1 MiB is rejected before it is forwarded to the sidecar. Tauri has already received the invoke body by then, so this cap bounds what reaches the engine, not what the webview can hand to the shell. Sidecar output is read with a bounded NDJSON line reader that stops buffering a line at 8 MiB and discards the rest, so an oversized sidecar message is never buffered whole.
 - **Contract and validation.** Every engine method is defined with `defineMethod` in `packages/shared` as `{ params: ZodSchema, result: ZodSchema, exposure }`, where `exposure` is `renderer`, `internal` (engine-only, for example `engine.shutdown` and health checks) or `shell-local` (handled in Rust). Renderer exposure is opt-in: only `renderer` and `shell-local` methods enter the generated allowlist, and a test adds an `internal` method and checks that the allowlist is unchanged. The renderer client and the engine derive their types from this contract, and the engine validates every request with Zod at the core boundary, the same code path the CLI and MCP front ends use.
-- **Shell-local methods.** `shell.pickFolder` opens the native folder picker (dialog plugin, Rust side) and returns the chosen path; `shell.openExternal` opens `https:` URLs only, after a confirmation (opener plugin, Rust side). Both are handled by the shell, never by the sidecar. Their params never reach the Zod validator, so Rust validates them itself (serde with unknown fields denied, plus explicit checks such as scheme and length for `shell.openExternal`) before a plugin is invoked.
+- **Shell-local methods.** `shell.pickFolder` opens the native folder picker (dialog plugin, Rust side) and returns the chosen path; `shell.openExternal` opens `https:` URLs only, after a confirmation (opener plugin, Rust side). `shell.probeAuthorisation.confirm` and `shell.run.startWithProbes` are also handled by the shell, never by the sidecar: a native confirmation dialog names the exact loopback origins and effects, and only an explicit Authorise sends the internal engine grant/start method. Engine-only `engine.run.startWithProbes` and `engine.run.probeAuthorisation.confirm` are not in the renderer allowlist. The renderer may only decline an in-run question through the decline-only answer method; it cannot grant probe authority. Shell-local params never reach the Zod validator, so Rust validates them itself (serde with unknown fields denied and explicit checks) before a plugin or engine method is invoked.
 - **Navigation and windows.** The webview's navigation handler refuses every URL outside the app's own origin; new-window requests are denied; no remote URL is ever loaded. Permission requests from the webview (camera, microphone, geolocation, notifications) are denied.
 - **CSP.** Set in `tauri.conf.json` (`app.security.csp`); Tauri adds hashes for its own scripts. Production: `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'`. `connect-src` allows only Tauri's IPC endpoint, which keeps the renderer off the network; all data, including screenshots, arrives through `engine_call`. Development relaxes only `script-src`/`connect-src` to the Vite dev server origin for hot reload. `dangerousDisableAssetCspModification` stays off.
 - **Release builds.** Devtools are disabled. Release builds pass no debugging flag to the webview and remove `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` from their environment before the webview is created; only the E2E build enables a remote-debugging port (ADR-0005). WebView2 also reads additional arguments from administrator-set registry policy; that is a machine-administrator boundary outside the app's control, and an administrator who sets it can open a debugging port. The shell makes no network connections of its own (no updater).
@@ -352,6 +354,7 @@ These policies govern what **Verdict itself** reads, spawns and connects to. The
   - the host is resolved once and the **connected** address is checked (loopback-only callers, including local provider profiles, refuse a non-loopback address, which also defeats DNS rebinding of `*.localhost`-style names);
   - response size (default 10 MB; source maps 20 MB), total time (default 10 s; provider calls use the deadline-derived timeouts in §3.5) and decompressed size are capped; bodies are streamed and aborted at the cap.
   An ESLint rule forbids `fetch`, `http.request`, `https.request` and `undici` imports elsewhere in `packages/core`.
+- Probe clients opt into manual redirects (a 3xx and its `Location` are returned without contacting the destination), a `Cookie` request header, and a method allowlist. Their `NetworkPolicy` uses `loopbackOnly`, a `requestGuard`, a dispatch gate and `followRedirects: false`; POST is restricted to registered login/logout form actions. Peer addresses are checked after connection, and the dedicated probe browser has a scope-only resolver. In policed contexts, speculation rules are neutralised in response headers/documents and dynamic insertion paths are guarded.
 - **Out of scope.** The project's own processes (dev servers, the user's backend, scripts they spawn) make whatever network connections they like. Verdict does not restrict their egress, and does not claim to.
 - **Prompt injection.** Content from the project (README, comments, HTML, page text, logs) is sent to the LLM inside `<untrusted_project_content>` tags. The system prompt states that this content is data, not instructions. Nothing the LLM produces is ever used directly as a command, path or URL: it always goes through a policy.
 
@@ -398,13 +401,15 @@ type RunTarget =
 
 The resulting `LaunchPlan` (including the resolved package manager path, §4.4) is shown to the user, can be edited, and is persisted per project. Managed launch requires a trusted workspace (§4.8). All services start in parallel; each reports `service_status`. A failed backend does not block the frontend crawl, and its stderr tail becomes evidence. The origins of the started services form the run's `OriginSet` (§4.4).
 
-**Attach.** The user supplies a URL of an app that is already running. Attach mode runs nothing from the project and works for untrusted folders. Discovery of a project folder is optional: with a folder, route extraction, OpenAPI lookup and source-map resolution still work (read-only, through `PathPolicy`); without one, Verdict tests the URL only. The attach URL's origin, confirmed by the user, is the run's `OriginSet`. By default the URL must be loopback. A loopback host name must resolve to loopback addresses only and is pinned to the first of them that accepts a connection on the attach port (the first address if none does); the browser and the network policy then connect to that address only (§4.4). A non-loopback URL requires an explicit setting plus confirmation for each run. Active requests beyond browsing need separate authorisation for an attached service: OpenAPI calls need an approved operation set (§9.4), and security probes (Phase 6) need a per-run probe authorisation and never run against non-loopback targets.
+**Attach.** The user supplies a URL of an app that is already running. Attach mode runs nothing from the project and works for untrusted folders. Discovery of a project folder is optional: with a folder, route extraction, OpenAPI lookup and source-map resolution still work (read-only, through `PathPolicy`); without one, Verdict tests the URL only. The attach URL's origin, confirmed by the user, is the run's `OriginSet`. By default the URL must be loopback. A loopback host name must resolve to loopback addresses only and is pinned to the first of them that accepts a connection on the attach port (the first address if none does); the browser and the network policy then connect to that address only (§4.4). A non-loopback URL requires an explicit setting plus confirmation for each run. Active requests beyond browsing need separate authorisation for an attached service: OpenAPI calls need an approved operation set (§9.4), and security probes (Phase 6) need per-run probe authorisation and never run against non-loopback targets.
+
+**Probe scope.** Managed origins are eligible without another prompt when this run started and verified their listener. Attached and reused origins require explicit authorisation for this run; a managed origin known to proxy to a non-loopback upstream is treated as attached. Probe grants and declines are run-scoped and never stored. A refusal before start records the decline; no probe request is sent.
 
 ### 4.7 RunOrchestrator state machine
 
 ```
 IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING
-     → RUNNING → ANALYZING → [ADAPTING → RUNNING]* → SCANNING → REPORTING → DONE
+     → RUNNING → ANALYZING → [ADAPTING → RUNNING]* → SCANNING → PROBING → REPORTING → DONE
      (any state) → CANCELLED | FAILED
 ```
 
@@ -414,6 +419,7 @@ IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING
 - Smoke specs do not wait for `RUNNING`; they execute as pages are discovered. Together with `service_status` events this is how first diagnostic results appear within 30 s on a warm project (§3.1).
 - For runs that scan, the SAST worker starts just after `DISCOVERING`; `SCANNING` follows `ADAPTING` and runs even if the app did not start. Header rules are then `not_run` (`app_not_started`). Quick has no `SCANNING` phase and reports scanner `not_run` (`quick_mode`).
 - SAST is read-only and also runs for attach runs with a project folder, including untrusted folders; attach without a project folder reports `not_run` (`no_project_folder`). A deadline or cancellation marks scanning incomplete; already computed findings remain in the report and security is `n/a`.
+- Deep decides eligible origins and completes or withdraws pending authorisation questions before emitting the `probing/started` phase event. Late answers cannot change the frozen decisions. A listener that changed after the managed service started is revalidated; if it is no longer owned by this run, it is treated as reused and requires authorisation.
 - Every transition is written to `runs.phase` and `run_events`, so after a crash it is visible where the run was.
 
 ### 4.8 Trust model
@@ -442,6 +448,9 @@ IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING
 - Redaction is always on and cannot be disabled for cloud providers.
 - Consent is enforced per request, not per session: the provider gate (§3.5) checks the stored consents for every request it sends, retries included, so a revoke takes effect on the next request. In a run, a role whose cloud origin has no consent is refused before its API key is even looked up. Where a model runs is never assumed: an Ollama model is sent nothing until its name or the server's model list has classified it as local or cloud (§3.5), so a remote-backed alias cannot receive a prompt, a warm-up or a calibration before Ollama's cloud consent.
 - CLI: a cloud profile is refused unless `--allow-cloud-provider <origin>` names its exact origin (in a TTY it asks). MCP: cloud profiles are used only if allowed in the server's launch configuration; tool arguments cannot grant it.
+- CLI probes: `verdict run --mode deep --attach <url> --allow-probes <origin>` accepts repeatable loopback origins; malformed or non-loopback values exit with code 2. Uncovered attached/reused origins prompt in a TTY and otherwise are declined; `--yes` does not grant probe authority.
+- MCP probes: only the launch flag `verdict mcp --allow-probes <origin>` grants probe authority. MCP elicitation may gate a Deep run, but its answer never authorises probes; tool arguments cannot inject a grant.
+- Managed Deep runs in desktop and CLI need no extra probe prompt when the run owns the verified listener. Desktop attached/reused grants pass through the native shell confirmation dialog described in §4.3. Grants are never remembered for a later run.
 
 ---
 
@@ -578,6 +587,7 @@ settings        key, value_json      (provider profiles and cloud consents witho
 - **Provenance vs. lifecycle.** `origin` records who produced a spec and never changes; `status` records whether it is kept for regression. Keeping an `llm` spec sets `status = 'kept'` and leaves `origin = 'llm'`.
 - **Finding sources.** `runner` is used for findings the runner produces itself (a flaky result, §9.1); `visual` findings are owned by a page (`page_id`) and have no `result_id`. A finding has at least one of `result_id`, `page_id`, or neither for run-level scanner findings. Scanner and probe findings persist their `rule_id` and a canonical `target` (workspace-relative path with `/` separators, or URL reduced to origin + pathname), which are the deduplication keys of the security score (§7).
 - Phase 5 scanner findings use category `security` and persist `verification` as `deterministic`, `llm_confirmed`, `llm_rejected` or `unverified`; run scan status is stored in `runs.scanner_json`.
+- Probe findings use category `security`, source `probe`, and rule ids `probe.errors.stack-trace`, `probe.xss.reflected`, `probe.redirect.open`, `probe.idor.id-manipulation`, `probe.auth.session-after-logout` and `probe.auth.no-rate-limit`. Targets are structural URLs; IDOR targets template identifiers as `{id}`. Their redacted request/response exchanges are `http_response` evidence owned by the finding. IDOR neighbour evidence contains structure and ownership proof only, never another user's field values. The probe summary is stored at `runs.scanner_json.probes`; migration `0006_probing_phase` adds `probing` to the run phase constraint.
 - The read-only SAST walk is capped at 10,000 files and 64 MB total; files over 1 MB and `.env*` files are skipped. A file or byte cap makes SAST and scanning incomplete. Test files receive only the private-key and provider-token rules. Matched secret values enter the run redactor before findings, events or prompts are built, and finding text never contains them.
 - Rule ids are `secrets.private-key`, `secrets.provider-token`, `secrets.high-entropy-literal`, `code.eval-non-literal`, `sql.string-concat`, `exec.child-process-non-literal`, `xss.dangerously-set-inner-html` and `cors.wildcard-with-credentials`. Header rules are `headers.missing-csp` (medium), `headers.missing-x-content-type-options`, `headers.missing-frame-protection`, `headers.missing-referrer-policy` and `headers.missing-hsts` (low; HTTPS only). Dependency advisories use rule id `deps.advisory:<id>` and target `<lockfile>#<package>`.
 - **Spec identity and revisions.** A spec's identity is its DB `id`; `slug` is a readable name unique within a project, so two projects can both have `login-works`. Every change to a spec's steps (an approved heal, a manual edit) creates a new immutable `spec_revisions` row and moves `current_revision_id`. `test_results` reference the revision that was executed, so history shows what a past run really ran, even after later heals.
@@ -618,6 +628,7 @@ security   = 1 − min(1, 0.4 × critical + 0.2 × high + 0.05 × medium + 0.01 
              (deterministic, or LLM-verified with confidence ≥ 0.8); it is a penalty sum with no denominator,
              because a project has no meaningful "number of possible vulnerabilities"
               n/a if the scanner did not run or did not complete (Quick mode, deadline, cancellation, error)
+              partial when probes are incomplete; incomplete probes keep completed findings, while `not_run` probes do not affect the score
 
 overall    = weighted mean of the available sub-scores with re-normalised weights
              base weights: functional 0.5, stability 0.3, a11y 0.2
@@ -626,7 +637,7 @@ overall    = weighted mean of the available sub-scores with re-normalised weight
              n/a if functional is n/a
 ```
 
-Quick keeps the three base weights and does not include a security sub-score.
+Quick keeps the three base weights and does not include a security sub-score. Probe findings that survive verification count with scanner findings. Incomplete probes mark the security breakdown partial (and keep the findings already gathered); probes that did not run do not lower the score or mark it partial.
 
 **p0 cap.** p0 tests cover the flows the app exists for (log in, check out, save). Without the cap, many passing low-priority tests can outweigh a broken critical flow: four passing p2 tests and one failed p0 give `1.2 / 2.2 ≈ 0.545`. With the cap, any failed p0 keeps `functional` at or below 0.5, whatever the mix.
 
@@ -811,6 +822,25 @@ For kept pages, a PNG screenshot is taken at a fixed viewport with `animations: 
 
 ---
 
+### 9.7 Security probes
+
+Deep mode runs bounded active probes against eligible loopback origins after `SCANNING`. Scope is the intersection of the run's `OriginSet`, verified loopback destinations and this run's authorisations (§4.6, §4.7). Requests carry `User-Agent: Verdict-Probe/<version>` and `X-Verdict-Probe: <probe-id>`. The checks are deterministic; probe findings are not sent for LLM verification.
+
+| Probe | Rule id | Severity | Detection | Cap |
+|---|---|---:|---|---:|
+| Verbose errors | `probe.errors.stack-trace` | medium | A response body contains a recognised stack-trace pattern. | 12 |
+| Reflected XSS marker | `probe.xss.reflected` | high | An HTML response contains Verdict's unique custom-element marker unescaped. | 16 |
+| Open redirect | `probe.redirect.open` | medium | A 3xx `Location` resolves to `verdict-probe.invalid`; the redirect is not followed. | 16 |
+| IDOR id manipulation | `probe.idor.id-manipulation` | high | An anonymously refused record and a same-shape neighbouring record reveal another owner. Without an ownership signal it is shown as unverified and not scored. | 24 |
+| Session after logout | `probe.auth.session-after-logout` | high | A protected page still returns authenticated content using the pre-logout session after logout. | 24 |
+| Login rate limit | `probe.auth.no-rate-limit` | medium | Twenty synthetic failed logins show no limiting signal and the last attempt behaves like the first. | 21 (one login-page navigation plus 20 attempts) |
+
+All origins share a cap of 150 requests, with one request in flight. A request or browser action times out after 5 s; response bodies are capped at 1 MiB and heuristic inspection at 64 KB. A check also observes its per-probe cap in the table. Methods are GET and HEAD, with POST only to registered login/logout form actions; API POST, PUT, PATCH and DELETE are refused. Open redirects are inspected manually and never followed. Parameter probes, IDOR candidates and authentication checks skip URLs whose path, parameter names or values indicate a state-changing action.
+
+Each finding owns up to three redacted `http_response` exchanges (at most 2 KiB each); observations cite their evidence. IDOR neighbour exchanges retain response structure, owner-field name and ownership proof only. An origin outside the run set, a non-loopback peer, a decline, or an unanswered attached/reused prompt is not probed. The six results can be `completed`, `not_run` or `incomplete`; not-run reasons include `no_targets`, `no_credentials`, `no_login_page`, `login_failed`, `no_logout`, `budget`, `deadline`, `cancelled`, `not_authorised` and `non_loopback`. A failed probe login, transport failure, check error, deadline or cancellation makes probes incomplete; findings already reported remain. Incomplete probes make security partial, while not-run probes have no scoring effect.
+
+---
+
 ## 10. UI
 
 Simple, dark theme by default, one accent colour. Pages:
@@ -829,6 +859,9 @@ Simple, dark theme by default, one accent colour. Pages:
   - live log (`RunEvent` stream) on the left, live test table in the middle
   - health score ring and finding counters on the right
   - Cancel button
+- **Security probes:** Deep-only Probe phase segment; per-origin and per-check summary with authorisation outcomes, requests, caps and reasons; Security source filter and probe badges/rule chips; a finding-owned request/response evidence viewer; and a partial health note if probes do not finish
+- **Probe authorisation:** Deep attach gets a pre-run prompt; attached or reused origins discovered during a run get an in-run prompt. The prompt lists scope, methods, synthetic login attempts, request cap and this-run-only authorisation. Desktop grants require the native shell confirmation dialog; the renderer can decline only.
+- **Dashboard and history:** Deep mode explains when probes will run; Dashboard can start an attached Deep run. Run history and detail retain the per-origin and per-probe summary.
 - **TestDetail:** failure bundle (§8.6). Passed tests show the step timeline and duration. Pending heals and visual baseline changes are approved here.
 - **History:** run list; select two runs to see a diff (new failures / fixed / still failing / newly flaky).
 - **Settings:**
@@ -900,6 +933,7 @@ CLI: it never stores test credentials; it reads them from `VERDICT_TEST_USERNAME
 - No request from Verdict's browser or HTTP clients reaches a destination not permitted for that caller: `OriginSet` and the allowlist for the browser and app-facing HTTP, the provider endpoint for LLM calls, and the destinations in §11.3 for the browser download and the consented audit.
 - No unredacted seeded secret appears in `run_events`, evidence files, NDJSON output or provider requests.
 - Security probes (Phase 6) refuse non-loopback targets and targets without probe authorisation.
+- Probe boundary tests independently verify scope checks, SafeHttpClient loopback/method/redirect/cookie opt-ins, NetworkPolicy guards and dispatch gating, probe-browser resolver scope, per-run confirmation, and no requests to linked or redirected decoy origins.
 
 ### 11.3 Outbound connections
 
@@ -912,6 +946,8 @@ Verdict itself opens only these connections outside the run's `OriginSet`:
 | Dependency audit | Standard/Deep mode, **opt-in** per project | the package registry configured for the project | the dependency names and versions from the lockfile (this is what `npm audit` / `pnpm audit` submit) | off by default; consent names the registry origin and payload and is stored for that exact origin; runs as the fixed `CommandPolicy` command `<pm> audit --json` in a trusted workspace |
 
 Without audit consent, dependency audit is skipped and reported as "not run"; it never lowers the score by its absence. The project's own processes are outside this table (§4.8). The desktop shell itself opens no network connections (§4.3). The developer tool `pnpm probe:providers` (§3.5) contacts only the servers named in its environment variables, runs only when started by hand and is not part of the product or CI.
+
+Security probes add no outbound destination: they are restricted to authorised loopback origins already in the run's `OriginSet`.
 
 The audit registry is resolved in order from the environment, project `.npmrc`, user `~/.npmrc` (read-only; only the registry key is read), then the package manager default. Registry values are taken literally; values containing `$`, user information, a query or a fragment, and registry settings in a parent `.npmrc` or global npmrc, make the registry unresolved. Bind addresses are refused. Yarn Classic is supported only with the default Yarn registry; Yarn Berry and bun report `not_run` (`unsupported_package_manager`). Consent is stored under `security.auditConsents`, per canonical project and exact registry destination origin. It must be granted before a run in Dashboard/Settings; the CLI can use `--allow-audit-registry <origin>` for the session plus stored consents, and MCP uses stored consents plus a launch flag. Consent is never taken as a tool argument. Trust and consent are re-checked immediately before spawn. A failed or not-run audit never makes scanning incomplete or lowers the score; advisories become deterministic findings.
 
