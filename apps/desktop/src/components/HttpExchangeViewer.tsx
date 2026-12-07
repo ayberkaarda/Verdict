@@ -10,6 +10,7 @@ import {
   requestPath,
   responseHeaderRows,
   statusLine,
+  visibleBodyLines,
 } from '../ui/exchange';
 import { PROBE_HEADER } from '../ui/probes';
 import type { SecurityRow } from '../ui/security';
@@ -176,7 +177,14 @@ export function ExchangeBlock({
     contentType?.split(';')[0] ?? null,
   ].filter((part) => part !== null);
   const headers = responseHeaderRows(exchange, row.ruleId);
-  const lines = exchange.body === '' ? [] : exchange.body.split('\n');
+  const visible = visibleBodyLines(row.ruleId, exchange.body);
+  const { lines } = visible;
+  const withheldNote =
+    visible.withheld === 'structure'
+      ? 'structure only · another user’s values are not stored'
+      : visible.withheld === 'keys'
+        ? 'keys only · values withheld'
+        : null;
   return (
     <div
       className="mt-2 divide-y divide-line overflow-hidden rounded-card border border-line bg-bg-0 font-mono text-[12px] leading-5"
@@ -225,12 +233,17 @@ export function ExchangeBlock({
           <p className={PART_LABEL}>Body excerpt</p>
           {lines.length === 0 ? null : (
             <p className="text-[11px] text-text-3">
-              lines 1–{String(lines.length)} · redacted{exchange.truncated ? ' · cut to 1 KB' : ''}
+              {withheldNote ??
+                `lines 1–${String(lines.length)} · redacted${exchange.truncated ? ' · cut to 1 KB' : ''}`}
             </p>
           )}
         </div>
         {lines.length === 0 ? (
-          <p className="mt-0.5 font-sans text-small text-text-3">{emptyBodyText(exchange)}</p>
+          <p className="mt-0.5 font-sans text-small text-text-3">
+            {visible.withheld === 'all'
+              ? 'Body withheld: ID manipulation evidence keeps only the record’s structure.'
+              : emptyBodyText(exchange)}
+          </p>
         ) : (
           <div className="mt-1 overflow-x-auto pb-2">
             <pre className="min-w-max" data-testid="exchange-body">

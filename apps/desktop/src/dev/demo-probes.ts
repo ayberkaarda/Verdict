@@ -70,7 +70,7 @@ export const DEMO_PROBE_EXCHANGES: Readonly<Record<string, DemoExchange>> = {
     `${WEB}/api/orders/1042`,
     200,
     JSON_TYPE,
-    '{\n  "id": 1042,\n  "status": "shipped",\n  "total": "84.20",\n  "items": [ … 3 items … ],\n  "shippingAddress": "••••••••"\n}',
+    '{\n  "id": 1042,\n  "status": "shipped",\n  "total": "84.20",\n  "items": [],\n  "shippingAddress": "••••••••"\n}',
     9,
   ),
   'probe-ex:probe-idor:2': exchange(
@@ -88,7 +88,13 @@ export const DEMO_PROBE_EXCHANGES: Readonly<Record<string, DemoExchange>> = {
     `${WEB}/api/orders/1043`,
     200,
     JSON_TYPE,
-    '{\n  "id": 1043,\n  "status": "processing",\n  "total": "19.00",\n  "items": [ … 1 item … ],\n  "shippingAddress": "••••••••"\n}',
+    // As the engine stores a neighbour's record: structure and ownership proof, never its values.
+    JSON.stringify({
+      note: 'Structure only: the values of this record belong to another user and are not stored.',
+      shape: 'json keys: id, items, shippingAddress, status, total',
+      ownerField: null,
+      ownership: 'no owner field found',
+    }),
     8,
   ),
   'probe-ex:probe-session:1': exchange(

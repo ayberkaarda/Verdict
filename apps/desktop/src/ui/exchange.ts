@@ -176,3 +176,42 @@ export function emptyBodyText(exchange: ProbeExchangeView): string {
   }
   return exchange.status === null ? 'No response arrived.' : 'No body was recorded.';
 }
+
+const IDOR_RULE = 'probe.idor.id-manipulation';
+
+/**
+ * The body lines the viewer may show. ID manipulation evidence shows structure only (SPEC §9.7):
+ * the engine stores the neighbour's record as `{note, shape, ownerField, ownership}`, and any other
+ * IDOR body (an older engine stored response values) is reduced to its keys here, so another
+ * user's values never reach the screen.
+ */
+export function visibleBodyLines(
+  ruleId: string,
+  body: string,
+): { lines: string[]; withheld: 'none' | 'structure' | 'keys' | 'all' } {
+  const lines = body === '' ? [] : body.split('\n');
+  if (ruleId !== IDOR_RULE || body === '') {
+    return { lines, withheld: 'none' };
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return { lines: [], withheld: 'all' };
+  }
+  if (isRecord(value) && typeof value['note'] === 'string' && typeof value['shape'] === 'string') {
+    const proof = [
+      `shape: ${value['shape']}`,
+      `owner field: ${typeof value['ownerField'] === 'string' ? value['ownerField'] : 'none found'}`,
+      `ownership: ${typeof value['ownership'] === 'string' ? value['ownership'] : 'not recorded'}`,
+    ];
+    return { lines: proof, withheld: 'structure' };
+  }
+  if (isRecord(value)) {
+    return {
+      lines: ['{', ...Object.keys(value).map((key) => `  ${JSON.stringify(key)}: …`), '}'],
+      withheld: 'keys',
+    };
+  }
+  return { lines: [], withheld: 'all' };
+}
