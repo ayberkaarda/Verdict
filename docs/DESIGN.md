@@ -185,6 +185,7 @@ Tokens live in the `@theme` blocks in `apps/desktop/src/index.css`, mirrored by 
 - RunHistoryTable (checkbox select, score + bar, partial-run note); RunDiffPanel (score delta, 4 counters, grouped lists).
 - Settings: SectionNav, RoleRow (profile select + locality badge), ProfileList (groups Local / Cloud · API key / Custom, connection dot), ProfileEditor (read-only endpoint, model select, masked key with keyring note, consent row, Test connection and Recalibrate result cards).
 - Dialog: icon tile, title, body, footer on bg-0; WorkspaceTrustDialog (path box, launch plan table), CloudConsentDialog (sent list, caveats, acknowledgement checkbox gating Allow).
+- ToneChip (22 px, neutral / accent / passed / warn / failed tint, optional glyph), ProgressBar (6 px, `scaleX` only, time or step motion), CopyButton (copies a path or address and says `Copied` for 1.6 s). The Dialog icon tile takes a tone (warn by default; accent, passed, failed).
 - OpenApiApprovalDialog (720 px, warn icon tile): origin in a mono box plus service tag (`api · attached`) and document source (`/openapi.json · OpenAPI 3.0.3`); three counters on bg-2 (selected of eligible, GET that can't run, non-GET never called); toolbar with a filter input and Select No parameters / All / None ghost buttons; OperationRow checklist; storage note with lock icon; footer `Skip OpenAPI` (secondary) and `Approve N operations` (primary, count live, `aria-disabled` at 0). Compact variants share the dialog shell: Empty (no GET operations) and Too many (over 2,000 operations, striped overflow meter); both offer only `Continue without OpenAPI`.
 - OperationRow: 16 px checkbox (radius 4, accent fill when checked), `GET` method tag (mono 11/600 on bg-3, never colour alone), mono path with `{param}` segments in accent, summary in text-2, then a mono line with the values used (`sku = "LIN-OVR-M" (example)`, `limit = 20 (default)` or `no parameters`). Default checked only when the operation needs no parameter values. An operation whose required parameter has no example or default is listed disabled with the reason in warn. Non-GET operations are never listed, only counted.
 - VisualBaselineCard states: Changed (header with Low or Medium SeverityChip, compare meta, `Keep current baseline` / `Approve as new baseline`; ChangeMeter; baseline / this run / diff thumbnails with captions), Approved (passed icon tile and chip, "not reported again", survives run deletion; the next run shows `0.0% changed · no visual finding`), Kept (lock icon, reported again next run), First baseline (`First run` neutral chip, single thumbnail, PNG meta, no actions), Size mismatch (Medium chip, two outlines drawn to scale with mono sizes, "counts as fully changed", same two actions; wording follows the engine's mismatch policy).
@@ -514,3 +515,63 @@ All values come from the motion tokens above.
 | Buttons, chips, rows, mode cards | press `--motion-press-scale` (mode cards 0.98) over `--duration-press`; hover colour over `--duration-hover` |
 
 Reduced motion keeps colour changes. Press becomes opacity 0.85, swaps and Presence become opacity-only, bars appear at rest, the countdown bar steps once a second without a transition, and the pulse is off.
+
+## Phase 7
+
+First-run provisioning, the trust and consent history, report sharing and the managed-launch refusal (SPEC §1.2, §4.9, §9.8). No new colour, type or motion tokens.
+
+### First-run setup
+
+- **When**: at start, when the test browser is not installed (always), or when managed launch is not possible (Node.js or every package manager missing) and the user has not continued past that before (`verdict.setup.toolsDismissed` in local storage). It replaces the shell (no rail) and swaps with it through `ViewTransition`. If the status cannot be read (engine still starting), the app opens as usual and the next successful check decides.
+- **Layout**: one centred 720 px column on bg-0, 48 px from the top: a 40 px logo tile, title 24/30, lead 14/22 text-2 (62ch). Two cards (bg-1, line border, radius-panel) with a 14/20 title and a ToneChip on the right.
+- **Tools for managed launch**: a 12/18 text-3 note, then rows of 32 px glyph tile, name (600) and a sub line (mono when it is a path), and the state on the right: spinner + `Checking` (text-3), check + version in mono (passed glyph, text), or triangle + `Not found` (warn). Rows: Node.js, Package manager (`npm 10.9.2 and pnpm 9.15.0 found · yarn and bun not installed`), Engine runtime (`Bundled`). Chip: `Checking…` (neutral), `Ready` (passed), `Attach only` (warn).
+- **Node.js missing block** (Presence): warn 8 % tint and 35 % border, `Managed launch is off: Node.js was not found`, the attach-mode explanation, `Check again` (secondary sm, busy while checking) and `Copy Node.js download link` (ghost sm) beside the mono address. The app cannot open links, so the address is offered to copy.
+- **Browser for tests**: `Chromium <expected version> for Playwright`, `In Verdict’s app data folder` (or `From PLAYWRIGHT_BROWSERS_PATH`), and the size once known. Body states, swapped by `ViewTransition`:
+  - idle / cancelled: the download note, primary `Download Chromium` (the only thing that starts a download) and the `PLAYWRIGHT_BROWSERS_PATH` hint; cancelled adds `Download cancelled. The partial file was removed.`
+  - running: 6 px ProgressBar (accent), mono `84.2 MB of 172.4 MB`, mono percent, `10.4 MB/s · about 9 s left` (`Connecting…`, `Unpacking…`, `Checking the files…` in the other phases), secondary sm `Cancel`.
+  - failed: the bar turns failed, then a failed alert `Download failed at 61.0 MB: <reason>` with primary sm `Retry download`. `env_managed` reads `The browser comes from PLAYWRIGHT_BROWSERS_PATH` with no retry; `not_writable` names the folder problem.
+  - done: bg-2 row with a passed check disc, `Chromium is ready` and the installed version.
+- **Footer**: a status line (text-3, text-2 once ready) swapped by `ViewTransition`; ghost `Set up later` (this session only) while not ready; a 40 px continue button, secondary and disabled until the browser is ready, then primary `Open Dashboard` or `Continue in attach mode` (remembers the dismissal).
+
+### Settings › Trust and consent
+
+- Fifth Settings section (`settings-trust`), after Engine. One panel: title 16/22 with a `Read-only` lock chip and a summary on the right (`15 entries since 26 Nov 2026`, `2 of 15 entries`, `50 entries shown · more below`).
+- **Filter chips** (`filter-chip`, 28 px, `aria-pressed`): All, Workspace trust, Cloud provider, Dependency audit, MCP approval, Probe authorisation. Each filter asks the engine (`engine.consentHistory.list` with `kind`); counts (mono 11, accent when pressed) appear only once every entry has been read, and never when the history is empty.
+- **Table** (`role="table"`, min 860 px, scrolls sideways): header row on bg-0 (Time 84, Kind 176, Decision 164, Target, Where 160), rows grouped by local day (`Today`, `Yesterday`, then the weekday, with the full date in text-3). Time in mono text-2; kind with its glyph (folder, cloud, package, plug, crosshair); DecisionChip; target in mono (the registry for an audit, else the folder, else the origin); where in text-3 (`MCP · managed launch`, `Run #44 · northwind-shop`, `–` when the entry does not say).
+- **DecisionChip**: passed tint with a check for `Granted`, `Allowed` (audit), `Approved` (MCP), `Authorised · 1 run` (probes); neutral bg-3 with a hairline and an undo glyph for `Revoked`; neutral with a dash for `Declined`.
+- **Paging**: 50 per page; secondary sm `Show older entries` while the engine returns a cursor.
+- **Empty states**: shield tile, `No trust or consent decisions yet` and what gets recorded; for a filter, `No entries of this kind yet` with secondary sm `Show all kinds`.
+- **Footer** (bg-0, 12/18 text-3): where the data lives, that no secrets are recorded, and links that scroll to Providers and Projects. No edit or delete action anywhere.
+
+### Share report
+
+- **Entry points**: secondary `Share report` (share glyph, `aria-haspopup="dialog"`) in a finished run's header, before `History` / `New run`; an icon-only ghost button in the last column of every finished History row. One `ShareReportHost` serves both.
+- **Dialog** (640 px, Dialog shell, icon tile accent; passed when done, failed when failed). Body swapped by `ViewTransition` keyed by state:
+  - explain: `Share a read-only report of run #41`; two bg-2 columns `Included` (passed label) and `Never included` (text-2 label); the redaction note with `[REDACTED]` in mono; `Save to` with the folder in a mono field (`No folder chosen yet` in text-3) and `Choose…` / `Change…`; `A new folder named after the run is created inside it.` Footer: `2 files · nothing is uploaded`, `Cancel`, primary `Build report` (asks for a folder first when none is set).
+  - building: ProgressBar in step motion and the four steps (`Read the run from the database`, `Redact every text field`, `Write report.html`, `Write report.json`) with check / spinner / ring markers; footer `Step 2 of 4`. Not dismissible: the engine writes in one call and leaves nothing partial on failure, so there is no Cancel.
+  - done: `Report ready to share`; the new folder in a mono box; report.html and report.json with their notes and sizes; `0 log lines`, `0 evidence files` chips. Footer `Close` and primary `Copy folder path`.
+  - failed: the engine's message in a failed alert; `Try again`, or `Choose another folder…` for an unusable folder; none for a run that is not stored.
+- **Toast** after closing on a built report: bottom right, bg-2, line-2 border, dialog shadow, `Report of run #41 saved`, the new folder's name in mono (full path as its title), `Copy path` and a dismiss button; Presence in and out, leaves after 8 s.
+- **Folder**: the renderer cannot know the Documents folder and the shell has no reveal method, so the first share asks with the folder picker and the choice is remembered (`verdict.share.destination`). `Copy folder path` stands in for `Show in folder`.
+
+### Managed launch refused (Node.js missing)
+
+- **When**: the last provisioning check found no Node.js, or the engine refused a managed start with `node_missing`. Attach runs are never affected.
+- **Project card**: a `Launch` row (Presence) with a Managed / Attach segmented radio group (`filter-chip` press); Managed carries a warn `needs Node.js` tag. Attach shows `URL of the running app` (the same value as the side attach field) and a `pnpm dev` hint.
+- **Alert** (Presence, `role="alert"`): failed 7 % tint, 40 % border, 32 px failed tile; `Managed launch refused: Node.js is not installed` after a refusal (`Nothing was started.`), `Managed launch needs Node.js` before one; a mono box with the node and package-manager lines in warn; primary `Use attach mode` (switches and focuses the URL field), secondary `Check again` (busy while checking), ghost `Copy Node.js download link`.
+- **Run**: disabled while Managed is selected and Node.js is missing; the run line reads `Unavailable until Node.js is found. Attach mode works now.`
+- **This computer** panel at the top of the side column while Node.js or the browser is missing: Node.js, Package manager, Engine runtime, Test browser, each with a state and a note; `Set up the browser…` reopens the first-run screen.
+
+### Motion used in Phase 7
+
+| Element | Tokens |
+|---|---|
+| First-run screen ↔ app, browser card states, host row states, footer line, share dialog states, trust filter swap | ViewTransition (`--duration-view-enter` / `--duration-view-exit`, `--motion-rise`, `--motion-blur`) |
+| Node.js missing block, refusal alert, launch row, This computer panel, share toast | Presence enter/exit (`--duration-enter` / `--duration-exit`) |
+| Share dialog and scrim | Dialog Presence, as in earlier phases |
+| Download bar (`.progress-fill`) | `transform: scaleX()` over 250 ms linear per sample (byte progress, so linear); colour to failed over `--duration-state` |
+| Share step bar (`.step-fill`) | `scaleX` over 480 ms `--ease-out` per step; steps advance every 650 ms and wait on the last until the engine replies |
+| Checking and building spinners | `animate-spin` |
+| Buttons, filter chips, launch segments | press `--motion-press-scale` over `--duration-press`; chips and tone colours over `--duration-state` |
+
+Reduced motion: swaps and Presence fade only, the bars jump to each value without a transition, spinners become the opacity pulse, press becomes opacity 0.85. Colour changes stay.
