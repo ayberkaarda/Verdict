@@ -21,9 +21,14 @@ import {
 } from '@verdict/shared';
 import type { TestCredentialSource } from '../auth/credentials.js';
 import type { LoginSpec } from '../auth/bootstrap.js';
-import { createProbeBudget, type ControlledProbeBudget } from '../probes/budget.js';
-import { buildProbeAuthorisationRequest, PROBE_LIMITS, redactProbeText } from '../probes/limits.js';
-import { isProbeLoopbackHost } from '../probes/scope.js';
+import {
+  buildProbeAuthorisationRequest,
+  createProbeBudget,
+  isProbeLoopbackHost,
+  PROBE_LIMITS,
+  redactProbeText,
+  type ControlledProbeBudget,
+} from '../probes/index.js';
 import type {
   AuthoriseProbes,
   ProbeCandidate,
