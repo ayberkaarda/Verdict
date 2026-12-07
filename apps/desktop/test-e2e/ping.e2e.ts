@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { type RunningApp, launchApp, prepareDatabase } from './app';
 import { waitFor } from './driver';
+import { enterShell } from './flow';
 
 // Phase 0 acceptance: renderer -> engine_call -> Rust shell -> sidecar -> core -> back, shown in
 // the app, with the window never shown, against one database shared with the CLI.
@@ -46,6 +47,8 @@ test('the app is served from its own origin in a window that is never shown', as
 
 test('ping round trip through the shell, the sidecar and core', async () => {
   const { driver } = running();
+  // A fresh data directory has no browser yet: the first-run screen comes first.
+  await enterShell(driver);
   await waitFor(
     'the engine status "Running"',
     () => driver.text('[data-testid="engine-status"]'),
