@@ -1,8 +1,9 @@
 import { basename } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FindingSchema, RunExportSchema } from '@verdict/shared';
+import { eq } from 'drizzle-orm';
+import { FindingSchema, RunExportSchema, type Finding, type ScannerSummary } from '@verdict/shared';
 import { findingMapper } from '../../src/db/mappers/index.js';
-import { findings } from '../../src/db/schema.js';
+import { findings, runs } from '../../src/db/schema.js';
 import { evidenceName, exportRun, isInlineEvidence } from '../../src/report/index.js';
 import { createRedactor } from '../../src/security/redactor.js';
 import {
@@ -93,6 +94,55 @@ describe('exportRun', () => {
     expect(llm?.patchDiff).toContain('+++ b/src/server/routes.ts');
     // The pattern secret in the observation was masked by the second pass.
     expect(llm?.observations[0]?.text).toContain('[REDACTED');
+  });
+
+  it('exports the scanner summary and finding verification a run stored', () => {
+    const scanner: ScannerSummary = {
+      status: 'completed',
+      sast: { status: 'completed', filesScanned: 3, filesSkipped: 0 },
+      headers: { status: 'completed' },
+      verification: { confirmed: 1, rejected: 0, unverified: 0 },
+      audit: { status: 'not_run', reason: 'no_consent' },
+    };
+    seeded.db.db
+      .update(runs)
+      .set({ scannerJson: JSON.stringify(scanner) })
+      .where(eq(runs.id, seeded.run2))
+      .run();
+    const security: Finding = {
+      id: 'finding-security',
+      runId: seeded.run2,
+      resultId: null,
+      pageId: null,
+      source: 'scanner',
+      severity: 'high',
+      confidence: 0.9,
+      category: 'security',
+      title: 'eval with a non-literal argument',
+      observations: [{ text: 'eval(input) on line 3', evidenceIds: ['source:src/run.ts:3'] }],
+      hypothesis: 'h',
+      recommendation: 'r',
+      reproductionSteps: [],
+      patchDiff: null,
+      patchStatus: 'none',
+      files: ['src/run.ts:3:5'],
+      critic: {},
+      groupKey: 'scanner:code.eval-non-literal:src/run.ts',
+      ruleId: 'code.eval-non-literal',
+      target: 'src/run.ts',
+      verification: 'llm_confirmed',
+    };
+    seeded.db.db.insert(findings).values(findingMapper.toRow(security)).run();
+
+    const document = exportOf(seeded.run2, []);
+    expect(document?.run.scanner).toEqual(scanner);
+    const exported = document?.findings.find((f) => f.id === security.id);
+    expect(exported?.verification).toBe('llm_confirmed');
+    expect(FindingSchema.parse({ ...exported, runId: seeded.run2 })).toStrictEqual(security);
+    // Findings and runs without the new data keep them absent, not null.
+    const runner = document?.findings.find((f) => f.id === seeded.findings.runner);
+    expect(runner).not.toHaveProperty('verification');
+    expect(exportOf(seeded.run1, [])?.run).not.toHaveProperty('scanner');
   });
 
   it('carries only the spec revisions the run executed, and every result', () => {
