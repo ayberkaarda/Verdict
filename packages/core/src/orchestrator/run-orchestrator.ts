@@ -1,13 +1,14 @@
 // RunOrchestrator (SPEC §3.1, §4.6, §4.7): drives one run through
 // IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING → RUNNING → ANALYZING →
-// [ADAPTING → RUNNING → ANALYZING]* → SCANNING → REPORTING → DONE, or ends it as CANCELLED /
-// FAILED. Kept specs run first (regression, SPEC §3.4), smoke specs run while the crawl is still
+// [ADAPTING → RUNNING → ANALYZING]* → SCANNING → PROBING → REPORTING → DONE, or ends it as
+// CANCELLED / FAILED. Kept specs run first (regression, SPEC §3.4), smoke specs run while the crawl is still
 // going, planning starts after the first five pages, and generated specs run as they stream in.
 // Every spec gets the flaky retry (SPEC §9.1) and self-heal from its last passing fingerprints
 // (SPEC §9.2); failures are analyzed after RUNNING (SPEC §8). Standard and Deep runs then adapt:
 // each round asks for follow-up specs from the analysis and runs them (SPEC §4.7), and scan: the
 // SAST walk and dependency audit start after DISCOVERING and SCANNING collects them with the
-// header rules and LLM verification. It enforces the global deadline and the phase sub-budgets,
+// header rules and LLM verification; Deep runs then probe their in-scope loopback origins
+// (PROBING, SPEC §9.7). It enforces the global deadline and the phase sub-budgets,
 // threads an AbortSignal through every stage, tears down only the processes it started, and
 // redacts every event before it is persisted or fanned out (SPEC §11.1).
 import { randomUUID } from 'node:crypto';
@@ -28,6 +29,7 @@ import {
   type HealthScore,
   type OpenApiApprovalRequest,
   type PartialReason,
+  type ProbeAuthorisationRequest,
   type RunEvent,
   type RunLlmInfo,
   type RunMetrics,
@@ -39,6 +41,7 @@ import {
   type RunSummary,
   type RegressionSummary,
   type RunTarget,
+  type ScannerSummary,
   type ServiceSummary,
   type Severity,
   type TestPriority,
@@ -73,6 +76,15 @@ import type { PlannedPage } from '../ai/planner.js';
 import type { LaunchPlan } from '../project/types.js';
 import { ScannerRun } from '../scanner/scanner-run.js';
 import type { HeaderPageInput } from '../scanner/types.js';
+import type {
+  AuthoriseProbes,
+  CapturedForm,
+  CapturedQueryLink,
+  CapturedSessionLink,
+  ProbeExchange,
+  ProbeSurface,
+  ProbeSurfacePage,
+} from '../probes/types.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
 import { buildVisualFinding, compareWithBaseline } from '../visual/check.js';
 import { DEFAULT_VISUAL_VIEWPORT } from '../visual/capture.js';
@@ -132,6 +144,12 @@ import {
   routeChecker,
   type AttachTarget,
 } from './run-helpers.js';
+import {
+  normaliseProbeOrigin,
+  ProbeOriginError,
+  ProbeRun,
+  type ProbeFindingDraft,
+} from './probe-run.js';
 import { RunStore, type EvidenceRecord, type PageRecord, type ResultRecord } from './run-store.js';
 import { BlockedIdentities } from './spec-identity.js';
 import { webRootsFor } from './web-roots.js';
@@ -159,6 +177,9 @@ const LLM_STOP_WAIT_MS = 1_000;
 
 /** ADAPTING stops with this much more than the scan reserve left (SPEC §3.1). */
 const SCAN_RESERVE_MARGIN_MS = 2_000;
+
+/** Crawled pages kept for the probe surface (the crawl itself stops at 40). */
+const MAX_SURFACE_PAGES = 100;
 
 /** How long each address of a multi-address loopback name gets to accept the pin probe. */
 const PIN_PROBE_TIMEOUT_MS = 1_000;
@@ -202,6 +223,13 @@ export interface RunPrompts {
     remainingMs: number,
     context: { readonly runId: string; readonly signal: AbortSignal },
   ): Promise<readonly string[] | null>;
+  /**
+   * Deep runs: authorises active security probes against one attached or reused loopback origin
+   * for this run only (SPEC §4.6). Asked once the OriginSet is final while the tests keep
+   * running; only a literal `true` authorises, and a question still open shortly after PROBING
+   * starts is withdrawn (`not_answered`). Without this prompt such origins are not probed.
+   */
+  authoriseProbes?: AuthoriseProbes;
 }
 
 export type RunEventListener = (event: RunEvent, seq: number, runId: string) => void;
@@ -242,6 +270,8 @@ interface Preflight {
   readonly paths: PathPolicy | undefined;
   readonly attach: AttachTarget | undefined;
   readonly secrets: readonly string[];
+  /** `RunOptions.probeOrigins`, normalised and checked loopback (SPEC §4.6). */
+  readonly probeOrigins: readonly string[];
 }
 
 export class RunOrchestrator {
@@ -336,6 +366,20 @@ export class RunOrchestrator {
 
   private async preflight(options: RunOptions, prompts: RunPrompts): Promise<Preflight> {
     const { target } = options;
+    // Probe pre-authorisations are checked first: a malformed or non-loopback one refuses the run.
+    const probeOrigins: string[] = [];
+    for (const entry of options.probeOrigins ?? []) {
+      let origin: string;
+      try {
+        origin = normaliseProbeOrigin(entry);
+      } catch (error) {
+        throw new RunRefusedError(
+          'invalid_target',
+          error instanceof ProbeOriginError ? error.message : message(error),
+        );
+      }
+      if (!probeOrigins.includes(origin)) probeOrigins.push(origin);
+    }
     const projectPath = target.projectPath;
     let paths: PathPolicy | undefined;
     if (projectPath !== undefined) {
@@ -405,7 +449,7 @@ export class RunOrchestrator {
         }
       }
     }
-    return { paths, attach, secrets };
+    return { paths, attach, secrets, probeOrigins };
   }
 
   /** The project a run belongs to. Attach runs without a folder are grouped by their origin. */
@@ -580,6 +624,18 @@ class RunExecution {
   private readonly scanner: ScannerRun | undefined;
   /** Crawled pages with their captured document headers (redacted), for the header rules. */
   private readonly headerPages: HeaderPageInput[] = [];
+  /**
+   * The probe part (SPEC §9.7); undefined for Deep runs without a probe stage. Quick and Standard
+   * runs have one that reports `not_run` (`mode`).
+   */
+  private readonly probes: ProbeRun | undefined;
+  /** What the crawl captured for the probes (redacted); filled only when probes run. */
+  private readonly surface: {
+    readonly pages: ProbeSurfacePage[];
+    readonly forms: CapturedForm[];
+    readonly queryLinks: CapturedQueryLink[];
+    readonly sessionLinks: CapturedSessionLink[];
+  } = { pages: [], forms: [], queryLinks: [], sessionLinks: [] };
   private projectName: string | null = null;
   private routes: readonly string[] = [];
   /** Crawled pages as the planner sees them (redacted). */
@@ -636,6 +692,37 @@ class RunExecution {
     const scans = BUDGETS[init.mode].sast;
     this.scanner =
       scans && scannerStage === undefined ? undefined : this.createScanner(scans, scannerStage);
+    const probeStage = options.stages.probes;
+    const probes = BUDGETS[init.mode].securityProbes;
+    this.probes =
+      probes && probeStage === undefined ? undefined : this.createProbeRun(probes, probeStage);
+  }
+
+  private createProbeRun(enabled: boolean, stage: RunStages['probes']): ProbeRun {
+    const authorise = this.init.prompts.authoriseProbes;
+    return new ProbeRun({
+      runId: this.init.runId,
+      mode: this.init.mode,
+      enabled,
+      stage,
+      work: this.work,
+      preAuthorised: this.init.preflight.probeOrigins,
+      ...(authorise === undefined
+        ? {}
+        : {
+            authorise: async (request, remainingMs, context) => {
+              // Front ends may be untyped: only a literal `true` authorises.
+              const answer: unknown = await authorise(request, remainingMs, context);
+              return answer === true;
+            },
+          }),
+      redactor: () => this.redactor,
+      remainingMs: () => this.remainingMs(),
+      log: (level, text, request) => {
+        this.log(level, text, undefined, request);
+      },
+      report: (draft, exchanges) => this.reportProbeFinding(draft, exchanges),
+    });
   }
 
   private createScanner(enabled: boolean, stage: RunStages['scanner']): ScannerRun {
@@ -810,6 +897,9 @@ class RunExecution {
     }
     this.init.store.setOrigins(this.init.runId, this.origins.list(), entryUrl);
     if (entryUrl !== undefined) {
+      // The OriginSet is final: attached and reused origins are asked about now, while the tests
+      // run, so the answer can arrive before PROBING.
+      this.probeOriginsFinal();
       this.work.throwIfAborted();
       await this.crawlAndRun(entryUrl);
       await this.checkVisual();
@@ -818,6 +908,155 @@ class RunExecution {
     }
     // SCANNING runs even when the app did not start: SAST and the audit need no app.
     await this.scan(entryUrl !== undefined);
+    await this.probe(entryUrl !== undefined);
+  }
+
+  // ---------------------------------------------------------------- probing
+
+  /** Hands the final OriginSet to the probe part, each origin by how the run reached it. */
+  private probeOriginsFinal(): void {
+    const probes = this.probes;
+    if (probes === undefined) return;
+    const attached: string[] = [];
+    const managed: string[] = [];
+    const reused: string[] = [];
+    const attach = this.init.preflight.attach;
+    if (attach !== undefined) {
+      const origin = normaliseOrigin(attach.origin);
+      if (this.origins.has(origin)) attached.push(origin);
+    }
+    for (const service of this.services.values()) {
+      if (service.url === null) continue;
+      let origin: string;
+      try {
+        origin = normaliseOrigin(service.url);
+      } catch {
+        continue;
+      }
+      if (!this.origins.has(origin) || attached.includes(origin)) continue;
+      // Only a service this run launched from the trusted workspace is probed without asking.
+      if (this.init.target.kind === 'managed' && service.status === 'up') {
+        if (!managed.includes(origin)) managed.push(origin);
+      } else if (service.status === 'reused' && !reused.includes(origin)) {
+        reused.push(origin);
+      }
+    }
+    probes.originsFinal({
+      runOrigins: [...this.origins.list()],
+      managed,
+      attached,
+      reused,
+      hostPins: this.hostPins ?? {},
+      // PROBING starts at the latest when only the scan and probe reserves are left.
+      answerByMs: Math.max(
+        0,
+        this.remainingMs() - this.budgets.scanReserveMs - this.budgets.probeReserveMs,
+      ),
+    });
+  }
+
+  /**
+   * PROBING (SPEC §9.7): Deep runs only, after SCANNING. The probes run within the probe
+   * sub-budget against the in-scope loopback origins, with their own login (never the tests'
+   * stored state); the browser pool stays open until they end. Quick and Standard runs and Deep
+   * runs without a probe stage have no PROBING phase.
+   */
+  private async probe(appStarted: boolean): Promise<void> {
+    const probes = this.probes;
+    if (probes?.active !== true) return;
+    this.work.throwIfAborted();
+    this.enterPhase('probing');
+    const auth = this.init.orchestrator.stages.auth;
+    const baseUrl = this.execution?.baseUrl;
+    const loginSpec =
+      baseUrl === undefined
+        ? null
+        : auth?.loginSpec === undefined
+          ? this.generatedLogin
+          : resolveLoginSpec(auth.loginSpec, baseUrl);
+    let credentials: TestCredentialSource | null = null;
+    let hasCredentials = false;
+    if (auth !== undefined && loginSpec !== null && appStarted) {
+      // The values join the redactor here; the probe browser loads them itself.
+      hasCredentials = (await raceAbort(this.loadCredentials(auth), this.work)) !== null;
+      if (hasCredentials) {
+        credentials = {
+          load: () => this.loadCredentials(auth),
+          ...(auth.credentials.persistence === undefined
+            ? {}
+            : { persistence: auth.credentials.persistence }),
+        };
+      }
+    }
+    const surface: ProbeSurface = {
+      origins: [...this.origins.list()],
+      pages: [...this.surface.pages],
+      forms: [...this.surface.forms],
+      queryLinks: [...this.surface.queryLinks],
+      sessionLinks: [...this.surface.sessionLinks],
+      routes: [...this.routes],
+      loginSpec,
+      hasCredentials,
+    };
+    await probes.probe({
+      surface,
+      appStarted,
+      phaseMs: Math.min(this.budgets.probeMs, this.remainingMs()),
+      loginSpec,
+      credentials,
+      // The pool is closed only at teardown, after PROBING.
+      pool: this.pool ?? null,
+    });
+    this.score = this.computeScore();
+    this.emit({ type: 'score_updated', score: this.score });
+    this.donePhase('probing');
+  }
+
+  /**
+   * Persists a probe finding's redacted exchanges as `http_response` evidence owned by the
+   * finding, points its observations at them, then emits and stores the finding.
+   */
+  private reportProbeFinding(
+    draft: ProbeFindingDraft,
+    exchanges: readonly ProbeExchange[],
+  ): readonly string[] {
+    let ids: string[] = [];
+    this.safely(() => {
+      ids = this.init.store.insertEvidence(
+        this.init.runId,
+        'finding',
+        draft.finding.id,
+        exchanges.map((exchange) => ({
+          kind: 'http_response',
+          pathOrJson: JSON.stringify(redactDeep(exchange, this.redactor)),
+        })),
+      );
+    });
+    const observations = draft.observations.flatMap((observation) => {
+      const evidenceIds = [
+        ...new Set(observation.exchanges.flatMap((index) => ids[index] ?? [])),
+      ].slice(0, 5);
+      return evidenceIds.length === 0 ? [] : [{ text: observation.text, evidenceIds }];
+    });
+    this.reportFinding({ ...draft.finding, observations }, draft.location);
+    return ids;
+  }
+
+  /** Keeps what the crawl captured of a page for the probes (already redacted). */
+  private captureProbeSurface(page: CrawledPage): void {
+    if (this.probes?.active !== true) return;
+    const { surface } = this;
+    if (surface.pages.length >= MAX_SURFACE_PAGES) return;
+    surface.pages.push({
+      url: page.url,
+      status: page.status,
+      title: page.title,
+      // The crawl runs without the tests' login.
+      authenticated: false,
+    });
+    surface.forms.push(...(page.forms ?? []));
+    surface.queryLinks.push(...(page.queryLinks ?? []));
+    surface.sessionLinks.push(...(page.sessionLinks ?? []));
   }
 
   // ---------------------------------------------------------------- scanning
@@ -1387,6 +1626,8 @@ class RunExecution {
           redactor: this.redactor,
           signal: crawlSignal,
           onPage,
+          // Forms and query links are captured only when the run probes.
+          ...(this.probes?.active === true ? { captureSurface: true } : {}),
         }),
         crawlSignal,
       );
@@ -2474,12 +2715,15 @@ class RunExecution {
   }
 
   /**
-   * A round starts only with this much time left: the adaptive minimum, and once the run scans,
-   * the time kept for SCANNING plus a margin (SPEC §3.1).
+   * A round starts only with this much time left: the adaptive minimum, and once the run scans or
+   * probes, the time kept for SCANNING and PROBING plus a margin (SPEC §3.1).
    */
   private adaptiveMinRemainingMs(): number {
-    if (this.scanner?.active !== true) return ADAPTIVE_MIN_REMAINING_MS;
-    return Math.max(ADAPTIVE_MIN_REMAINING_MS, this.budgets.scanReserveMs + SCAN_RESERVE_MARGIN_MS);
+    const reserve =
+      (this.scanner?.active === true ? this.budgets.scanReserveMs : 0) +
+      (this.probes?.active === true ? this.budgets.probeReserveMs : 0);
+    if (reserve === 0) return ADAPTIVE_MIN_REMAINING_MS;
+    return Math.max(ADAPTIVE_MIN_REMAINING_MS, reserve + SCAN_RESERVE_MARGIN_MS);
   }
 
   /** The admission gate, knowing every spec of the run and the project's kept ones. */
@@ -2617,6 +2861,7 @@ class RunExecution {
     const evidenceIds = this.init.store.insertEvidence(this.init.runId, 'page', id, rows);
     const errors = pageErrorCount(crawled);
     this.pages.push({ id, page, errors });
+    this.captureProbeSurface(crawled);
     this.headerPages.push({
       url: crawled.url,
       status: crawled.status,
@@ -2684,7 +2929,7 @@ class RunExecution {
               target: finding.target,
               verification: finding.verification ?? null,
             })),
-            this.scanner.summary(),
+            this.scannerSummary(),
           );
     const score = computeHealthScore({
       tests: this.results,
@@ -2692,6 +2937,13 @@ class RunExecution {
       ...(security === undefined ? {} : { security }),
     });
     return { ...score, notes: [...score.notes] };
+  }
+
+  /** The scanner summary with the probe summary inside it (`runs.scanner_json`). */
+  private scannerSummary(): ScannerSummary | undefined {
+    if (this.scanner === undefined) return undefined;
+    const summary = this.scanner.summary();
+    return this.probes === undefined ? summary : { ...summary, probes: this.probes.summary() };
   }
 
   // ---------------------------------------------------------------- finish
@@ -2738,6 +2990,8 @@ class RunExecution {
 
     // SCANNING cut short: what the scanner computed is still reported (security n/a).
     this.scanner?.finish(cancelled ? 'cancelled' : deadline ? 'deadline' : null);
+    // Probes cut short keep their findings and are `incomplete`; open questions are withdrawn.
+    this.probes?.finish(cancelled ? 'cancelled' : deadline ? 'deadline' : null);
 
     // The final score covers every recorded page, result and scanner finding, whatever ended the
     // run.
@@ -2777,7 +3031,7 @@ class RunExecution {
       ...(this.adaptive === undefined ? {} : { adaptive: { ...this.adaptive } }),
       ...(this.openapi?.summary() === undefined ? {} : { openapi: this.openapi.summary() }),
       ...(this.visual === undefined ? {} : { visual: { ...this.visual } }),
-      ...(this.scanner === undefined ? {} : { scanner: this.scanner.summary() }),
+      ...(this.scanner === undefined ? {} : { scanner: this.scannerSummary() }),
     };
     this.setPhase(terminal);
     this.emit({ type: 'phase', phase: terminal, status: 'done', elapsedMs: this.elapsed() });
@@ -2957,12 +3211,14 @@ class RunExecution {
     level: 'info' | 'warn' | 'error',
     text: string,
     openapiApproval?: OpenApiApprovalRequest,
+    probeAuthorisation?: ProbeAuthorisationRequest,
   ): void {
     this.emit({
       type: 'log',
       level,
       message: text,
       ...(openapiApproval === undefined ? {} : { openapiApproval }),
+      ...(probeAuthorisation === undefined ? {} : { probeAuthorisation }),
     });
   }
 
