@@ -35,7 +35,18 @@ export interface BrowserPoolOptions {
    * routes from the same addresses.
    */
   readonly hostPins?: Readonly<Record<string, string>>;
+  /**
+   * A probe browser (SPEC §9.7): Chromium's own connections cannot leave the probe scope. Its
+   * resolver knows only the pinned names and `localhost` (every other name is NOTFOUND), DNS
+   * prefetch is off, and every connection Chromium would open itself (preconnect, prefetch,
+   * WebRTC over TCP) goes to a proxy that does not exist, loopback included. Routed requests are
+   * unaffected: the network policy fetches them in Node.
+   */
+  readonly probeIsolation?: boolean;
 }
+
+/** An address nothing listens on; the probe browser's own connections end there. */
+export const PROBE_BROWSER_DEAD_PROXY = 'http://127.0.0.1:1';
 
 const PIN_HOST = /^[a-z0-9](?:[a-z0-9-]{0,62}\.)*[a-z0-9-]{0,63}$/i;
 
@@ -49,6 +60,28 @@ export function hostPinArgs(pins: Readonly<Record<string, string>> | undefined):
     rules.push(`MAP ${host} ${isIP(address) === 6 ? `[${address}]` : address}`);
   }
   return rules.length === 0 ? [] : [`--host-resolver-rules=${rules.join(', ')}`];
+}
+
+/** Chromium arguments of a probe browser (`probeIsolation`), host pins included. */
+export function probeBrowserArgs(pins: Readonly<Record<string, string>> | undefined): string[] {
+  const rules: string[] = [];
+  for (const [host, address] of Object.entries(pins ?? {})) {
+    if (!PIN_HOST.test(host) || isIP(address) === 0) {
+      throw new Error(`not a host pin: ${host} -> ${address}`);
+    }
+    rules.push(`MAP ${host} ${isIP(address) === 6 ? `[${address}]` : address}`);
+  }
+  rules.push('MAP * ~NOTFOUND', 'EXCLUDE localhost');
+  return [
+    `--host-resolver-rules=${rules.join(', ')}`,
+    '--dns-prefetch-disable',
+    '--disable-features=NetworkPrediction,Prerender2,NoStatePrefetch,PreconnectToSearch',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+    `--proxy-server=${PROBE_BROWSER_DEAD_PROXY}`,
+    // Removes Chromium's implicit proxy bypass of loopback hosts.
+    '--proxy-bypass-list=<-loopback>',
+  ];
 }
 
 /** Playwright's storage state object (cookies and origin storage), as a context reports it. */
@@ -249,7 +282,8 @@ export function defaultWorkerCount(cpus: number): number {
 export async function createBrowserPool(opts: BrowserPoolOptions): Promise<BrowserPool> {
   if (opts.signal.aborted) throw new CancelledError();
   const workers = Math.max(1, Math.floor(opts.workers));
-  const args = hostPinArgs(opts.hostPins);
+  const args =
+    opts.probeIsolation === true ? probeBrowserArgs(opts.hostPins) : hostPinArgs(opts.hostPins);
   const browser = await chromium.launch({
     headless: opts.headless,
     ...(args.length === 0 ? {} : { args }),
