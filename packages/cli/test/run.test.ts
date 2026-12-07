@@ -24,6 +24,7 @@ import {
   type RunCommandOptions,
   type RunStages,
 } from '@verdict/cli';
+import { withProbeStages } from './fixtures/probe-stages.js';
 
 type BrowserStage = RunStages['browser'];
 type CrawledPage = Parameters<BrowserStage['buildSmokeSpecs']>[0][number];
@@ -325,6 +326,129 @@ function options(overrides: Partial<RunCommandOptions>): RunCommandOptions {
     ...overrides,
   };
 }
+
+describe('verdict run: probe authorisation', () => {
+  const origin = 'http://127.0.0.1:4100';
+
+  async function attachWithProbes(overrides: Partial<RunCommandOptions>, answer: string) {
+    const out = capture();
+    const err = capture();
+    const ask = vi.fn<(question: string) => Promise<string>>().mockResolvedValue(answer);
+    const code = await runCommand(
+      options({ attach: origin, mode: 'deep', noLlm: true, ...overrides }),
+      {
+        stdout: out.stream,
+        stderr: err.stream,
+        ask,
+        engine: { stages: withProbeStages(stages()) },
+      },
+    );
+    expect(code, err.text()).toBe(0);
+    return { ask, stdout: out.text(), stderr: err.text() };
+  }
+
+  it.each([
+    'http://localhost/private-flag-value?token=hidden',
+    'http://user:private-flag-value@localhost:4100',
+    'HTTP://PRIVATE-FLAG-VALUE.EXAMPLE:80/',
+  ])('returns exit 2 for invalid or non-loopback probe origin %s', async (invalid) => {
+    const out = capture();
+    const err = capture();
+    expect(
+      await runCommand(options({ attach: origin, allowProbes: [origin, invalid] }), {
+        stdout: out.stream,
+        stderr: err.stream,
+      }),
+    ).toBe(2);
+    expect(err.text()).toContain('--allow-probes takes a plain loopback http(s) origin');
+    expect(err.text()).not.toContain(invalid);
+    expect(err.text()).not.toContain('token=hidden');
+    expect(err.text()).not.toContain('user:private-flag-value@');
+    expect(out.text()).toBe('');
+  });
+
+  it('forwards canonical flag origins without prompting', async () => {
+    const { ask, stdout, stderr } = await attachWithProbes(
+      { allowProbes: ['https://LOCALHOST:443/', 'HTTP://127.0.0.1:4100/'] },
+      '',
+    );
+    expect(ask).not.toHaveBeenCalled();
+    expect(parse(stdout).at(-1)).toMatchObject({
+      type: 'run_finished',
+      summary: {
+        scanner: {
+          probes: {
+            origins: [
+              { origin, status: 'pre_authorised' },
+              { origin: 'https://localhost', status: 'not_in_origin_set' },
+            ],
+          },
+        },
+      },
+    });
+    expect(stderr).not.toContain('security probes not run');
+  });
+
+  it('asks in a TTY despite --yes and prints the probe summary', async () => {
+    const { ask, stdout, stderr } = await attachWithProbes(
+      { json: false, yes: true, allowProbes: ['http://127.0.0.1:4200'] },
+      'y',
+    );
+    expect(ask).toHaveBeenCalledTimes(1);
+    const question = ask.mock.calls[0]?.[0];
+    expect(question).toContain(`Allow active security probes against ${origin}`);
+    expect(question).toContain('20 failed logins using a synthetic @example.invalid user');
+    expect(question).toContain('[y/N]');
+    expect(stdout.split('\n')).toContain('  probes: completed, 2/150 requests used, 0 finding(s)');
+    expect(stderr).not.toContain('security probes not run');
+  });
+
+  it('defaults a blank TTY answer to no', async () => {
+    const { ask, stdout } = await attachWithProbes({}, '');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(parse(stdout).at(-1)).toMatchObject({
+      summary: { scanner: { probes: { origins: [{ origin, status: 'declined' }] } } },
+    });
+  });
+
+  it('declines without a TTY even with --yes and --reuse-unidentified', async () => {
+    const reused = 'http://localhost:5173';
+    const out = capture();
+    const err = capture();
+    const reuseAnswers: string[] = [];
+    const code = await runCommand(
+      options({
+        path: root,
+        mode: 'deep',
+        trustWorkspace: true,
+        yes: true,
+        reuseUnidentified: ['port=5173'],
+        noLlm: true,
+      }),
+      {
+        stdout: out.stream,
+        stderr: err.stream,
+        engine: { stages: withProbeStages(unidentifiedListenerStages(reuseAnswers)) },
+      },
+    );
+    expect(code, err.text()).toBe(0);
+    expect(reuseAnswers).toContain('reuse-listener:true');
+    expect(parse(out.text()).at(-1)).toMatchObject({
+      summary: {
+        scanner: {
+          probes: {
+            status: 'not_run',
+            reason: 'not_authorised',
+            origins: [{ origin: reused, status: 'declined' }],
+          },
+        },
+      },
+    });
+    expect(err.text().split('\n')).toContain(
+      `verdict: warning: security probes not run for ${reused} (not_authorised); run again with --allow-probes ${reused}`,
+    );
+  });
+});
 
 describe('verdict run: dependency audit', () => {
   const registry = 'https://audit.example.test:443';
