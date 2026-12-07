@@ -1,12 +1,12 @@
 import { useId } from 'react';
 import type { AuditStatus, AuditSummary } from '../engine/audit-types';
 import { ViewTransition } from '../motion/ViewTransition';
-import { type AuditBlockState, type SecurityRow, fixed2, impactText } from '../ui/security';
+import { type AuditBlockState, type FindingsLoad, type SecurityRow } from '../ui/security';
 import { Button } from './Button';
 import { SeverityLabel } from './FindingBadges';
 import { DashIcon, PackageIcon, WarningIcon } from './icons';
 import { Panel } from './primitives';
-import { TargetLine } from './SecurityFindingList';
+import { TargetLine, shareCell } from './SecurityFindingList';
 
 const ADVISORY_COLUMNS = 'grid grid-cols-[92px_minmax(0,1fr)_120px_52px] items-center gap-x-3.5';
 
@@ -69,30 +69,35 @@ function sourceWords(status: AuditStatus): string {
   }
 }
 
-function lockfileLine(status: AuditStatus | undefined): string | null {
-  if (status === undefined || status.lockfile === null) {
-    return null;
+/** What the advisory table says when it has no rows: only a consistent, loaded result is "none". */
+function emptyAdvisories(load: FindingsLoad, reported: number | undefined): string {
+  if (load.status === 'loading') {
+    return 'Loading the stored advisories…';
   }
-  return status.packageCount === undefined
-    ? `packages from ${status.lockfile}`
-    : `${status.packageCount.toLocaleString('en-US')} packages from ${status.lockfile}`;
+  if (load.status === 'error') {
+    return 'The stored advisories could not be read.';
+  }
+  if (reported !== undefined && reported > 0) {
+    return `The audit reported ${reported.toLocaleString('en-US')} ${reported === 1 ? 'advisory' : 'advisories'}, but none is among the stored findings.`;
+  }
+  return 'No advisories above info level.';
 }
 
+/** A completed audit: only what this run recorded (command, registry, advisories). */
 function Ran({
   state,
   audit,
-  status,
   advisories,
+  load,
 }: {
   state: AuditBlockState;
   audit: AuditSummary | undefined;
-  status: AuditStatus | undefined;
   advisories: readonly SecurityRow[];
+  load: FindingsLoad;
 }) {
   const meta = [
     state.command,
     audit?.registryOrigin === undefined ? null : `to ${audit.registryOrigin}`,
-    lockfileLine(status),
   ].filter((part): part is string => part !== null);
   return (
     <div>
@@ -114,34 +119,40 @@ function Ran({
         <span className="text-right">Score</span>
       </div>
       {advisories.length === 0 ? (
-        <p className="px-4 py-4 text-small text-text-3">No advisories above info level.</p>
+        <p
+          className="px-4 py-4 text-small text-text-3"
+          role={load.status === 'error' ? 'alert' : undefined}
+        >
+          {emptyAdvisories(load, audit?.advisories)}
+        </p>
       ) : (
         <ul>
-          {advisories.map((row) => (
-            <li
-              key={row.id}
-              className={`${ADVISORY_COLUMNS} border-b border-line px-4 py-[9px] last:border-b-0`}
-            >
-              <SeverityLabel severity={row.severity} />
-              <span className="min-w-0">
-                <span className="block truncate text-text">{row.title}</span>
-                <span className="mt-0.5 block">
-                  <TargetLine row={row} />
-                </span>
-              </span>
-              <span className="truncate font-mono text-mono text-text-2">
-                {row.info?.fixedIn ?? '–'}
-              </span>
-              <span
-                className={`text-right font-mono text-mono tabular-nums ${row.impact > 0 ? 'text-text' : 'text-text-3'}`}
-                aria-label={
-                  row.impact > 0 ? `lowers security by ${fixed2(row.impact)}` : 'not counted'
-                }
+          {advisories.map((row) => {
+            const cell = shareCell(row.share);
+            return (
+              <li
+                key={row.id}
+                className={`${ADVISORY_COLUMNS} border-b border-line px-4 py-[9px] last:border-b-0`}
               >
-                {row.impact > 0 ? impactText(row.impact) : '—'}
-              </span>
-            </li>
-          ))}
+                <SeverityLabel severity={row.severity} />
+                <span className="min-w-0">
+                  <span className="block truncate text-text">{row.title}</span>
+                  <span className="mt-0.5 block">
+                    <TargetLine row={row} />
+                  </span>
+                </span>
+                <span className="truncate font-mono text-mono text-text-2">
+                  {row.info?.fixedIn ?? '–'}
+                </span>
+                <span
+                  className={`text-right font-mono text-mono tabular-nums ${cell.charged ? 'text-text' : 'text-text-3'}`}
+                  aria-label={cell.label}
+                >
+                  {cell.text}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
       <p className="border-t border-line px-4 py-3 text-small text-text-3">
@@ -163,14 +174,17 @@ export function DependencyAuditBlock({
   audit,
   status,
   advisories,
+  load = { status: 'ready' },
   onConsent,
   className,
 }: {
   state: AuditBlockState;
   audit: AuditSummary | undefined;
-  /** The project's audit status, for the registry comparison and the package count. */
+  /** The project's audit status now, for the registry comparison of the changed state. */
   status?: AuditStatus | undefined;
   advisories: readonly SecurityRow[];
+  /** Whether the stored findings (and so the advisories) are loaded. */
+  load?: FindingsLoad | undefined;
   /** Opens the consent dialog; absent when the project folder is not known here. */
   onConsent?: (() => void) | undefined;
   className?: string;
@@ -190,7 +204,7 @@ export function DependencyAuditBlock({
     >
       <ViewTransition viewKey={state.kind}>
         {state.kind === 'ran' ? (
-          <Ran state={state} audit={audit} status={status} advisories={advisories} />
+          <Ran state={state} audit={audit} advisories={advisories} load={load} />
         ) : (
           <div className="flex gap-4 px-4 py-4" data-audit-state={state.kind}>
             <IconTile state={state} />
