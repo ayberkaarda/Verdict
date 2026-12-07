@@ -7,6 +7,8 @@
 // spawn: nothing is spawned without consent, after a registry change, in Quick, or for an
 // untrusted attached folder.
 import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { RunEvent, RunSummary } from '@verdict/shared';
@@ -200,6 +202,33 @@ async function run(options: RunOptions = {}): Promise<{ summary: RunSummary; eve
   );
   const summary = await handle.done;
   return { summary, events };
+}
+
+/** A loopback stand-in for a package registry that counts the requests it receives. */
+async function startRegistry(): Promise<{
+  origin: string;
+  readonly requests: number;
+  close: () => Promise<void>;
+}> {
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests += 1;
+    response.writeHead(500).end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    origin: `http://127.0.0.1:${String(port)}`,
+    get requests() {
+      return requests;
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      }),
+  };
 }
 
 function storedScanner(runId: string): unknown {
@@ -425,6 +454,35 @@ describe('RunOrchestrator: dependency audit spawn', () => {
     const { summary } = await run({ scanner: stage });
     expect(spawned).toHaveLength(0);
     expect(summary.scanner?.audit).toMatchObject({ status: 'not_run', reason: 'registry_changed' });
+  });
+
+  it('sends no registry request when the registry moved to another origin after the consent', async () => {
+    // Two local registries: the consented one and the one the project now points at. Neither
+    // may receive anything, and no audit command is spawned.
+    const consented = await startRegistry();
+    const moved = await startRegistry();
+    try {
+      const store = new AuditConsentStore(new DbSettingsStore(db));
+      const root = (await PathPolicy.create(project.root)).root;
+      writeFileSync(join(project.root, '.npmrc'), `registry=${consented.origin}/\n`);
+      store.grant({
+        projectPath: root,
+        registryOrigin: parseAuditRegistryOrigin(consented.origin),
+        packageManager: 'pnpm',
+      });
+      writeFileSync(join(project.root, '.npmrc'), `registry=${moved.origin}/\n`);
+      const { stage, spawned } = auditing(store);
+      const { summary } = await run({ scanner: stage });
+      expect(summary.scanner?.audit).toMatchObject({
+        status: 'not_run',
+        reason: 'registry_changed',
+      });
+      expect(spawned).toHaveLength(0);
+      expect(consented.requests).toBe(0);
+      expect(moved.requests).toBe(0);
+    } finally {
+      await Promise.all([consented.close(), moved.close()]);
+    }
   });
 
   it('spawns nothing in Quick, even with a consent', async () => {
