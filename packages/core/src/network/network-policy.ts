@@ -1,6 +1,7 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
 import type { LookupAddress } from 'node:dns';
 import { isIP } from 'node:net';
+import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from 'node:zlib';
 import { Agent, request as undiciRequest } from 'undici';
 import {
   request as playwrightRequest,
@@ -23,7 +24,7 @@ import {
   type BlockedRequest,
 } from './blocked-request.js';
 import { destinationOrigin, type OriginSet } from './origin-set.js';
-import { documentHardeningScript, withoutSpeculationRules } from './document-hardening.js';
+import { documentHardeningScript, hardenDocumentBody } from './document-hardening.js';
 import { cookieHeader, parseSetCookie } from './set-cookie.js';
 
 // NetworkPolicy (SPEC §4.4), browser side. Every request of a test context goes through one
@@ -239,6 +240,42 @@ const DECODED_FRAMING_HEADERS = new Set([
   'content-length',
   'transfer-encoding',
 ]);
+
+/**
+ * A buffered body without its `Content-Encoding` (decompressed up to `maxBytes`); null when it
+ * cannot be decoded, so the document is not served unread.
+ */
+function decodeContent(
+  body: Buffer,
+  encoding: string | undefined,
+  maxBytes: number,
+): Buffer | null {
+  const name = (encoding ?? '').trim().toLowerCase();
+  const options = { maxOutputLength: Math.max(maxBytes, 1) };
+  try {
+    switch (name) {
+      case '':
+      case 'identity':
+        return body;
+      case 'gzip':
+      case 'x-gzip':
+        return gunzipSync(body, options);
+      case 'deflate':
+        try {
+          return inflateSync(body, options);
+        } catch {
+          // Some servers send raw deflate without the zlib wrapper, as browsers accept.
+          return inflateRawSync(body, options);
+        }
+      case 'br':
+        return brotliDecompressSync(body, options);
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
 
 /** HTML or XHTML, or no declared type (the browser may sniff it as HTML). */
 function isMarkup(contentType: string | undefined): boolean {
@@ -696,18 +733,23 @@ export async function installNetworkPolicy(
           csp === undefined ? WORKER_CSP : `${csp}, ${WORKER_CSP}`;
       }
       let rewritten: Buffer | null = null;
-      const encoded = (headers['content-encoding'] ?? 'identity').trim().toLowerCase();
-      // An origin response's body() is decoded; a buffered one is rewritten only when plain.
-      if (
-        isDocument &&
-        isMarkup(headers['content-type']) &&
-        (result.kind === 'origin' || encoded === 'identity' || encoded === '')
-      ) {
-        const body = result.kind === 'origin' ? await result.response.body() : result.body;
-        // Latin-1 keeps every byte; the rewrite only touches ASCII.
-        const text = body.toString('latin1');
-        const safe = withoutSpeculationRules(text);
-        if (safe !== text) rewritten = Buffer.from(safe, 'latin1');
+      if (isDocument && isMarkup(headers['content-type'])) {
+        // An origin response's body() is decoded; a buffered one may still carry its encoding.
+        const body =
+          result.kind === 'origin'
+            ? await result.response.body()
+            : decodeContent(result.body, headers['content-encoding'], maxResponseBytes);
+        if (body === null) {
+          await route.abort('failed');
+          return;
+        }
+        const hardened = hardenDocumentBody(body, headers['content-type']);
+        if (hardened.kind === 'rewritten') {
+          rewritten = hardened.body;
+          if (hardened.contentType !== undefined) headers['content-type'] = hardened.contentType;
+        } else if (result.kind === 'buffered' && body !== result.body) {
+          rewritten = body;
+        }
       }
       if (
         originHeader !== undefined &&
