@@ -49,6 +49,7 @@ export const findingMapper = defineMapper(FindingSchema, {
     groupKey: f.groupKey,
     ruleId: f.ruleId,
     target: f.target,
+    verification: f.verification ?? null,
   }),
   fromRow: (r: FindingRow) => ({
     id: r.id,
@@ -71,5 +72,7 @@ export const findingMapper = defineMapper(FindingSchema, {
     groupKey: r.groupKey,
     ruleId: r.ruleId,
     target: r.target,
+    // SQL NULL reads back as absent, so findings of other sources keep their shape.
+    verification: r.verification ?? undefined,
   }),
 });
