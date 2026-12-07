@@ -51,6 +51,8 @@ export interface DemoBackendOptions {
    * run). Default: confirmed. `false` cancels like the native dialog: nothing is authorised.
    */
   confirmProbes?: (origins: readonly string[], runId: string | null) => boolean;
+  /** Node.js is missing on this computer: managed starts are refused `node_missing`. */
+  nodeMissing?: () => boolean;
 }
 
 /** What SCANNING reports for a demo run: none in Quick, no folder to audit when attached. */
@@ -160,6 +162,13 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
           ok: false,
           code: 'workspace_untrusted',
           message: 'Managed launch needs a trusted folder.',
+        });
+      }
+      if (params.target.kind === 'managed' && options.nodeMissing?.() === true) {
+        return Promise.resolve({
+          ok: false,
+          code: 'node_missing',
+          message: 'Managed launch needs Node.js on this computer; none was found.',
         });
       }
       const runId = String(nextRun);
