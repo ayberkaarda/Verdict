@@ -186,6 +186,54 @@ export function redactProbeText(
 
 const EXCHANGE_HEADERS: ReadonlySet<string> = new Set(PROBE_EXCHANGE_HEADERS);
 
+/** Replaces a URL component that holds a secret, as written or percent-decoded. */
+const URL_MASK = 'REDACTED';
+
+/** Whether `text`, as written or percent-decoded (`+` as a space), holds a value the redactor masks. */
+function hidesSecret(text: string, redactor: Redactor): boolean {
+  if (text === '') return false;
+  if (redactor.redact(text) !== text) return true;
+  try {
+    const decoded = decodeURIComponent(text.replace(/\+/g, ' '));
+    return decoded !== text && redactor.redact(decoded) !== decoded;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The URL with every path segment, query name or value and fragment that holds a secret (also
+ * percent-encoded) replaced, and credentials dropped. Literal redaction alone misses an encoded
+ * secret. A secret that spans components leaves only the origin.
+ */
+export function redactUrlComponents(input: string, redactor: Redactor): string {
+  const url = URL.parse(input);
+  if (url === null) return input;
+  url.username = '';
+  url.password = '';
+  url.pathname = url.pathname
+    .split('/')
+    .map((segment) => (hidesSecret(segment, redactor) ? URL_MASK : segment))
+    .join('/');
+  if (url.search.length > 1) {
+    url.search = url.search
+      .slice(1)
+      .split('&')
+      .map((pair) => {
+        const at = pair.indexOf('=');
+        const name = at < 0 ? pair : pair.slice(0, at);
+        const shownName = hidesSecret(name, redactor) ? URL_MASK : name;
+        if (at < 0) return shownName;
+        const value = pair.slice(at + 1);
+        return `${shownName}=${hidesSecret(value, redactor) ? URL_MASK : value}`;
+      })
+      .join('&');
+  }
+  if (url.hash.length > 1 && hidesSecret(url.hash.slice(1), redactor)) url.hash = URL_MASK;
+  const href = url.href;
+  return hidesSecret(href.slice(url.origin.length), redactor) ? `${url.origin}/${URL_MASK}` : href;
+}
+
 /**
  * The only way to build a `ProbeExchange`: the URL, the allowlisted header values and the body
  * excerpt are redacted and capped. Called by the probe client and browser.
@@ -206,7 +254,11 @@ export function createProbeExchange(input: ProbeExchangeInput, redactor: Redacto
     kind: 'probe_exchange',
     probe: input.probe,
     method: input.method,
-    url: redactProbeText(input.url, redactor, PROBE_LIMITS.exchangeUrlChars),
+    url: redactProbeText(
+      redactUrlComponents(input.url, redactor),
+      redactor,
+      PROBE_LIMITS.exchangeUrlChars,
+    ),
     status: input.status,
     headers,
     bodyExcerpt: body.text,
