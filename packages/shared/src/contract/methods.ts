@@ -228,12 +228,42 @@ export const ContractFindingCategorySchema = z.enum([
   'flaky',
   'a11y',
   'visual',
+  'security',
 ]);
 export const ContractPatchStatusSchema = z.enum(['applies', 'does_not_apply', 'rejected', 'none']);
 export const ContractSpecOriginSchema = z.enum(['smoke', 'openapi', 'llm', 'adaptive']);
 export const ContractSpecStatusSchema = z.enum(['active', 'kept', 'retired']);
 export const ContractSpecRevisionReasonSchema = z.enum(['created', 'heal_approved', 'edited']);
 export const ContractAxeStatusSchema = z.enum(['ok', 'failed', 'skipped']);
+export const ContractFindingVerificationSchema = z.enum([
+  'deterministic',
+  'llm_confirmed',
+  'llm_rejected',
+  'unverified',
+]);
+export const ContractScannerStatusSchema = z.enum(['completed', 'incomplete', 'not_run']);
+export const ContractScannerNotRunReasonSchema = z.enum([
+  'quick_mode',
+  'no_project_folder',
+  'app_not_started',
+  'cancelled',
+  'deadline',
+]);
+export const ContractAuditStatusSchema = z.enum(['completed', 'not_run', 'failed']);
+export const ContractAuditNotRunReasonSchema = z.enum([
+  'no_consent',
+  'registry_changed',
+  'registry_unresolved',
+  'untrusted',
+  'no_project_folder',
+  'no_lockfile',
+  'unsupported_package_manager',
+  'quick_mode',
+  'cancelled',
+  'deadline',
+  'timeout',
+]);
+export const ContractAuditPackageManagerSchema = z.enum(['npm', 'pnpm', 'yarn', 'bun']);
 
 const HistoryCount = z.int().nonnegative();
 const HistoryEpoch = z.int().nonnegative();
@@ -295,6 +325,134 @@ export const RunListItemSchema = z.object({
 /** `runs.list` paging: newest first; `nextCursor` is null on the last page. */
 export const RunListCursorSchema = z.string().regex(/^\d{1,16}:[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 
+// Scanner (SPEC §4.7, §6, §7): what the SCANNING phase did, stored in `runs.scanner_json` and
+// carried by the run summary. A `not_run` part always names its reason.
+
+function reasonWhenNotRun(
+  value: { status: string; reason?: string | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.status === 'not_run' && value.reason === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'a part that did not run names its reason',
+      path: ['reason'],
+    });
+  }
+}
+
+/** The SAST walk over the project folder. */
+export const SastSummarySchema = z
+  .object({
+    status: ContractScannerStatusSchema,
+    /** Required when `not_run` (`no_project_folder`, `quick_mode`); may explain `incomplete`. */
+    reason: ContractScannerNotRunReasonSchema.optional(),
+    /** Files parsed or searched by at least one rule. */
+    filesScanned: HistoryCount,
+    /** Files left out: over the per-file size cap, unreadable, or beyond a walk limit. */
+    filesSkipped: HistoryCount,
+    /** The walk stopped at the file-count or total-byte cap (status is then `incomplete`). */
+    limitHit: z.enum(['files', 'bytes']).optional(),
+  })
+  .superRefine(reasonWhenNotRun);
+
+/** The response-header rules over the crawled main documents. */
+export const HeaderScanSummarySchema = z
+  .object({
+    status: ContractScannerStatusSchema,
+    /** Required when `not_run` (`app_not_started`, `quick_mode`). */
+    reason: ContractScannerNotRunReasonSchema.optional(),
+  })
+  .superRefine(reasonWhenNotRun);
+
+/** Outcome of LLM verification over low-confidence candidates. */
+export const VerificationCountsSchema = z.object({
+  /** `llm_confirmed` findings (only those at confidence >= 0.8 count toward the score). */
+  confirmed: HistoryCount,
+  /** `llm_rejected` findings: kept, never counted. */
+  rejected: HistoryCount,
+  /** Candidates no call settled (no model, no calls left, uncertain, parse failure). */
+  unverified: HistoryCount,
+});
+
+/** The dependency audit. */
+export const AuditSummarySchema = z
+  .object({
+    status: ContractAuditStatusSchema,
+    /** Required when `not_run`. */
+    reason: ContractAuditNotRunReasonSchema.optional(),
+    packageManager: ContractAuditPackageManagerSchema.optional(),
+    /** The consented registry origin the audit ran (or would run) against. */
+    registryOrigin: z.string().optional(),
+    /** Advisories reported (after dropping `info`); present when `completed`. */
+    advisories: HistoryCount.optional(),
+    /** Short redacted reason of a `failed` audit. */
+    message: z.string().max(300).optional(),
+  })
+  .superRefine(reasonWhenNotRun);
+
+/** The scanner as a whole; the security sub-score is computed only when `completed`. */
+export const ScannerSummarySchema = z
+  .object({
+    status: ContractScannerStatusSchema,
+    /** Required when `not_run` (`quick_mode`); may explain `incomplete` (`deadline`, `cancelled`). */
+    reason: ContractScannerNotRunReasonSchema.optional(),
+    sast: SastSummarySchema,
+    headers: HeaderScanSummarySchema,
+    verification: VerificationCountsSchema,
+    audit: AuditSummarySchema,
+  })
+  .superRefine(reasonWhenNotRun);
+export type SastSummary = z.infer<typeof SastSummarySchema>;
+export type HeaderScanSummary = z.infer<typeof HeaderScanSummarySchema>;
+export type VerificationCounts = z.infer<typeof VerificationCountsSchema>;
+export type AuditSummary = z.infer<typeof AuditSummarySchema>;
+export type ScannerSummary = z.infer<typeof ScannerSummarySchema>;
+
+/** Where the audit registry came from (SPEC §11.3): env > project `.npmrc`/`.yarnrc` > user `.npmrc` > default. */
+export const AuditRegistrySourceSchema = z.enum([
+  'env',
+  'project_npmrc',
+  'project_yarnrc',
+  'user_npmrc',
+  'default',
+]);
+export type AuditRegistrySource = z.infer<typeof AuditRegistrySourceSchema>;
+
+/** What the dependency-audit consent dialog shows for a project folder. */
+export const AuditStatusInfoSchema = z.object({
+  /** The canonical folder; `engine.audit.consent.grant` sends it back unchanged. */
+  canonicalPath: z.string(),
+  /** The workspace is trusted; an untrusted folder is never audited. */
+  trusted: z.boolean(),
+  packageManager: ContractAuditPackageManagerSchema.nullable(),
+  /** Lockfile relative to the workspace root with `/` separators; null when there is none. */
+  lockfile: z.string().nullable(),
+  /** The package manager and lockfile can be audited (not Yarn Berry, not bun, lockfile present). */
+  supported: z.boolean(),
+  /** The registry the audit would contact; null when it could not be resolved. */
+  registry: z.object({ origin: z.string(), source: AuditRegistrySourceSchema }).nullable(),
+  /** Why the registry could not be resolved (redacted); null when it was. */
+  unresolvedReason: z.string().nullable(),
+  /** The stored consent for this folder, whatever its origin. */
+  consent: z.object({ registryOrigin: z.string(), grantedAt: HistoryEpoch }).nullable(),
+  /** A stored consent exists for exactly the resolved registry origin. */
+  consented: z.boolean(),
+  /** What the dialog asks the user to agree to; empty when no registry was resolved. */
+  consentText: z.string(),
+});
+export type AuditStatusInfo = z.infer<typeof AuditStatusInfoSchema>;
+
+/** One stored dependency-audit consent (settings key `security.auditConsents`). */
+export const AuditConsentInfoSchema = z.object({
+  /** Canonical project folder. */
+  projectPath: z.string(),
+  registryOrigin: z.string(),
+  packageManager: ContractAuditPackageManagerSchema,
+  grantedAt: HistoryEpoch,
+});
+export type AuditConsentInfo = z.infer<typeof AuditConsentInfoSchema>;
+
 /** A crawled page of a run. */
 export const RunPageInfoSchema = z.object({
   id: z.string(),
@@ -344,6 +502,8 @@ export const RunDetailSchema = z.object({
   pages: z.array(RunPageInfoSchema),
   results: z.array(RunResultInfoSchema),
   findingsBySource: z.partialRecord(ContractFindingSourceSchema, HistoryCount),
+  /** What SCANNING did; null for runs that stored none (older runs), absent from older engines. */
+  scanner: ScannerSummarySchema.nullable().optional(),
 });
 
 export const FindingObservationSchema = z.object({
@@ -373,6 +533,8 @@ export const FindingInfoSchema = z.object({
   files: z.array(z.string()),
   ruleId: z.string().nullable(),
   target: z.string().nullable(),
+  /** Scanner and probe findings: how the finding was confirmed; null or absent otherwise. */
+  verification: ContractFindingVerificationSchema.nullable().optional(),
   /** The spec of the owning result, when there is one. */
   specSlug: z.string().nullable(),
   /** The owning page, when there is one. */
@@ -616,6 +778,8 @@ export const RunExportSchema = z.object({
     partial: z.boolean(),
     score: z.json(),
     metrics: z.json(),
+    /** What SCANNING did; absent from older exports. */
+    scanner: ScannerSummarySchema.nullable().optional(),
   }),
   pages: z.array(
     z.object({
@@ -689,6 +853,7 @@ export const RunExportSchema = z.object({
       groupKey: z.string(),
       ruleId: z.string().nullable(),
       target: z.string().nullable(),
+      verification: ContractFindingVerificationSchema.nullable().optional(),
     }),
   ),
   evidence: z.array(
@@ -760,6 +925,7 @@ export const VisualImageSchema = z.object({
 export type VisualImage = z.infer<typeof VisualImageSchema>;
 
 const ProfileRef = z.strictObject({ profileId: ProfileIdParam });
+const FolderParam = z.string().min(1).max(4096);
 const ProfileModelRef = z.strictObject({ profileId: ProfileIdParam, model: ModelName });
 const OriginRef = z.strictObject({ origin: OriginParam });
 
@@ -916,6 +1082,41 @@ export const contract = Object.freeze({
       lockfileHash: z.string().max(200).nullable(),
     }),
     result: WorkspaceTrustStatusSchema,
+    exposure: 'renderer',
+  }),
+  /**
+   * The dependency audit of a project folder (SPEC §4.4, §11.3): package manager, lockfile, the
+   * resolved registry and whether it is consented. Reads files only; contacts nothing.
+   */
+  'engine.audit.status': defineMethod('engine.audit.status', {
+    params: z.strictObject({ path: FolderParam }),
+    result: AuditStatusInfoSchema,
+    exposure: 'renderer',
+  }),
+  /**
+   * Records consent to audit the folder against exactly `registryOrigin`. Nothing is recorded
+   * when the folder is untrusted, `path` no longer resolves to `canonicalPath`, or the freshly
+   * resolved registry differs; the fresh status is returned either way.
+   */
+  'engine.audit.consent.grant': defineMethod('engine.audit.consent.grant', {
+    params: z.strictObject({
+      path: FolderParam,
+      canonicalPath: FolderParam,
+      registryOrigin: OriginParam,
+    }),
+    result: AuditStatusInfoSchema,
+    exposure: 'renderer',
+  }),
+  /** Forgets the folder's audit consent; later runs report the audit as `not_run`. */
+  'engine.audit.consent.revoke': defineMethod('engine.audit.consent.revoke', {
+    params: z.strictObject({ path: FolderParam }),
+    result: z.object({ revoked: z.boolean() }),
+    exposure: 'renderer',
+  }),
+  /** Every stored audit consent, for the Settings list. */
+  'engine.audit.consents.list': defineMethod('engine.audit.consents.list', {
+    params: z.strictObject({}),
+    result: z.object({ consents: z.array(AuditConsentInfoSchema) }),
     exposure: 'renderer',
   }),
   /** Built-in profiles first, then custom ones. */
