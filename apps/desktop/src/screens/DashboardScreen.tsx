@@ -151,10 +151,17 @@ export function DashboardScreen() {
     }
   };
 
-  // Ctrl+Enter runs Verdict from anywhere on the Dashboard.
+  // Ctrl+Enter runs Verdict from anywhere on the Dashboard, unless a dialog holds the keyboard
+  // (the trust prompt or the dependency-audit consent).
+  const auditOpen = useAuditConsent((state) => state.open);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && trust?.open !== true) {
+      if (
+        event.key === 'Enter' &&
+        (event.ctrlKey || event.metaKey) &&
+        trust?.open !== true &&
+        !auditOpen
+      ) {
         event.preventDefault();
         void runManaged();
       }
@@ -163,7 +170,7 @@ export function DashboardScreen() {
     return () => {
       document.removeEventListener('keydown', onKey);
     };
-  }, [runManaged, trust?.open]);
+  }, [runManaged, trust?.open, auditOpen]);
 
   const pickFolder = async () => {
     setError(null);
@@ -361,7 +368,9 @@ function AuditOptIn({ path, name }: { path: string; name: string }) {
   const version = useAuditConsent((state) => state.version);
   const ask = useAuditConsent((state) => state.ask);
   const [status] = useResource(`audit:${path}:${String(version)}`, () => backend.auditStatus(path));
-  const info = status.data;
+  // Only an answer for this folder and consent version is shown: never the previous project's
+  // while a new one loads, and never a cached answer after a failed refresh.
+  const info = status.status === 'ready' ? status.data : undefined;
   const open = () => {
     void ask(backend, path, name);
   };
@@ -385,7 +394,8 @@ function AuditOptIn({ path, name }: { path: string; name: string }) {
       action = 'Enable dependency audit…';
     }
   } else if (status.status === 'error') {
-    text = 'The dependency audit status could not be read';
+    tone = 'warn';
+    text = `The dependency audit status could not be read: ${status.message}`;
   }
   const Icon = tone === 'passed' ? CheckIcon : tone === 'warn' ? WarningIcon : DashIcon;
   return (
