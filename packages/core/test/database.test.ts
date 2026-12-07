@@ -139,6 +139,99 @@ describe('DatabaseService', () => {
     }
   });
 
+  it('upgrades a 0004 database to the scanner schema and keeps findings, indexes and triggers', () => {
+    const before = join(dir, 'migrations-0004');
+    cpSync(MIGRATIONS_FOLDER, before, { recursive: true });
+    const index = journal.entries.findIndex((entry) => entry.tag === '0005_scanner');
+    expect(index).toBeGreaterThan(0);
+    writeFileSync(
+      join(before, 'meta', '_journal.json'),
+      JSON.stringify({ ...journal, entries: journal.entries.slice(0, index) }),
+    );
+    const filePath = join(dir, 'verdict.db');
+    const old = createDatabase({ filePath, migrationsFolder: before });
+    old.sqlite
+      .prepare(
+        `insert into runs (id, project_id, target_json, origins_json, mode, status, phase,
+           started_at, partial) values (?, null, '{}', '[]', 'quick', 'completed', 'done', 1, 0)`,
+      )
+      .run(run.id);
+    old.sqlite
+      .prepare(
+        `insert into findings (id, run_id, source, severity, confidence, category, title,
+           observations_json, hypothesis, recommendation, reproduction_steps_json, patch_status,
+           files_json, critic_json, group_key, rule_id, target)
+         values ('f-old', ?, 'scanner', 'high', 1, 'a11y', 't', '[]', '', '', '[]', 'none', '[]',
+           'null', 'g', 'color-contrast', 'http://localhost:3000/')`,
+      )
+      .run(run.id);
+    old.close();
+
+    const upgraded = createDatabase({ filePath });
+    try {
+      const { sqlite } = upgraded;
+      expect(sqlite.prepare('select id, category, verification from findings').all()).toEqual([
+        { id: 'f-old', category: 'a11y', verification: null },
+      ]);
+      expect(sqlite.prepare('select scanner_json from runs').all()).toEqual([
+        { scanner_json: null },
+      ]);
+      const indexes = sqlite
+        .prepare(
+          "select name from sqlite_master where type = 'index' and tbl_name = 'findings' and sql is not null order by name",
+        )
+        .all()
+        .map((row) => (row as { name: string }).name);
+      expect(indexes).toEqual([
+        'findings_group_key_idx',
+        'findings_rule_target_idx',
+        'findings_run_id_idx',
+      ]);
+      const triggers = sqlite
+        .prepare("select name from sqlite_master where type = 'trigger' order by name")
+        .all()
+        .map((row) => (row as { name: string }).name);
+      expect(triggers).toEqual(EXPECTED_TRIGGERS);
+      const ddl = (
+        sqlite.prepare("select sql from sqlite_master where name = 'findings'").get() as {
+          sql: string;
+        }
+      ).sql;
+      for (const constraint of [
+        'findings_source_check',
+        'findings_severity_check',
+        'findings_category_check',
+        'findings_patch_status_check',
+        'findings_verification_check',
+        'findings_confidence_check',
+        'findings_scanner_target_check',
+        'findings_runner_owner_check',
+        'findings_visual_owner_check',
+      ]) {
+        expect(ddl).toContain(constraint);
+      }
+      const fks = sqlite.prepare('pragma foreign_key_list(findings)').all() as { table: string }[];
+      expect(fks.map((fk) => fk.table).sort()).toEqual(['pages', 'runs', 'test_results']);
+
+      const insert = sqlite.prepare(
+        `insert into findings (id, run_id, source, severity, confidence, category, title,
+           observations_json, hypothesis, recommendation, reproduction_steps_json, patch_status,
+           files_json, critic_json, group_key, rule_id, target, verification)
+         values (?, ?, 'scanner', 'high', 0.7, 'security', 't', '[]', '', '', '[]', 'none', '[]',
+           'null', 'g', 'code.eval-non-literal', 'src/a.ts', ?)`,
+      );
+      expect(() => insert.run('f-new', run.id, 'unverified')).not.toThrow();
+      expect(() => insert.run('f-null', run.id, null)).not.toThrow();
+      expect(() => insert.run('f-bad', run.id, 'llm')).toThrow(/CHECK/);
+      expect(() => insert.run('f-orphan', 'no-such-run', 'unverified')).toThrow(/FOREIGN KEY/);
+      // Deleting the run still cascades to its findings after the rebuild.
+      sqlite.prepare('delete from runs where id = ?').run(run.id);
+      expect(sqlite.prepare('select count(*) as n from findings').get()).toEqual({ n: 0 });
+    } finally {
+      upgraded.close();
+    }
+  });
+
   it('upgrades a database created by 0000_init and keeps its rows', () => {
     const initOnly = join(dir, 'migrations-0000');
     cpSync(MIGRATIONS_FOLDER, initOnly, { recursive: true });
@@ -150,10 +243,13 @@ describe('DatabaseService', () => {
     );
     const filePath = join(dir, 'verdict.db');
     const old = createDatabase({ filePath, migrationsFolder: initOnly });
-    old.db
-      .insert(schema.runs)
-      .values(runMapper.toRow({ ...run, projectId: null }))
-      .run();
+    // Raw SQL: the current drizzle schema has columns the 0000 tables do not.
+    old.sqlite
+      .prepare(
+        `insert into runs (id, project_id, target_json, origins_json, mode, status, phase,
+           started_at, partial) values (?, null, '{}', '[]', 'quick', 'completed', 'done', 1, 0)`,
+      )
+      .run(run.id);
     old.sqlite
       .prepare(
         `insert into findings (id, run_id, source, severity, confidence, category, title,

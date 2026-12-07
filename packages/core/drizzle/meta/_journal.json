@@ -36,6 +36,13 @@
       "when": 1796425936616,
       "tag": "0004_openapi_approvals",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796648820378,
+      "tag": "0005_scanner",
+      "breakpoints": true
     }
   ]
 }

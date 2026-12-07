@@ -23,6 +23,7 @@ import {
   EvidenceOwnerKindValues,
   FindingCategoryValues,
   FindingSourceValues,
+  FindingVerificationValues,
   PatchStatusValues,
   RunEventTypeValues,
   RunModeValues,
@@ -85,6 +86,8 @@ export const runs = sqliteTable(
     partial: integer('partial', { mode: 'boolean' }).notNull(),
     scoreJson: text('score_json'),
     metricsJson: text('metrics_json'),
+    /** ScannerSummary of the run (SPEC §4.7); NULL for runs that stored none. */
+    scannerJson: text('scanner_json'),
   },
   (t) => [
     index('runs_project_started_idx').on(t.projectId, t.startedAt),
@@ -329,6 +332,8 @@ export const findings = sqliteTable(
     groupKey: text('group_key').notNull(),
     ruleId: text('rule_id'),
     target: text('target'),
+    /** Scanner and probe findings only; NULL for other sources (SPEC §7). */
+    verification: text('verification', { enum: FindingVerificationValues }),
   },
   (t) => [
     index('findings_run_id_idx').on(t.runId),
@@ -338,6 +343,8 @@ export const findings = sqliteTable(
     check('findings_severity_check', oneOf(t.severity, SeverityValues)),
     check('findings_category_check', oneOf(t.category, FindingCategoryValues)),
     check('findings_patch_status_check', oneOf(t.patchStatus, PatchStatusValues)),
+    // NULL passes: `NULL in (...)` is not false.
+    check('findings_verification_check', oneOf(t.verification, FindingVerificationValues)),
     check('findings_confidence_check', sql`${t.confidence} between 0 and 1`),
     check(
       'findings_scanner_target_check',
