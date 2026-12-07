@@ -6,7 +6,7 @@
 // `security`, source `probe`). A deadline or cancel during PROBING keeps what was reported and
 // marks the probes `incomplete`. Authorisations are never stored.
 
-import { randomUUID } from 'node:crypto';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
   canonicalProbeOrigin,
   type Finding,
@@ -25,7 +25,10 @@ import {
   buildProbeAuthorisationRequest,
   createProbeBudget,
   isProbeLoopbackHost,
+  PROBE_CAPS,
   PROBE_LIMITS,
+  PROBE_ORDER,
+  probeFinding,
   redactProbeText,
   type ControlledProbeBudget,
 } from '../probes/index.js';
@@ -35,6 +38,7 @@ import type {
   ProbeClients,
   ProbeExchange,
   ProbeObservation,
+  ProbeOutcome,
   ProbeRunResult,
   ProbeStage,
   ProbeStopReason,
@@ -105,6 +109,11 @@ export interface ProbeOriginsInput {
   readonly attached: readonly string[];
   /** Services found already running and reused. */
   readonly reused: readonly string[];
+  /**
+   * Managed origins whose dev-server proxy forwards to a non-loopback upstream: probed only when
+   * authorised for this run, like an attached app (probes would reach the upstream).
+   */
+  readonly proxied?: readonly { readonly origin: string; readonly upstreams: readonly string[] }[];
   /** Host name -> verified address (SPEC §4.6). */
   readonly hostPins: Readonly<Record<string, string>>;
   /** Estimated milliseconds until PROBING starts (sent as `answerByMs`). */
@@ -134,8 +143,9 @@ const ORIGIN_SHAPE = /^https?:\/\/[^/?#\\@\s]+\/?$/i;
 /**
  * The canonical form (`new URL(value).origin`) of a probe origin given by a front end
  * (`probeOrigins`, an answer). Throws `ProbeOriginError` unless it is an http(s) origin without
- * credentials, path, query or fragment whose host is a loopback literal (127.0.0.0/8, [::1]) or
- * `localhost`: other names cannot be verified before the run, and bind-all addresses are refused.
+ * credentials, path, query or fragment whose host is a loopback literal (127.0.0.0/8, [::1]),
+ * `localhost` or a `*.localhost` name (loopback only when the run pins it; otherwise the run
+ * records it `non_loopback`). Other names cannot be verified, and bind-all addresses are refused.
  */
 export function normaliseProbeOrigin(input: string): string {
   if (!ORIGIN_SHAPE.test(input)) {
@@ -153,7 +163,11 @@ export function normaliseProbeOrigin(input: string): string {
   if (origin === null || url.username !== '' || url.password !== '') {
     throw new ProbeOriginError('a probe origin must be a valid http(s) origin');
   }
-  if (!isProbeLoopbackHost(url.hostname, {})) {
+  // A `*.localhost` name is loopback only once the run pinned it to a verified loopback address:
+  // its pre-authorisation is resolved against the run's pins, and an answer can only match a
+  // question the run asked for a pinned name.
+  const host = url.hostname.toLowerCase();
+  if (!isProbeLoopbackHost(host, {}) && !host.endsWith('.localhost')) {
     throw new ProbeOriginError(
       `${origin} is not a loopback origin; security probes never run against other hosts`,
     );
@@ -186,6 +200,8 @@ export class ProbeRun {
   private readonly questions = new Map<string, AbortController>();
   private input: ProbeOriginsInput | null = null;
   private result: PhaseResult | null = null;
+  /** `prepare` ran: decisions are frozen, no question is asked or answered any more. */
+  private frozen = false;
   /** Wakes the PROBING grace wait when an answer arrives. */
   private wake: (() => void) | undefined;
 
@@ -206,15 +222,27 @@ export class ProbeRun {
     const attached = canonicalSet(input.attached);
     const reused = canonicalSet(input.reused);
     const preAuthorised = canonicalSet(this.host.preAuthorised);
+    const proxied = new Map<string, readonly string[]>();
+    for (const entry of input.proxied ?? []) {
+      const origin = canonical(entry.origin);
+      if (origin !== null) proxied.set(origin, entry.upstreams);
+    }
     for (const raw of input.runOrigins) {
       const origin = canonical(raw);
       if (origin === null || this.decisions.has(origin)) continue;
       if (!isProbeLoopbackHost(new URL(origin).hostname, input.hostPins)) {
         this.decisions.set(origin, 'non_loopback');
-      } else if (managed.has(origin)) {
+      } else if (managed.has(origin) && !proxied.has(origin)) {
         this.decisions.set(origin, 'managed');
       } else if (preAuthorised.has(origin)) {
         this.decisions.set(origin, 'pre_authorised');
+      } else if (managed.has(origin)) {
+        // Probes would reach the upstream through the proxy: asked like an attached app.
+        this.host.log(
+          'warn',
+          `${origin} forwards requests to ${(proxied.get(origin) ?? []).join(', ')}; it is probed only when authorised for this run`,
+        );
+        this.ask(origin, 'attached', input.answerByMs);
       } else if (attached.has(origin) || reused.has(origin)) {
         this.ask(origin, attached.has(origin) ? 'attached' : 'reused', input.answerByMs);
       } else {
@@ -232,7 +260,7 @@ export class ProbeRun {
     // Until an answer arrives, the origin is unanswered.
     this.decisions.set(origin, 'not_answered');
     const authorise = this.host.authorise;
-    if (authorise === undefined) {
+    if (authorise === undefined || this.frozen) {
       this.host.log(
         'info',
         `security probes will not run against ${origin}: it was not authorised for this run`,
@@ -306,17 +334,55 @@ export class ProbeRun {
     this.wake = undefined;
   }
 
+  /**
+   * Settles every decision before PROBING starts (its phase event goes out after this): a managed
+   * origin whose listener this run no longer owns is asked about like a reused one, open questions
+   * get the answer grace, and whatever is still open then is withdrawn. Nothing changes afterwards;
+   * a later answer is not accepted.
+   */
+  async prepare(input: {
+    readonly appStarted: boolean;
+    /** Whether the run still owns the listener of a managed origin (SPEC §3.4); absent: kept. */
+    readonly ownsListener?: (origin: string) => Promise<boolean>;
+  }): Promise<void> {
+    if (!this.active || this.frozen) return;
+    const verify = input.ownsListener;
+    if (input.appStarted && this.input !== null && verify !== undefined) {
+      for (const [origin, status] of [...this.decisions]) {
+        if (status !== 'managed') continue;
+        const owned = await verify(origin).then(
+          (value) => value,
+          () => false,
+        );
+        if (owned) continue;
+        this.host.log(
+          'warn',
+          `the listener on ${origin} is no longer the service this run started; it is treated as a reused service`,
+        );
+        this.ask(origin, 'reused', PROBE_LIMITS.answerGraceMs);
+      }
+    }
+    await this.awaitAnswers();
+    // An answer settled just before the grace ended still counts.
+    if (this.questions.size > 0 && !this.host.work.aborted) await nextTurn();
+    this.frozen = true;
+    this.withdraw(true);
+  }
+
+  /** At least one origin is managed or authorised (after `prepare`). */
+  hasEligible(): boolean {
+    return [...this.decisions.values()].some((status) => ELIGIBLE.has(status));
+  }
+
   /** Runs PROBING; resolves when the probes ended (completed, stopped or not run). */
   async probe(input: ProbePhaseInput): Promise<void> {
     const factory = this.host.stage;
     if (!this.active || factory === undefined || this.result !== null) return;
+    if (!this.frozen) await this.prepare({ appStarted: input.appStarted });
     if (!input.appStarted || this.input === null) {
-      this.withdraw(false);
       this.notRun('app_not_started');
       return;
     }
-    await this.awaitAnswers();
-    this.withdraw(true);
     if (this.host.work.aborted) return;
     const origins = this.input;
     const eligible = [...this.decisions].filter(([, status]) => ELIGIBLE.has(status));
@@ -366,8 +432,16 @@ export class ProbeRun {
       this.host.createBudget?.({ timeMs: input.phaseMs, signal }) ??
       createProbeBudget({ timeMs: input.phaseMs, signal });
     const surface = scopeSurface(input.surface, (url) => scope.has(url), [...scope.origins]);
+    const probes: ProbeResultSummary[] = [];
+    /** Why the remaining probes do not run (the budget signal aborted or the cap is spent). */
+    let stop: ProbeStopReason | null = null;
+    let incomplete: ProbeStopReason | null = null;
+    /** The stage failed outside a stop: incomplete without a stop reason. */
+    let failed = false;
     let clients: ProbeClients | undefined;
-    let outcome: ProbeRunResult | null = null;
+    const log = (level: LogLevel, text: string): void => {
+      this.host.log(level, redactProbeText(text, redactor));
+    };
     try {
       clients = stage.createClients({
         scope,
@@ -377,123 +451,125 @@ export class ProbeRun {
         loginSpec: input.loginSpec,
         credentials: input.credentials,
       });
-      outcome = await settleWithin(
-        stage.run({
-          runId: this.host.runId,
-          surface,
-          scope,
-          clients,
-          budget,
-          redactor,
-          log: (level, text) => {
-            this.host.log(level, text);
-          },
-        }),
-        signal,
-        STOP_GRACE_MS,
-      );
+      // One check at a time: its findings are reported as soon as it returns, so a later check
+      // cut short by the deadline never takes an earlier one's findings with it.
+      for (const id of PROBE_ORDER) {
+        if (stop === null && budget.signal.aborted) stop = 'deadline';
+        if (stop === null && budget.used >= PROBE_LIMITS.maxRequests) stop = 'budget';
+        if (stop !== null) {
+          incomplete = worse(incomplete, stop);
+          probes.push({ id, status: 'not_run', reason: stop, requests: 0, findings: 0 });
+          continue;
+        }
+        let outcome: ProbeRunResult | null = null;
+        try {
+          outcome = await settleWithin(
+            stage.run({
+              runId: this.host.runId,
+              surface,
+              scope,
+              clients,
+              budget,
+              redactor,
+              probes: [id],
+              log: (level, text) => {
+                this.host.log(level, text);
+              },
+            }),
+            budget.signal,
+            STOP_GRACE_MS,
+          );
+        } catch (error) {
+          if (!budget.signal.aborted) {
+            log(
+              'warn',
+              `the ${id} probe failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        const own = outcome?.probes.find((probe) => probe.id === id);
+        if (outcome === null || own === undefined) {
+          // Nothing came back in time: what it charged is reported, as incomplete.
+          const reason = budget.signal.aborted ? 'deadline' : null;
+          if (reason !== null) {
+            stop = reason;
+            incomplete = worse(incomplete, reason);
+          }
+          probes.push({
+            id,
+            status: 'incomplete',
+            ...(reason === null ? {} : { reason }),
+            requests: Math.min(budget.usedBy(id), PROBE_CAPS[id]),
+            findings: 0,
+          });
+          continue;
+        }
+        probes.push(this.commit(own));
+        if (outcome.status === 'incomplete') incomplete = worse(incomplete, outcome.reason);
+      }
     } catch (error) {
       if (!signal.aborted) {
-        this.host.log(
+        log(
           'warn',
-          redactProbeText(
-            `security probes failed: ${error instanceof Error ? error.message : String(error)}`,
-            redactor,
-          ),
+          `security probes failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
+      if (signal.aborted) incomplete = worse(incomplete, 'deadline');
+      else failed = true;
     } finally {
       await clients?.close().catch(() => undefined);
       budget.dispose();
     }
-    if (outcome === null) {
-      // Nothing came back: what was charged is still reported, as incomplete.
-      this.result = {
-        status: 'incomplete',
-        probes: [],
-        requests: Math.min(budget.used, PROBE_LIMITS.maxRequests),
-      };
-      return;
-    }
-    this.reportOutcome(outcome);
-  }
-
-  /** Turns every candidate into a finding and records the probe results. */
-  private reportOutcome(outcome: ProbeRunResult): void {
-    const probes: ProbeResultSummary[] = [];
-    for (const probe of outcome.probes) {
-      let findings = 0;
-      for (const candidate of probe.candidates) {
-        try {
-          this.reportCandidate(candidate);
-          findings += 1;
-        } catch (error) {
-          this.host.log(
-            'warn',
-            `a ${probe.id} finding could not be reported: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
-      const reason = 'reason' in probe ? probe.reason : undefined;
-      probes.push({
-        id: probe.id,
-        status: probe.status,
-        ...(reason === undefined ? {} : { reason }),
-        requests: probe.requests,
-        findings: probe.status === 'not_run' ? 0 : findings,
-      });
-    }
-    const incomplete = outcome.status === 'incomplete' || probes.some(isIncomplete);
+    const charged = probes.reduce((sum, probe) => sum + probe.requests, 0);
+    const status =
+      failed || incomplete !== null || probes.some(isIncomplete) ? 'incomplete' : 'completed';
     this.result = {
-      status: incomplete ? 'incomplete' : 'completed',
-      ...(outcome.status === 'incomplete' ? { reason: outcome.reason } : {}),
+      status,
+      ...(status === 'incomplete' && incomplete !== null ? { reason: incomplete } : {}),
       probes,
-      requests: Math.max(
-        outcome.requests,
-        probes.reduce((sum, probe) => sum + probe.requests, 0),
-      ),
+      requests: Math.min(PROBE_LIMITS.maxRequests, Math.max(budget.used, charged)),
     };
     const total = probes.reduce((sum, probe) => sum + probe.findings, 0);
     this.host.log(
       'info',
-      `security probes ${this.result.status}: ${String(this.result.requests)} request(s), ${String(total)} finding(s)`,
+      `security probes ${status}: ${String(this.result.requests)} request(s), ${String(total)} finding(s)`,
     );
   }
 
-  private reportCandidate(candidate: ProbeCandidate): void {
-    const redactor = this.host.redactor();
-    const redact = (text: string): string => redactor.redact(text);
-    const target = redact(candidate.target);
-    const finding: Omit<Finding, 'observations'> = {
-      id: randomUUID(),
-      runId: this.host.runId,
-      resultId: null,
-      pageId: null,
-      source: 'probe',
-      severity: candidate.severity,
-      confidence: Math.min(1, Math.max(0, candidate.confidence)),
-      category: 'security',
-      title: redact(candidate.title),
-      hypothesis: redact(candidate.hypothesis),
-      recommendation: redact(candidate.recommendation),
-      reproductionSteps: candidate.exchanges.map(
-        (exchange) => `${exchange.method} ${redact(exchange.url)}`,
-      ),
-      patchDiff: null,
-      patchStatus: 'none',
-      files: [],
-      critic: {},
-      groupKey: `probe:${candidate.ruleId}:${target}`,
-      ruleId: candidate.ruleId,
-      target,
-      verification: candidate.verification,
+  /** Reports one check's findings now and returns its summary entry. */
+  private commit(probe: ProbeOutcome): ProbeResultSummary {
+    let findings = 0;
+    for (const candidate of probe.candidates) {
+      try {
+        this.reportCandidate(candidate);
+        findings += 1;
+      } catch (error) {
+        this.host.log(
+          'warn',
+          `a ${probe.id} finding could not be reported: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+    const reason = 'reason' in probe ? probe.reason : undefined;
+    return {
+      id: probe.id,
+      status: probe.status,
+      ...(reason === undefined ? {} : { reason }),
+      requests: Math.min(probe.requests, PROBE_CAPS[probe.id]),
+      findings: probe.status === 'not_run' ? 0 : findings,
     };
-    const exchanges = candidate.exchanges.slice(0, PROBE_LIMITS.maxExchangesPerFinding);
-    const observations = candidate.observations.map((observation) => ({
-      text: observation.text,
-      exchanges: observation.exchanges.filter((index) => index < exchanges.length),
-    }));
-    this.host.report({ finding, observations, location: target }, exchanges);
+  }
+
+  /**
+   * One candidate as a finding: the structural target (secret-holding path segments masked, also
+   * when percent-encoded), the group key on it, and its redacted exchanges as evidence.
+   */
+  private reportCandidate(candidate: ProbeCandidate): void {
+    const parts = probeFinding(candidate, {
+      runId: this.host.runId,
+      redactor: this.host.redactor(),
+    });
+    this.host.report(parts.draft, parts.exchanges);
   }
 
   private notRun(reason: ProbeNotRunReason): void {
@@ -555,6 +631,17 @@ export class ProbeRun {
 
 function canonicalSet(origins: readonly string[]): Set<string> {
   return new Set(origins.flatMap((origin) => canonical(origin) ?? []));
+}
+
+/** Most severe stop first: a cancel outranks the deadline, the deadline the budget. */
+const STOP_RANK: Readonly<Record<ProbeStopReason, number>> = {
+  cancelled: 3,
+  deadline: 2,
+  budget: 1,
+};
+
+function worse(a: ProbeStopReason | null, b: ProbeStopReason): ProbeStopReason {
+  return a === null || STOP_RANK[b] > STOP_RANK[a] ? b : a;
 }
 
 function isIncomplete(probe: ProbeResultSummary): boolean {
