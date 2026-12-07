@@ -243,6 +243,7 @@ interface RunInput {
   readonly services?: readonly StartedService[];
   readonly totalMs?: number;
   readonly reportMs?: number;
+  readonly resolveHost?: (hostname: string) => Promise<readonly string[]>;
 }
 
 async function run(input: RunInput = {}): Promise<{ summary: RunSummary; events: RunEvent[] }> {
@@ -272,6 +273,7 @@ async function run(input: RunInput = {}): Promise<{ summary: RunSummary; events:
     ...(input.auth === undefined ? {} : { auth: input.auth }),
     scanner: QUIET_SCANNER,
     ...(input.probes === undefined ? {} : { probes: input.probes.factory }),
+    ...(input.resolveHost === undefined ? {} : { resolveHost: input.resolveHost }),
   };
   const orchestrator = new RunOrchestrator({
     db,
@@ -802,6 +804,37 @@ describe('RunOrchestrator: PROBING', () => {
       expect(JSON.stringify(surface)).not.toContain('session-7f3a');
     },
   );
+
+  it('pins the name of a managed origin once, before PROBING, to its loopback address', async () => {
+    const probes = fakeProbes();
+    const resolved: string[] = [];
+    const { summary } = await run({
+      probes,
+      resolveHost: (hostname) => {
+        resolved.push(hostname);
+        return Promise.resolve(['127.0.0.1']);
+      },
+    });
+    expect(resolved).toEqual(['localhost']);
+    expect(probes.scopes[0]?.hostPins).toEqual({ localhost: '127.0.0.1' });
+    expect(summary.scanner?.probes?.origins).toEqual([{ origin: MANAGED, status: 'managed' }]);
+  });
+
+  it('does not probe a managed origin whose name resolves to a non-loopback address', async () => {
+    const probes = fakeProbes();
+    const { summary } = await run({
+      probes,
+      resolveHost: () => Promise.resolve(['127.0.0.1', '203.0.113.7']),
+    });
+    expect(probes.scopes).toEqual([]);
+    expect(probes.runs).toEqual([]);
+    expect(summary.scanner?.probes).toMatchObject({
+      status: 'not_run',
+      reason: 'non_loopback',
+      origins: [{ origin: MANAGED, status: 'non_loopback' }],
+      requests: 0,
+    });
+  });
 
   it('a run stopped before PROBING reports the probes not run', async () => {
     const probes = fakeProbes();

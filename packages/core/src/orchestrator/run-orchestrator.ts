@@ -743,6 +743,19 @@ class RunExecution {
         this.log(level, text, undefined, request);
       },
       report: (draft, exchanges) => this.reportProbeFinding(draft, exchanges),
+      pinHost: (hostname, ports) => {
+        const { stages } = this.init.orchestrator;
+        const resolve = (host: string): Promise<readonly string[]> =>
+          stages.resolveHost === undefined ? lookupHost(host) : stages.resolveHost(host);
+        // The address that accepts every in-scope port of the name is pinned.
+        const accepts = async (address: string): Promise<boolean> => {
+          for (const port of ports) {
+            if (!(await acceptsConnection(address, port, PIN_PROBE_TIMEOUT_MS))) return false;
+          }
+          return true;
+        };
+        return raceAbort(pinLoopbackHost(hostname, resolve, accepts), this.work);
+      },
     });
   }
 
