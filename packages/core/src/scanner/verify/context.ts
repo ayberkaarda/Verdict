@@ -4,6 +4,7 @@
 import { estimateTokens } from '../../ai/calibrator.js';
 import type { PathPolicy } from '../../policy/path-policy.js';
 import type { Redactor } from '../../security/redactor.js';
+import { SECRET_IDENTIFIER } from '../sast/secrets.js';
 import {
   isSecretCandidate,
   type ScanCandidate,
@@ -86,13 +87,39 @@ export function secretMetadata(candidate: SecretScanCandidate, redactor: Redacto
   return wrap(escapeMarkup(rows.join('\n')), false);
 }
 
-function clipLine(line: string): string {
-  return line.length <= LINE_CHARS ? line : `${line.slice(0, LINE_CHARS)} [line truncated]`;
+/**
+ * A quoted literal assigned to a credential-like name (`password: '…'`, `dbPassword = "…"`). An
+ * unterminated literal (a clipped line) runs to the end of the line.
+ */
+const CREDENTIAL_LITERAL =
+  /([A-Za-z_$][\w$-]*)(["']?[ \t]*[:=][ \t]*)(["'`])((?:[^\\\r\n]|\\.)*?)(?:\3|$)/g;
+const CREDENTIAL_WITHHELD = '[REDACTED:credential]';
+
+/**
+ * Masks literals assigned to credential-like names. The run redactor knows only the values it was
+ * given and fixed formats, so a short password in source would otherwise reach the provider.
+ */
+function maskCredentialLiterals(line: string): string {
+  return line.replace(
+    CREDENTIAL_LITERAL,
+    (match: string, name: string, operator: string, quote: string, value: string) =>
+      value === '' || !SECRET_IDENTIFIER.test(name)
+        ? match
+        : `${name}${operator}${quote}${CREDENTIAL_WITHHELD}${quote}`,
+  );
 }
 
-/** Splits text into lines; a final line break does not start another line. */
+function clipLine(line: string): string {
+  if (line.length <= LINE_CHARS) return maskCredentialLiterals(line);
+  return `${maskCredentialLiterals(line.slice(0, LINE_CHARS))} [line truncated]`;
+}
+
+/**
+ * Splits text into lines; a final line break does not start another line. U+2028 and U+2029 end a
+ * line too, as they do for the parser that numbered the candidate's location.
+ */
 function splitLines(text: string): string[] {
-  const lines = text.split(/\r\n|\r|\n/);
+  const lines = text.split(/\r\n|[\r\n\p{Zl}\p{Zp}]/u);
   if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
   return lines;
 }
