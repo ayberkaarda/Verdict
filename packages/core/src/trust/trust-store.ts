@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { LaunchPreview, WorkspaceTrustState, WorkspaceTrustStatus } from '@verdict/shared';
 import { DbSettingsStore } from '../ai/profiles/settings-store.js';
+import { recordConsent } from '../consent-history/index.js';
 import type { DatabaseService } from '../db/database.js';
 import { settings, workspaceTrust } from '../db/schema.js';
 import type { WorkspaceTrustCheck } from '../policy/command-policy.js';
@@ -205,6 +206,12 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
         .values({ key, valueJson })
         .onConflictDoUpdate({ target: settings.key, set: { valueJson } })
         .run();
+      recordConsent(this.db, {
+        kind: 'workspace_trust',
+        decision: 'granted',
+        path: snapshot.canonicalPath,
+        at: now,
+      });
     });
     return this.inspect(paths);
   }
@@ -213,9 +220,10 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
   async revoke(root: string): Promise<boolean> {
     const paths = await PathPolicy.create(root);
     return this.db.transaction((tx) => {
+      const now = this.now();
       const result = tx
         .update(workspaceTrust)
-        .set({ revokedAt: this.now() })
+        .set({ revokedAt: now })
         .where(and(eq(workspaceTrust.canonicalPath, paths.root), isNull(workspaceTrust.revokedAt)))
         .run();
       tx.delete(settings)
@@ -223,7 +231,14 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
         .run();
       // The settings store uses the same connection and participates in this transaction.
       new AuditConsentStore(new DbSettingsStore(this.db)).revoke(paths.root);
-      return result.changes > 0;
+      if (result.changes === 0) return false;
+      recordConsent(this.db, {
+        kind: 'workspace_trust',
+        decision: 'revoked',
+        path: paths.root,
+        at: now,
+      });
+      return true;
     });
   }
 
