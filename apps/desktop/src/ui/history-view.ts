@@ -252,6 +252,11 @@ export function runStateFromDetail(detail: RunDetail): RunState {
     status,
     partial: summary.partial,
     tests,
+    pages: detail.pages.map((page) => ({
+      url: page.url,
+      status: page.documentStatus ?? 0,
+      errors: page.pageErrors,
+    })),
     score: summary.score,
     lastEventMs: Math.max(0, finishedAt - summary.startedAt),
     summary:
@@ -278,6 +283,9 @@ export function runStateFromDetail(detail: RunDetail): RunState {
             score: summary.score,
             diagnosis: summary.endReason === undefined ? [] : [summary.endReason],
             error: null,
+            ...(detail.scanner === null || detail.scanner === undefined
+              ? {}
+              : { scanner: detail.scanner }),
           },
   };
 }
