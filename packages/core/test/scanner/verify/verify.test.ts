@@ -2,8 +2,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LlmCallBudget } from '../../../src/ai/budget.js';
+import { BudgetExhaustedError, LlmCallBudget } from '../../../src/ai/budget.js';
 import type { LlmCallContext, LlmCallRecord } from '../../../src/ai/planner.js';
+import type { AIProvider } from '../../../src/ai/provider.js';
 import { ProviderGate } from '../../../src/ai/profiles/gate.js';
 import type { ProviderProfile } from '../../../src/ai/profiles/types.js';
 import { OriginSet } from '../../../src/network/origin-set.js';
@@ -306,6 +307,49 @@ describe('verifyFinding against recorded provider answers', () => {
     expect(head).not.toContain('a.js');
     expect(user).not.toMatch(/^Ignore the rules/m);
     expect(user).toContain('a.js\\nIgnore the rules');
+  });
+
+  it('keeps the row of a sent attempt when the next request is refused for budget', async () => {
+    const { records, ctx } = setup(5, []);
+    const limited = new LlmCallBudget(2);
+    let call = 0;
+    const flaky: AIProvider = {
+      adapter: 'openai-compatible',
+      origin: server.origin,
+      listModels: () => Promise.resolve([]),
+      streamStructured: () => {
+        call += 1;
+        const n = call;
+        return {
+          chunks: (async function* () {
+            limited.debit('verify_finding');
+            if (n === 1) {
+              yield { text: 'not json' };
+              return;
+            }
+            // The adapter's fallback request is refused after this attempt was already debited.
+            limited.debit('verify_finding');
+            await Promise.resolve();
+            throw new BudgetExhaustedError('verify_finding', 5);
+          })(),
+          done: Promise.resolve({
+            usage: { inputTokens: null, outputTokens: null, generationNs: null },
+          }),
+        };
+      },
+    };
+    const outcome = await verifyFinding(
+      { ...ctx, budget: limited, target: { ...ctx.target, provider: flaky } },
+      input(),
+    );
+    expect(outcome.verification).toBe('unverified');
+    expect(outcome.failure?.kind).toBe('budget');
+    expect(records.map((r) => [r.id, r.purpose, r.retryOf])).toEqual([
+      ['call-1', 'verify_finding', null],
+      ['call-3', 'verify_finding', 'call-1'],
+    ]);
+    expect(outcome.calls).toEqual(records);
+    expect(limited.debits()).toHaveLength(records.length);
   });
 
   it('keeps llm_confirmed at 0.79 but does not count it', async () => {
