@@ -210,7 +210,12 @@ export function createConsentHistoryList(
       const mine = cursor === null ? ++generation : generation;
       set(
         cursor === null
-          ? { kind, status: 'loading', error: null }
+          ? {
+              kind,
+              status: 'loading',
+              error: null,
+              ...(kind === get().kind ? {} : { entries: [], nextCursor: null }),
+            }
           : { status: 'more', error: null },
       );
       try {
