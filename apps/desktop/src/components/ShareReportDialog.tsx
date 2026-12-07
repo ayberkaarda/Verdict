@@ -361,11 +361,13 @@ function ShareToast() {
     };
   }, [toast, dismiss]);
   return (
-    <div className="pointer-events-none fixed right-6 bottom-6 z-40 w-[min(420px,calc(100vw-48px))]">
+    <div
+      role="status"
+      className="pointer-events-none fixed right-6 bottom-6 z-40 w-[min(420px,calc(100vw-48px))]"
+    >
       <Presence show={toast !== null} className="pointer-events-auto">
         {toast === null ? null : (
           <div
-            role="status"
             className="flex items-center gap-3 rounded-panel border border-line-2 bg-bg-2 px-3.5 py-3 shadow-dialog"
             data-testid="share-toast"
           >
