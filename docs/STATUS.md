@@ -2,19 +2,19 @@
 
 ## Current phase
 
-Phase 4 — done (Standard mode, export, OpenAPI smoke, visual regression, MCP server).
+Phase 5 — in progress (static security scanner and opt-in dependency audit).
 
 ## Open pull request
 
-#8 (Phase 4).
+none yet (branch feat/phase-5-scanner).
 
 ## Last CI result
 
-green on Windows and Ubuntu (Phase 2).
+green on Windows and Ubuntu (Phase 4, PR #8).
 
 ## Next step
 
-Phase 5 (static security scanner and opt-in dependency audit).
+Phase 5 implementation: shared contract, SAST rules, dependency audit with consent, finding verification, four-weight score.
 
 ## Phase log
 
@@ -25,7 +25,7 @@ Phase 5 (static security scanner and opt-in dependency audit).
 | 2 | done | #6 | Ollama, OpenAI-compatible and Anthropic providers, profiles, origin-bound keys, cloud consent, call budget, calibration, streamed planning and generation, full DSL runner, AuthBootstrap, Settings providers UI, LLM fallback; real-model measurements pending a reference machine with a local model |
 | 3 | done | #7 | failure grouping per server endpoint, known-failure catalog, browser and server stack mapping (response-time correlation, declared and undeclared proxies), LLM analyzer with evidence-cited findings, deterministic critic with patch verification, test detail bundle UI, kept/retired spec lifecycle with immutable revisions and fingerprints, kept specs first and in the generator prompt, History diff, flaky retry that keeps an interrupted first failure, digest-matched self-heal with approval, eval harness v1 |
 | 4 | done | #8 | Standard mode with adaptive rounds (8 specs per round, gate, reserved analysis calls), OpenAPI smoke with origin-bound `api_get` and per-origin approval, visual regression with approved baselines, `verdict export` to `.spec.ts`, `verdict mcp` with root and origin grants, CLI exit codes with `--fail-on`, desktop Standard mode, approval dialog and baseline review, eval harness v2 (`openapi`, `visual`, `exit-codes` scenarios) |
-| 5 | planned | — | — |
+| 5 | in progress | — | — |
 | 6 | planned | — | — |
 | 7 | planned | — | — |
 
