@@ -39,22 +39,44 @@ const securityFinding: Finding = {
   verification: 'llm_confirmed',
 };
 
+/** A SCANNING that finished with the audit not consented. */
+const scanner: NonNullable<Run['scanner']> = {
+  status: 'completed',
+  sast: { status: 'completed', filesScanned: 42, filesSkipped: 1 },
+  headers: { status: 'completed' },
+  verification: { confirmed: 1, rejected: 1, unverified: 0 },
+  audit: {
+    status: 'not_run',
+    reason: 'no_consent',
+    packageManager: 'pnpm',
+    registryOrigin: 'https://registry.npmjs.org',
+  },
+};
+
 /** A Standard run whose SCANNING finished with the audit not consented. */
-const scannedRun: Run = {
-  ...f.run,
-  id: 'run-scanned',
-  mode: 'standard',
-  partial: false,
+const scannedRun: Run = { ...f.run, id: 'run-scanned', mode: 'standard', partial: false, scanner };
+
+/** A Deep run that ended in PROBING with probe findings and one origin declined. */
+const probedRun: Run = {
+  ...scannedRun,
+  id: 'run-probed',
+  mode: 'deep',
+  phase: 'probing',
+  partial: true,
   scanner: {
-    status: 'completed',
-    sast: { status: 'completed', filesScanned: 42, filesSkipped: 1 },
-    headers: { status: 'completed' },
-    verification: { confirmed: 1, rejected: 1, unverified: 0 },
-    audit: {
-      status: 'not_run',
-      reason: 'no_consent',
-      packageManager: 'pnpm',
-      registryOrigin: 'https://registry.npmjs.org',
+    ...scanner,
+    probes: {
+      status: 'incomplete',
+      reason: 'deadline',
+      origins: [
+        { origin: 'http://127.0.0.1:3000', status: 'managed' },
+        { origin: 'http://127.0.0.1:4000', status: 'declined' },
+      ],
+      probes: [
+        { id: 'verbose_errors', status: 'completed', requests: 7, findings: 1 },
+        { id: 'reflected_xss', status: 'incomplete', reason: 'deadline', requests: 3, findings: 0 },
+      ],
+      requests: 10,
     },
   },
 };
@@ -91,6 +113,7 @@ const cases: [string, () => void][] = [
   roundTrip('scanner finding', findingMapper, f.scannerFinding),
   roundTrip('security finding with verification', findingMapper, securityFinding),
   roundTrip('run with scanner summary', runMapper, scannedRun),
+  roundTrip('run with probe summary in the probing phase', runMapper, probedRun),
   roundTrip('ai run', aiRunMapper, f.aiRun),
   roundTrip('calibration', calibrationMapper, f.calibration),
   roundTrip('setting', settingMapper, f.setting),
@@ -163,6 +186,16 @@ describe('row mappers: domain -> row -> domain', () => {
   it('rejects a stored scanner summary or verification outside the schema', () => {
     const runRow = runMapper.toRow(scannedRun);
     expect(() => runMapper.fromRow({ ...runRow, scannerJson: '{"status":"not_run"}' })).toThrow();
+    // A stored probe phase that did not run must name its reason.
+    const probedRow = runMapper.toRow(probedRun);
+    const stored = JSON.parse(probedRow.scannerJson ?? 'null') as Record<string, unknown>;
+    const notRun = { status: 'not_run', origins: [], probes: [], requests: 0 };
+    expect(() =>
+      runMapper.fromRow({
+        ...probedRow,
+        scannerJson: JSON.stringify({ ...stored, probes: notRun }),
+      }),
+    ).toThrow();
     const findingRow = findingMapper.toRow(securityFinding);
     expect(() =>
       findingMapper.fromRow({ ...findingRow, verification: 'llm' as 'unverified' }),
