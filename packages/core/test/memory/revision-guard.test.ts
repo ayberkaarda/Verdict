@@ -252,6 +252,9 @@ describe('migration 0003 on an existing Phase 2 database', () => {
             .all()
             .map((row) => (row as { name: string }).name),
         ).toEqual([
+          'consent_history_no_delete',
+          'consent_history_no_replace',
+          'consent_history_no_update',
           'locator_fingerprints_immutable',
           'locator_fingerprints_no_replace',
           'locator_fingerprints_retained',

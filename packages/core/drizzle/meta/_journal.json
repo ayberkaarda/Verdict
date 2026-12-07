@@ -50,6 +50,13 @@
       "when": 1796657324850,
       "tag": "0006_probing_phase",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796688000000,
+      "tag": "0007_consent_history",
+      "breakpoints": true
     }
   ]
 }
