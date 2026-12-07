@@ -1,26 +1,32 @@
-import type { ProbeOutcome } from '../ui/probe-answer';
-import { CheckIcon, ClockIcon, DashIcon } from './icons';
+import type { ProbeDecision } from '../engine/run-store';
+import { CheckIcon, ClockIcon, DashIcon, InfoIcon } from './icons';
 
 const RESULT: Readonly<
-  Record<ProbeOutcome, { title: string; Icon: typeof CheckIcon; tone: string; records: string }>
+  Record<ProbeDecision, { title: string; Icon: typeof CheckIcon; tone: string; records: string }>
 > = {
   authorised: {
     title: 'Probes authorised for this run',
     Icon: CheckIcon,
     tone: 'text-passed',
-    records: 'The summary records it as answered; probing starts after the scan.',
+    records: 'The run accepted the answer. The probe summary records what was probed.',
   },
   declined: {
-    title: 'Not probed in this run',
+    title: 'Not this run',
     Icon: DashIcon,
     tone: 'text-text-2',
-    records: 'The summary records it as declined. Nothing is sent to it.',
+    records: 'You declined probes for this origin. The probe summary records the outcome.',
+  },
+  no_longer_pending: {
+    title: 'No longer pending',
+    Icon: InfoIcon,
+    tone: 'text-text-2',
+    records: 'The run no longer waited for this answer. The probe summary records the outcome.',
   },
   withdrawn: {
-    title: 'Not probed: not answered in time',
+    title: 'Not answered before probing started',
     Icon: ClockIcon,
     tone: 'text-warn',
-    records: 'The summary records it as not answered. The next Deep run asks again.',
+    records: 'The question was withdrawn. The probe summary records the outcome.',
   },
 };
 
@@ -28,7 +34,7 @@ const RESULT: Readonly<
 export function ProbeResultCards({
   results,
 }: {
-  results: readonly { origin: string; outcome: ProbeOutcome }[];
+  results: readonly { origin: string; outcome: ProbeDecision }[];
 }) {
   return (
     <ul
