@@ -2,12 +2,16 @@ import { useId, useMemo } from 'react';
 import type { FindingSummary, HealthScore, Severity } from '../engine/run-events';
 import type { RunState } from '../engine/run-state';
 import { ViewTransition } from '../motion/ViewTransition';
-import { scoreText } from '../ui/format';
+import { clock, scoreText } from '../ui/format';
+import { modeInfo } from '../ui/modes';
+import { probeHealthNote } from '../ui/probes';
 import {
   auditHealthNote,
   isSecurityFinding,
   partialSecurity,
   penaltyLines,
+  probesIncomplete,
+  securityMarkedPartial,
   securityPenalty,
   securityState,
 } from '../ui/security';
@@ -93,7 +97,15 @@ export function HealthPanel({
    * The run's stored findings: undefined while they load (or when they could not be read). A
    * stored run reopened after a restart has no live findings, so its counts wait for these.
    */
-  stored?: readonly { id: string; severity: Severity; category?: string | undefined }[] | undefined;
+  stored?:
+    | readonly {
+        id: string;
+        severity: Severity;
+        category?: string | undefined;
+        source?: string | undefined;
+        verification?: string | null | undefined;
+      }[]
+    | undefined;
   className?: string;
 }) {
   const titleId = useId();
@@ -115,6 +127,24 @@ export function HealthPanel({
   const capNote = notes.find((note) => note.toLowerCase().includes('p0'));
   const otherNotes = notes.filter((note) => note !== capNote);
   const caption = live ? 'provisional' : run.partial ? 'partial' : 'final';
+  const probeFindings = new Set(
+    merged.filter((finding) => finding.source === 'probe').map((finding) => finding.id),
+  ).size;
+  const probeNote = probeHealthNote(run, probeFindings);
+  // Probe findings stay unverified only for ID manipulation without an ownership signal; the
+  // scanner's own count does not include them.
+  const probeUnverified = new Set(
+    merged
+      .filter((finding) => finding.source === 'probe' && finding.verification === 'unverified')
+      .map((finding) => finding.id),
+  ).size;
+  const probeCounted =
+    score?.breakdown?.security === undefined
+      ? null
+      : score.breakdown.security.counted.filter((entry) => entry.ruleId.startsWith('probe.'))
+          .length;
+  const stoppedWhileProbing =
+    run.partial && probeNote?.kind === 'incomplete' && probeNote.reason === 'deadline';
 
   return (
     <Panel title="Health" titleId={titleId} className={className} bodyClassName="overflow-y-auto">
@@ -125,10 +155,14 @@ export function HealthPanel({
             {score === null
               ? 'Appears after three finished tests'
               : live
-                ? 'Updates after every finished test'
-                : run.partial
-                  ? 'From what the run gathered before it ended'
-                  : 'Final score of this run'}
+                ? run.mode === 'deep'
+                  ? 'Updates after every finished test and probe'
+                  : 'Updates after every finished test'
+                : stoppedWhileProbing
+                  ? `The run reached its ${clock(modeInfo(run.mode).totalMs)} budget while probing`
+                  : run.partial
+                    ? 'From what the run gathered before it ended'
+                    : 'Final score of this run'}
           </p>
         </div>
 
@@ -159,10 +193,17 @@ export function HealthPanel({
             notCounted={
               verification === undefined
                 ? null
-                : { unverified: verification.unverified, rejected: verification.rejected }
+                : {
+                    unverified: verification.unverified + probeUnverified,
+                    rejected: verification.rejected,
+                  }
             }
             partial={partialSecurity(score)}
             auditNote={auditHealthNote(run.summary?.scanner)}
+            markedPartial={securityMarkedPartial(score)}
+            probesIncomplete={probesIncomplete(score)}
+            probeNote={probeNote}
+            probeCounted={probeCounted}
           />
           {otherNotes.map((note) => (
             <p key={note} className="mt-1 flex items-start gap-1.5 text-small text-text-2">
@@ -173,7 +214,7 @@ export function HealthPanel({
         </div>
 
         <div className="mt-3">
-          <ScoreBreakdown mode={run.mode} score={score} security={security} />
+          <ScoreBreakdown mode={run.mode} score={score} security={security} probeNote={probeNote} />
         </div>
 
         <div className="mt-4 border-t border-line pt-5">

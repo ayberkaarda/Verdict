@@ -34,7 +34,12 @@ function mapVerification(row: SecurityScoreFindingRow): SecurityVerification {
  */
 export function securityScoreInput(
   findings: readonly SecurityScoreFindingRow[],
-  scanner: Pick<ScannerSummary, 'status' | 'reason'> | null | undefined,
+  scanner:
+    | (Pick<ScannerSummary, 'status' | 'reason'> & {
+        readonly probes?: Pick<NonNullable<ScannerSummary['probes']>, 'status'> | undefined;
+      })
+    | null
+    | undefined,
 ): ScoreSecurityInput | undefined {
   if (scanner === null || scanner === undefined) return undefined;
   if (scanner.status === 'not_run' && scanner.reason === 'quick_mode') return undefined;
@@ -54,5 +59,9 @@ export function securityScoreInput(
       verification: mapVerification(row),
     });
   }
-  return { completed, findings: completed ? scored : [] };
+  return {
+    completed,
+    findings: completed ? scored : [],
+    ...(scanner.probes === undefined ? {} : { probes: { status: scanner.probes.status } }),
+  };
 }

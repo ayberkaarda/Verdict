@@ -11,6 +11,7 @@ import {
   type SecretStore,
 } from '@verdict/core';
 import {
+  PROBE_MAX_REQUESTS,
   RunModeSchema,
   SeverityValues,
   type RunEvent,
@@ -24,6 +25,7 @@ import { openDataDirDatabase } from './db-check.js';
 import { displayText } from './display-text.js';
 import { buildAuthStage } from './auth.js';
 import { buildLlmStage, childEnvironment, type LlmFlags } from './llm.js';
+import { parseProbeOrigins, probeApprovalMessage } from './probes.js';
 
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
 export type RunStages = NonNullable<EngineRunOptions['stages']>;
@@ -94,6 +96,8 @@ export interface RunCommandOptions {
   readonly allowCloudProvider?: readonly string[] | undefined;
   /** `--allow-audit-registry <origin>`, repeatable; applies only to this run. */
   readonly allowAuditRegistry?: readonly string[] | undefined;
+  /** `--allow-probes <origin>`, repeatable; applies only to this run. */
+  readonly allowProbes?: readonly string[] | undefined;
   /** `--no-llm`: smoke tests only. */
   readonly noLlm?: boolean | undefined;
   /**
@@ -200,6 +204,8 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
   }
   const auditConsents = parseAuditConsentFlags(options.allowAuditRegistry);
   if ('error' in auditConsents) return fail(auditConsents.error);
+  const probeOrigins = parseProbeOrigins(options.allowProbes);
+  if ('error' in probeOrigins) return fail(probeOrigins.error);
   const projectPath = options.path === undefined ? undefined : resolve(options.path);
   let target: RunTarget =
     options.attach === undefined
@@ -343,6 +349,9 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
         dataDir: options.dataDir,
         confirm,
         openApiApproval,
+        probeAuthorisation: async ({ origin, loginAttempts }) =>
+          io.ask !== undefined &&
+          yes(await io.ask(`${probeApprovalMessage(origin, loginAttempts)} [y/N] `)),
         onEvent,
         onRunDone,
         ...(options.allowNonLoopback ? { allowNonLoopback: true } : {}),
@@ -356,7 +365,13 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
       target = { kind: 'managed', projectPath: trusted.canonicalPath };
     }
 
-    let started = await handlers['engine.run.start']({ target, mode: mode.data });
+    const start = { target, mode: mode.data };
+    // `--allow-probes` origins are probe grants: only the in-process start takes them.
+    const begin = (extra: { confirmNonLoopback?: true } = {}) =>
+      probeOrigins.length === 0
+        ? handlers['engine.run.start']({ ...start, ...extra })
+        : handlers['engine.run.startWithProbes']({ ...start, ...extra, probeOrigins });
+    let started = await begin();
     if (!started.ok && started.code === 'non_loopback_refused' && options.allowNonLoopback) {
       const origin = target.kind === 'attach' ? target.url : '';
       const confirmed =
@@ -366,11 +381,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
             await io.ask(`${origin} is not a loopback address. Attach to it for this run? [y/N] `),
           ));
       if (confirmed) {
-        started = await handlers['engine.run.start']({
-          target,
-          mode: mode.data,
-          confirmNonLoopback: true,
-        });
+        started = await begin({ confirmNonLoopback: true });
       }
     }
     if (!started.ok) return fail(started.message);
@@ -393,6 +404,14 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
         stderr,
         `verdict: warning: dependency audit not run (${audit.reason}); run again with --allow-audit-registry ${audit.registryOrigin ?? '<origin>'}`,
       );
+    }
+    for (const { origin, status } of summary.scanner?.probes?.origins ?? []) {
+      if (status === 'declined' || status === 'not_answered') {
+        line(
+          stderr,
+          `verdict: warning: security probes not run for ${origin} (not_authorised); run again with --allow-probes ${origin}`,
+        );
+      }
     }
     if (!options.json) printSummary(stdout, summary);
     return runExitCode(summary, failedPriorities, failOn);
@@ -647,6 +666,14 @@ function printSummary(out: Writable, summary: RunSummary): void {
     line(
       out,
       `  scanner: ${scanner.status}, ${String(scanner.sast.filesScanned)} file(s) scanned, findings (${severities.join(', ')}), audit ${audit.status}${reason}`,
+    );
+  }
+  const probes = scanner?.probes;
+  if (probes !== undefined) {
+    const findings = probes.probes.reduce((sum, probe) => sum + probe.findings, 0);
+    line(
+      out,
+      `  probes: ${probes.status}, ${String(probes.requests)}/${String(PROBE_MAX_REQUESTS)} requests used, ${String(findings)} finding(s)`,
     );
   }
   if (findings.length > 0) {

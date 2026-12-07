@@ -9,9 +9,13 @@ import {
   impactText,
   verifierObservation,
 } from '../ui/security';
+import { ORIGIN_STATUS, type ProbeFindingFacts } from '../ui/probes';
 import { SEVERITY_TEXT } from '../ui/status-style';
-import { CheckIcon, CodeIcon, CopyIcon, GlobeIcon, LockIcon, PackageIcon } from './icons';
+import { HttpExchangeViewer } from './HttpExchangeViewer';
+import { CheckIcon, CodeIcon, CopyIcon, GlobeIcon, LockIcon, PackageIcon, UserIcon } from './icons';
 import { SectionLabel } from './primitives';
+import { SourceBadge } from './ProbeChips';
+import { TemplatedPath } from './SecurityFindingList';
 import { MonoTag, SeverityChip, VerificationChip } from './VerificationChip';
 
 const FLAG_ROW: Readonly<Record<SecurityRow['severity'], string>> = {
@@ -175,7 +179,12 @@ function CopyTarget({ text, kind }: { text: string; kind: SecurityRow['kind'] })
   );
 }
 
-function verificationMeta(row: SecurityRow): string {
+function verificationMeta(row: SecurityRow, probe: ProbeFindingFacts | null): string {
+  if (probe !== null) {
+    return probe.noOwnership
+      ? 'probe check, no ownership signal, no model call'
+      : 'probe check, no model call';
+  }
   switch (row.verification) {
     case 'deterministic':
       return 'rule match, no model call';
@@ -203,7 +212,13 @@ function verdictText(row: SecurityRow, observation: string | null): string | nul
 }
 
 /** The footer: what the scorer's breakdown says this finding did to the security score. */
-function shareWords(row: SecurityRow): { amount: string; text: string; charged: boolean } {
+function shareWords(
+  row: SecurityRow,
+  probe: ProbeFindingFacts | null,
+): { amount: string; text: string; charged: boolean } {
+  if (probe?.noOwnership === true && row.share.kind === 'not_counted') {
+    return { amount: '±0.00', text: 'not scored: unverified, no ownership signal', charged: false };
+  }
   switch (row.share.kind) {
     case 'charged':
       return {
@@ -242,7 +257,17 @@ function shareWords(row: SecurityRow): { amount: string; text: string; charged: 
  * verified against the 0.80 bar, the evidence (code or response headers, secrets masked), the
  * recommendation, and what it does to the security score.
  */
-export function SecurityFindingDetail({ row }: { row: SecurityRow }) {
+export function SecurityFindingDetail({
+  row,
+  runId,
+  probe = null,
+}: {
+  row: SecurityRow;
+  /** The run the finding belongs to; probe findings read their exchanges with it. */
+  runId?: string | undefined;
+  /** Probe findings: the probe and what the run recorded about it. */
+  probe?: ProbeFindingFacts | null | undefined;
+}) {
   const info = row.info;
   const excerpt = info?.excerpt;
   const headers = info?.responseHeaders;
@@ -250,17 +275,26 @@ export function SecurityFindingDetail({ row }: { row: SecurityRow }) {
   const TargetIcon =
     row.kind === 'url' ? GlobeIcon : row.kind === 'package' ? PackageIcon : CodeIcon;
   const observation = verifierObservation(info);
-  const verdict = verdictText(row, observation);
+  const verdict =
+    probe === null
+      ? verdictText(row, observation)
+      : info?.hypothesis === undefined || info.hypothesis === ''
+        ? null
+        : info.hypothesis;
   const observations = (info?.observations ?? []).filter((entry) => entry.text !== observation);
   const modelChecked = row.verification === 'llm_confirmed' || row.verification === 'llm_rejected';
-  const footer = shareWords(row);
+  const footer = shareWords(row, probe);
   return (
     <article aria-label={row.title} data-testid="security-detail">
       <Section>
         <div className="flex flex-wrap items-center gap-2">
           <SeverityChip severity={row.severity} />
           <MonoTag>{row.ruleId}</MonoTag>
-          <MonoTag>{SOURCE_TAG[row.source]}</MonoTag>
+          {row.source === 'probe' ? (
+            <SourceBadge source="probe" />
+          ) : (
+            <MonoTag>{SOURCE_TAG[row.source]}</MonoTag>
+          )}
         </div>
         <h3
           className={`mt-2.5 text-[16px] leading-[22px] font-semibold ${row.verification === 'llm_rejected' ? 'text-text-2' : 'text-text'}`}
@@ -270,7 +304,9 @@ export function SecurityFindingDetail({ row }: { row: SecurityRow }) {
         <div className="mt-1.5 flex items-center justify-between gap-3">
           <p className="flex min-w-0 items-center gap-2 font-mono text-[12px] leading-[18px] text-text">
             <TargetIcon aria-hidden className="size-3.5 shrink-0 text-text-3" />
-            <span className="truncate">{row.path}</span>
+            <span className="truncate">
+              <TemplatedPath path={row.path} />
+            </span>
             {row.position === '' ? null : <span className="-ml-2 shrink-0">{row.position}</span>}
           </p>
           <CopyTarget text={`${row.path}${row.position}`} kind={row.kind} />
@@ -280,61 +316,100 @@ export function SecurityFindingDetail({ row }: { row: SecurityRow }) {
       <Section>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <VerificationChip verification={row.verification} confidence={row.confidence} />
-          <span className="text-small text-text-3">{verificationMeta(row)}</span>
+          <span className="text-small text-text-3">{verificationMeta(row, probe)}</span>
         </div>
         <div className="mt-3.5 flex gap-4">
           <Meter
-            label={modelChecked ? 'Confidence after verification' : 'Scanner confidence'}
+            label={
+              probe !== null
+                ? 'Probe confidence'
+                : modelChecked
+                  ? 'Confidence after verification'
+                  : 'Scanner confidence'
+            }
             value={row.confidence}
             fill={row.verification === 'llm_confirmed' ? 'bg-accent' : 'bg-[#5C6673]'}
             empty="not recorded"
           />
+          {probe === null ? null : (
+            <dl className="grid shrink-0 grid-cols-[auto_auto] gap-x-4 text-small">
+              <dt className="text-text-2">Requests</dt>
+              <dd className="text-right font-mono text-text tabular-nums">
+                {probe.requests === null
+                  ? `cap ${String(probe.probe.cap)}`
+                  : `${String(probe.requests)} of ${String(probe.probe.cap)}`}
+              </dd>
+              <dt className="text-text-2">Origin</dt>
+              <dd className="text-right text-text">
+                {probe.origin === null ? 'not recorded' : ORIGIN_STATUS[probe.origin].label}
+              </dd>
+            </dl>
+          )}
         </div>
         {verdict === null ? null : (
           <p className="mt-3 text-[13px] leading-5 text-text-2">{verdict}</p>
         )}
-      </Section>
-
-      <Section>
-        <div className="flex items-baseline justify-between">
-          <SectionLabel>
-            {excerpt !== undefined
-              ? 'Code'
-              : headers !== undefined
-                ? 'Response headers'
-                : 'Evidence'}
-          </SectionLabel>
-          {excerpt === undefined ? null : (
-            <span className="text-small text-text-3 tabular-nums">
-              lines {String(excerpt.startLine)}–
-              {String(excerpt.startLine + excerpt.lines.length - 1)}
+        {probe?.noOwnership === true ? (
+          <p
+            className="mt-3 flex gap-2 rounded-card bg-bg-2 px-3 py-2.5 text-small text-text-2"
+            data-testid="idor-ownership-note"
+          >
+            <UserIcon aria-hidden className="mt-px size-3.5 shrink-0 text-text-3" />
+            <span>
+              Ownership signal: <span className="font-semibold text-text">none found</span>. With
+              one (the test account named in its own order, or a different owner in the neighbour)
+              this check is deterministic at 0.85 and scored.
             </span>
-          )}
-        </div>
-        {excerpt !== undefined ? (
-          <Code excerpt={excerpt} severity={row.severity} />
-        ) : headers !== undefined ? (
-          <Headers request={headers.request} rows={headers.rows} severity={row.severity} />
-        ) : observations.length === 0 ? (
-          <p className="mt-2 text-small text-text-3">
-            The stored finding names no occurrences beyond its target.
-          </p>
-        ) : (
-          <ul className="mt-2 space-y-1 font-mono text-[12px] leading-[18px] text-text-2">
-            {observations.map((observation, index) => (
-              <li key={index} className="break-words">
-                {observation.text}
-              </li>
-            ))}
-          </ul>
-        )}
-        {secret ? (
-          <p className="mt-2.5 flex items-start gap-2 text-small text-text-3">
-            <LockIcon aria-hidden className="mt-px size-3.5 shrink-0" />
-            The value is masked here, in stored findings and in exports.
           </p>
         ) : null}
       </Section>
+
+      {probe !== null && runId !== undefined ? (
+        <Section>
+          <HttpExchangeViewer runId={runId} row={row} />
+        </Section>
+      ) : (
+        <Section>
+          <div className="flex items-baseline justify-between">
+            <SectionLabel>
+              {excerpt !== undefined
+                ? 'Code'
+                : headers !== undefined
+                  ? 'Response headers'
+                  : 'Evidence'}
+            </SectionLabel>
+            {excerpt === undefined ? null : (
+              <span className="text-small text-text-3 tabular-nums">
+                lines {String(excerpt.startLine)}–
+                {String(excerpt.startLine + excerpt.lines.length - 1)}
+              </span>
+            )}
+          </div>
+          {excerpt !== undefined ? (
+            <Code excerpt={excerpt} severity={row.severity} />
+          ) : headers !== undefined ? (
+            <Headers request={headers.request} rows={headers.rows} severity={row.severity} />
+          ) : observations.length === 0 ? (
+            <p className="mt-2 text-small text-text-3">
+              The stored finding names no occurrences beyond its target.
+            </p>
+          ) : (
+            <ul className="mt-2 space-y-1 font-mono text-[12px] leading-[18px] text-text-2">
+              {observations.map((observation, index) => (
+                <li key={index} className="break-words">
+                  {observation.text}
+                </li>
+              ))}
+            </ul>
+          )}
+          {secret ? (
+            <p className="mt-2.5 flex items-start gap-2 text-small text-text-3">
+              <LockIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+              The value is masked here, in stored findings and in exports.
+            </p>
+          ) : null}
+        </Section>
+      )}
 
       <Section>
         <SectionLabel>Recommendation</SectionLabel>

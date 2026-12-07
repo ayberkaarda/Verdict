@@ -11,8 +11,9 @@ import {
   penaltyLines,
   weightSegments,
 } from '../ui/security';
+import type { ProbeHealthNote } from '../ui/probes';
 import { BAND_FILL, scoreBand } from '../ui/status-style';
-import { ChevronIcon, DashIcon, WarningIcon } from './icons';
+import { CheckIcon, ChevronIcon, DashIcon, WarningIcon } from './icons';
 
 /** The Security row of the Health panel: scored with its notes, scanning, or n/a with why. */
 export function SecurityScoreRow({
@@ -22,6 +23,10 @@ export function SecurityScoreRow({
   notCounted,
   partial,
   auditNote,
+  markedPartial = partial !== null,
+  probesIncomplete = false,
+  probeNote = null,
+  probeCounted = null,
 }: {
   state: SecurityState;
   /** The scorer's penalty, or the stored sub-score's complement when no breakdown was recorded. */
@@ -34,9 +39,30 @@ export function SecurityScoreRow({
   partial: number | null;
   /** `Dependency audit not run · no consent`, or null when it ran. */
   auditNote: string | null;
+  /** The scorer marked the sub-score partial (unverified high findings or unfinished probes). */
+  markedPartial?: boolean | undefined;
+  /** The scorer recorded that PROBING started but did not finish. */
+  probesIncomplete?: boolean | undefined;
+  /** Deep runs: the probe line (probing, completed, not run, incomplete). */
+  probeNote?: ProbeHealthNote | null | undefined;
+  /** Counted rule-and-target pairs that came from probes; null when not recorded. */
+  probeCounted?: number | null | undefined;
 }) {
   const value = state.kind === 'scored' ? state.value : null;
   const band = scoreBand(value);
+  const penaltyLine = (kept: boolean) =>
+    penalty === null ? null : (
+      <p className="mt-1.5 text-small text-text-2">
+        Penalty {fixed2(penalty)}
+        {counted === null
+          ? ''
+          : ` from ${String(counted)} counted ${counted === 1 ? 'finding' : 'findings'}`}
+        {counted !== null && probeCounted !== null && probeCounted > 0 && !kept
+          ? `, ${String(probeCounted)} of them from probes`
+          : ''}
+        {kept ? ', kept from the probes that ran' : ''}
+      </p>
+    );
   const unverified = notCounted?.unverified ?? 0;
   const rejected = notCounted?.rejected ?? 0;
   return (
@@ -44,11 +70,12 @@ export function SecurityScoreRow({
       <div className="flex items-baseline justify-between">
         <span className="flex items-center gap-2 text-text">
           Security
-          {value !== null && partial !== null ? (
+          {value !== null && markedPartial ? (
             <span
-              className="inline-flex h-[18px] items-center rounded-chip bg-warn/14 px-1.5 text-[11px] font-semibold text-warn"
+              className="inline-flex h-[18px] items-center gap-1 rounded-chip bg-warn/14 px-1.5 text-[11px] font-semibold text-warn"
               data-testid="security-partial"
             >
+              <WarningIcon aria-hidden className="size-3" strokeWidth={2.2} />
               Partial
             </span>
           ) : null}
@@ -67,20 +94,34 @@ export function SecurityScoreRow({
               style={{ transform: `scaleX(${String(state.value)})` }}
             />
           </div>
-          {penalty === null ? null : (
-            <p className="mt-1.5 text-small text-text-2">
-              Penalty {fixed2(penalty)}
-              {counted === null
-                ? ''
-                : ` from ${String(counted)} counted ${counted === 1 ? 'finding' : 'findings'}`}
+          {probesIncomplete && probeNote?.kind === 'incomplete' ? (
+            <div className="mt-1.5" data-testid="probes-partial">
+              <p className="flex items-start gap-1.5 text-small text-text">
+                <WarningIcon aria-hidden className="mt-px size-3.5 shrink-0 text-warn" />
+                Partial: probes did not finish
+                {probeNote.reason === null ? '' : ` (${probeNote.reason})`}
+              </p>
+              {probeNote.unfinished === '' ? null : (
+                <p className="mt-0.5 text-small text-text-2">{probeNote.unfinished}</p>
+              )}
+            </div>
+          ) : probesIncomplete ? (
+            <p
+              className="mt-1.5 flex items-start gap-1.5 text-small text-text"
+              data-testid="probes-partial"
+            >
+              <WarningIcon aria-hidden className="mt-px size-3.5 shrink-0 text-warn" />
+              Partial: probes did not finish
             </p>
-          )}
+          ) : null}
+          {penalty === null || probesIncomplete ? null : penaltyLine(false)}
           {partial === null ? null : (
             <p className="mt-0.5 flex items-start gap-1.5 text-small text-text-2">
               <WarningIcon aria-hidden className="mt-px size-3.5 shrink-0 text-warn" />
               {partialText(partial)}
             </p>
           )}
+          {penalty !== null && probesIncomplete ? penaltyLine(true) : null}
           {unverified + rejected === 0 ? null : (
             <p className="mt-0.5 text-small text-text-3">
               Not counted:{' '}
@@ -98,6 +139,7 @@ export function SecurityScoreRow({
               {auditNote}
             </p>
           )}
+          <ProbeLine note={probeNote} />
         </>
       ) : state.kind === 'scanning' ? (
         <>
@@ -118,7 +160,8 @@ export function SecurityScoreRow({
           </p>
           <p className="mt-0.5 text-small text-text-3">Joins the score when the scan completes</p>
         </>
-      ) : state.warn ? (
+      ) : null}
+      {state.kind === 'scored' || state.kind === 'scanning' ? null : state.warn ? (
         <>
           <p className="mt-1.5 flex items-start gap-1.5 text-small text-text-2">
             <WarningIcon aria-hidden className="mt-px size-3.5 shrink-0 text-warn" />
@@ -131,8 +174,59 @@ export function SecurityScoreRow({
       ) : (
         <p className="mt-1.5 text-small text-text-3">{state.reason}</p>
       )}
+      {state.kind !== 'scored' && probeNote !== null ? <ProbeLine note={probeNote} /> : null}
     </div>
   );
+}
+
+/** The probe status line under the Security row of a Deep run (DESIGN.md "Health panel with probes"). */
+function ProbeLine({ note }: { note: ProbeHealthNote | null }) {
+  if (note === null) {
+    return null;
+  }
+  switch (note.kind) {
+    case 'probing':
+      return (
+        <div data-testid="probe-health" data-kind="probing">
+          <p className="mt-1.5 flex items-center gap-2 text-small text-text-2">
+            <span
+              aria-hidden
+              className="size-1.5 shrink-0 animate-pulse-soft rounded-full bg-accent"
+            />
+            Probing · {String(note.findings)} probe {note.findings === 1 ? 'finding' : 'findings'}{' '}
+            so far
+          </p>
+          <p className="mt-0.5 text-small text-text-3">
+            Probe findings join the score as they are found
+          </p>
+        </div>
+      );
+    case 'completed':
+      return (
+        <p
+          className="mt-0.5 flex items-center gap-1.5 text-small text-text-3"
+          data-testid="probe-health"
+          data-kind="completed"
+        >
+          <CheckIcon aria-hidden className="size-3.5 shrink-0" />
+          Probes completed · {String(note.requests)} of 150 requests
+        </p>
+      );
+    case 'not_run':
+      return (
+        <p
+          className="mt-0.5 flex items-center gap-1.5 text-small text-text-3"
+          data-testid="probe-health"
+          data-kind="not_run"
+        >
+          <DashIcon aria-hidden className="size-3.5 shrink-0" />
+          Probes not run · {note.reason}
+        </p>
+      );
+    case 'incomplete':
+      // Shown with the partial note above.
+      return null;
+  }
 }
 
 const PENALTY_WORD: Readonly<Record<PenaltyLine['severity'], string>> = {
@@ -208,10 +302,13 @@ export function ScoreBreakdown({
   mode,
   score,
   security,
+  probeNote = null,
 }: {
   mode: RunMode;
   score: HealthScore | null;
   security: SecurityState;
+  /** Deep runs: what the probes did, for the explanation under the penalty table. */
+  probeNote?: ProbeHealthNote | null | undefined;
 }) {
   const table = penaltyLines(score);
   const penalty = table?.penalty ?? null;
@@ -265,8 +362,9 @@ export function ScoreBreakdown({
                 </span>
               </p>
               <p className="mt-2 text-small text-text-3">
-                Each rule and target counts once. Unverified and rejected findings, and a skipped
-                dependency audit, add nothing. The penalty is capped at 1.
+                {mode === 'deep'
+                  ? 'Each rule and target counts once, probe findings included. Unverified and rejected findings, a skipped audit and probes that did not run add nothing. The penalty is capped at 1.'
+                  : 'Each rule and target counts once. Unverified and rejected findings, and a skipped dependency audit, add nothing. The penalty is capped at 1.'}
               </p>
             </div>
           ) : scored ? (
@@ -277,6 +375,7 @@ export function ScoreBreakdown({
           ) : (
             <p className="text-small text-text-2">{naSentence(mode, security, score)}</p>
           )}
+          {scored ? <PartialExplanation score={score} probeNote={probeNote} /> : null}
           {recorded ? null : (
             <p className="mt-2 text-small text-text-3">
               The weights used were not recorded with this score.
@@ -285,6 +384,45 @@ export function ScoreBreakdown({
           <WeightsBar score={score} />
         </div>
       </Presence>
+    </div>
+  );
+}
+
+/** Why security is partial (or why probes changed nothing), from the recorded breakdown. */
+function PartialExplanation({
+  score,
+  probeNote,
+}: {
+  score: HealthScore | null;
+  probeNote: ProbeHealthNote | null;
+}) {
+  const security = score?.breakdown?.security;
+  const sentences: string[] = [];
+  if (security?.partial === true && security.probesIncomplete === true) {
+    sentences.push(
+      probeNote?.kind === 'incomplete' && probeNote.reason === 'deadline'
+        ? 'Probes stopped at the run deadline, so security is marked partial: the probes that did not finish could have found more. The findings they did report count like scanner findings. The next Deep run that finishes its probes scores in full.'
+        : 'Probes did not finish, so security is marked partial: the probes that did not finish could have found more. The findings they did report count like scanner findings. The next Deep run that finishes its probes scores in full.',
+    );
+  }
+  if (security?.partial === true && security.unverifiedHigh > 0) {
+    sentences.push(
+      `Security is partial because ${String(security.unverifiedHigh)} high or critical ${security.unverifiedHigh === 1 ? 'finding stayed' : 'findings stayed'} unverified: shown, not scored.`,
+    );
+  }
+  if (probeNote?.kind === 'not_run' && probeNote.reason === 'not authorised') {
+    sentences.push(
+      'No origin was authorised for probing, so no probe ran. A probe that did not run never lowers the score or marks it partial.',
+    );
+  }
+  if (sentences.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-3 space-y-2 text-small text-text-2" data-testid="partial-explanation">
+      {sentences.map((sentence) => (
+        <p key={sentence}>{sentence}</p>
+      ))}
     </div>
   );
 }

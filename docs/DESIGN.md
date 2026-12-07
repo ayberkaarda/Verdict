@@ -369,3 +369,148 @@ All values come from the motion tokens above.
 | Scanning dot | `animate-pulse-soft` |
 
 Reduced motion keeps colour changes. Press becomes opacity 0.85, swaps and Presence become opacity-only, bars appear at rest, and the pulse is off.
+
+## Phase 6
+
+Mockups: `docs/images/design/p6-dashboard-deep.png`, `p6-probe-authorisation.png`, `p6-run-probes.png`, `p6-health-probes.png`. Sample data continues northwind-shop: run #45, Deep, managed launch of web (`localhost:3000`), with api (`127.0.0.1:4000`) and admin (`localhost:4100`) reused; runs #46 and #47 attach to `http://localhost:5173`. No new colour, type or motion tokens.
+
+### Probe ids, rules and caps
+
+| Probe id | Label | Rule id | Severity | Cap | Methods |
+|---|---|---|---|---|---|
+| `verbose_errors` | Verbose errors | `probe.errors.stack-trace` | medium | 12 requests | GET |
+| `reflected_xss` | Reflected XSS | `probe.xss.reflected` | high | 16 requests | GET |
+| `open_redirect` | Open redirect | `probe.redirect.open` | medium | 16 requests | GET, redirects read and never followed |
+| `idor` | ID manipulation | `probe.idor.id-manipulation` | high | 24 requests | GET |
+| `auth_bypass` | Session after logout | `probe.auth.session-after-logout` | high | 24 requests | GET, POST to the app's logout form |
+| `rate_limit` | Login rate limit | `probe.auth.no-rate-limit` | medium | 20 attempts | POST to the app's login form |
+
+Probes are listed in this run order everywhere. All in-scope origins share one budget of 150 requests. Method tags are mono 11/600 on bg-3 (`GET`, `POST logout`, `POST login`), never colour alone.
+
+### Shared glyph and source vocabulary
+
+- **Probe glyph**: a crosshair (circle plus four ticks, Lucide `crosshair`). It marks the Probe source badge, the Probe filter chip, the probe summary header, the dialog icon tile and the Dashboard probe note.
+- **Source badge** (finding rows): 18 px, radius 4, 1 px line-2 border, Inter 11/600 text-2, 11 px glyph. Labels `SAST` (code glyph), `Crawl` (globe), `Probe` (crosshair). In the detail header the long form is used: `SAST`, `crawl response`, `Probe`.
+- **Origin authorisation chip** (22 px, radius 4, 11/600, 12 px glyph), from `ProbeOriginStatusValues`:
+
+| Status | Label | Glyph | Style |
+|---|---|---|---|
+| `managed` | Managed | check | passed at 14 % fill, passed text |
+| `pre_authorised` | Pre-authorised | check | passed at 14 % fill, passed text |
+| `answered` | Answered | check | passed at 14 % fill, passed text |
+| `declined` | Declined | dash | bg-3 fill, text-2 |
+| `not_answered` | Not answered | clock | warn at 12 % fill, warn text, warn at 40 % border |
+| `non_loopback` | Non-loopback | slashed circle | transparent, text-3, line-2 border |
+| `not_in_origin_set` | Not in this run | slashed circle | transparent, text-3, line-2 border |
+
+- **Probe status chip** (same shape): `Completed` (check, bg-3, text-2), `Running` (pulsing accent dot, accent at 12 %), `Queued` (open circle, text-3, line-2 border), `Incomplete` (triangle, warn as above), `Not run` (dash, text-3, line-2 border). A reason line in 12/16 text-3 follows under the chip when there is one: `not authorised`, `no test account configured` (`no_credentials`), `no login form found` (`no_login_page`), `deadline`, `request budget used up` (`budget`), plus `login_failed`, `no_logout`, `no_targets`, `cancelled`, `app_not_started` in the same plain wording.
+
+### Dashboard › Deep mode
+
+- **Deep mode card**: extras read `+ SAST, security probes`. The adaptive row wraps, so the extras move to a second line, right-aligned, when the card is narrow.
+- **Run line**: under Run Verdict, the Deep sub-line reads `Up to 5 adaptive rounds, SAST, then active security probes against this run's loopback origins.`
+- **ProbeNote**: a panel under the run line (36 px icon tile, title 600, body text-2 max 80ch). Its content depends on mode and target:
+
+| Case | Tile | Title | Body |
+|---|---|---|---|
+| Deep, managed launch | crosshair on accent 12 % | `Probes run on the services this run starts` | `web and api start from this trusted workspace, so Verdict probes them without asking. A service it finds already running and reuses is asked about during the run; tests do not wait for the answer.` |
+| Deep, loopback attach | question mark on warn 14 % | `Verdict asks before probing this app` | `Verdict did not start <url>, so Run Verdict first asks whether to probe it in this run. The answer is never stored, and the run goes ahead either way.` plus the link `Preview the authorisation dialog` |
+| Deep, non-loopback attach | slashed circle on bg-3 | `Probes will not run: non-loopback target` | `<host> is not a loopback address. Deep runs every other step against it and reports the probes as not run (non-loopback). Nothing is asked and no probe request is sent.` |
+| Quick or Standard | dash on bg-3 | `No security probes in <mode> mode` | `Active probes run only in Deep runs. …` |
+
+  The managed and loopback cases add four fact tags (24 px, bg-3, text-2, 12 px glyph): `Loopback origins only`, `GET and HEAD; POST to login and logout forms`, `Six probes, at most 150 requests`, `Authorised per run, never stored`.
+- **AttachUrlField host line**: one 12 px line under the input, classified live as the URL is typed: `Loopback · localhost · Deep asks before probing it` (check), `Not loopback · allowed in Settings · probes will not run` (slashed circle) or `Not a valid URL yet.` (dash). Loopback means `localhost`, `127.0.0.0/8` or `[::1]`.
+- **Who is asked before probing** (side panel): Services this run starts → `Not asked`; Attach URL on loopback → `Asked` (warn, before the run); Reused service on loopback → `Asked` (warn, during the run, until probing starts); Any non-loopback origin → `Never probed`.
+- **Run Verdict with Deep and a loopback attach URL** opens the pre-run ProbeAuthorisationDialog; the answer becomes `probeOrigins` for that run only.
+
+### Probe authorisation dialog
+
+- **Shell**: the Dialog shell, 680 px wide, with a 40 px warn icon tile holding the crosshair. Title 18/24, lead 14/22 in text-2. There is no acknowledgement checkbox. The footer on bg-0 has a left status slot and, on the right, `Not this run` (secondary) then `Authorise for this run` (primary).
+- **Pre-run variant** (Deep attach from the Dashboard):
+  - Title `Authorise security probes for this run?`
+  - Lead `Deep mode sends requests that try to break your app's security: malformed input, redirect and session tricks, and repeated logins. Verdict did not start this app, so it asks before probing it.`
+  - Footer status `Asked before run #46 starts · applies to this origin only`.
+- **In-run variant** (a reused loopback service, opened from the `log` event carrying `probeAuthorisation`):
+  - Title `Probe a reused service as well?`
+  - Lead `Verdict found api already running on this address and reused it instead of starting it, so it did not launch that process. Tests keep running while you decide.`
+  - Footer status is a `role="timer"` countdown: clock glyph, `Probing starts in about`, mono `0:42`, and an 88×4 px bar that shrinks with `scaleX`. The bar is accent and turns warn in the last 10 s. The time is the engine's estimate of when PROBING starts plus the 2 s grace.
+- **Withdrawn state** (in-run, unanswered when PROBING starts plus 2 s): a warn banner above the origin box (warn at 8 % fill, 35 % border, triangle) reads `Withdrawn: probing started without an answer` / `This origin was not probed in run #45 and the summary records it as not answered. Tests and the scan were not affected. The next Deep run asks again.` The footer swaps to `Not answered · not probed in this run` (clock) and a single `Close` button. The two answer buttons are removed, not disabled.
+- **Body, in order**:
+  1. Origin box (bg-0, line-2 border, mono 14) with a kind tag (`attached` or `api · reused`, mono 11 on bg-3) and on the right `✓ Loopback · 127.0.0.1`. Under it, 12 px text-3: where the origin came from, and that other origins are not probed unless asked about (pre-run), or that the managed web service is probed without asking (in-run).
+  2. Three fact cells on bg-2 (`repeat(3, minmax(0, 1fr))`, stacked below 640 px): `This run only` / `Never stored. Every Deep run asks again.`; `Loopback only` / `Requests to any other host are refused.`; `Marked requests` / `User agent Verdict-Probe/0.6.0`.
+  3. Probe list on bg-2: header `Six probes, at most 150 requests in total`, right `run after the scan, one request at a time`. Each row has the name (600), a one-line description in text-2, the method tags, and the cap in mono (`≤ 12` over `requests`, `≤ 20` over `attempts`). A footer line reads `GET and HEAD only. POST goes only to this app's own login and logout forms. Never PUT, PATCH, DELETE or an API POST. The 150 requests are shared by every origin authorised in this run.`
+  4. Notes (13/20 text-3, 16 px icons). User: `After all tests, the session probe signs in and out once with the configured test account, qa@northwind.test. The rate-limit probe tries 20 logins as a synthetic user, verdict-probe-…@example.invalid, never your account.` Triangle: `The rate-limit probe runs last and stops at the first sign of a limit. If the app locks out by address, logins from this machine may be slowed for a while.`
+- **Result card** after closing: `Probes authorised for this run` (passed check), `Not probed in this run` (dash), or `Not probed: not answered in time` (warn clock), followed by the origin in mono and one line saying what the summary will record.
+- **Never opens** for a managed launch of a trusted workspace, for Quick or Standard runs, or for a non-loopback target.
+
+### RunView › Security probes
+
+- **Phase bar**: Deep adds a `Probe` segment between `Scan` and `Report`, with `flex-grow` from `probeMs` (90 s) and a minimum width of 100 px so its state text fits; the other Deep segments use a 64 px minimum. Segment states:
+  - active: accent fill, pulsing dot, `0:38 / 1:30`.
+  - done: check, `1:04`.
+  - incomplete: done track in warn at 55 %, triangle, `incomplete` in warn.
+  - skipped: dashed, `not authorised` or `non-loopback`.
+  Quick and Standard have no Probe segment, because no probing phase event exists. An attach run shows `Start app` skipped with `attached`.
+- **Services row**: reused services show `reused` in text-2 with their mono URL; an attach run shows one `app · attached` chip.
+- **ProbeSummaryCard** (Panel, at the top of the Security tab; History › run detail uses the same card):
+  - Header: crosshair, `Security probes`, status chip (`Probing` with pulse / `Completed` / `Incomplete · deadline` / `Not run`).
+  - Strip of four cells (`repeat(auto-fit, minmax(170px, 1fr))`):
+    - `Probe requests`: `70 of 150, shared by all origins` with a 4 px bar. The bar is accent while running, #5C6673 when done and warn when incomplete.
+    - `N probe findings`, with `5 counted, 1 unverified`, `so far, scored when the run ends` or `all kept and counted`.
+    - `N origins probed`, with a short reason.
+    - Probing time in mono, `of the 1:30 probing share`, and `user agent Verdict-Probe/0.6.0`.
+  - Body: two columns (`minmax(0,1fr) minmax(0,1.4fr)`, stacked below 1180 px):
+    - Origins: chip, mono origin, service tag and note. A `not_answered` row adds the link `Authorise on the next run`.
+    - Probes table (`minmax(0,1fr) 150px 92px 56px`: Probe · rule / Status / Requests / Found): name 500 with the mono rule underneath; status chip with reason; mono `9 / 16` over a 64×3 px bar; findings count, or `—` when not run. The running row is tinted accent at 4 %.
+  - Footer note in text-3 explaining the state.
+  - **Not authorised** state: adds a CTA block above the columns: dash tile, `Not run: no origin was authorised for probing`, body `You chose Not this run for <origin>, so Verdict sent no probe requests. Authorisation is never stored, so the next Deep run asks again before it starts.`, the line `Not counted. Probes that did not run never lower the score or mark it partial.`, and the secondary sm button `Authorise on the next run` (crosshair). The button opens the Dashboard with Deep and that attach URL; the dialog then asks at start.
+- **Security findings list**:
+  - Toolbar: a Source group (`All sources` / `SAST` / `Crawl` / `Probe`, with glyphs and counts) before the verification chips and the search. The severity chips from Phase 5 stay (left out of the board for space); the toolbar wraps.
+  - Rows: each row's second line starts with the source badge, then the rule and the target.
+  - IDOR targets keep `{id}` and show it in accent, as OpenAPI params do.
+  - Empty probe filter: `No probe findings in this run.`
+  - Footer note: `Probe findings come from deterministic checks on real responses, with no model call. Each rule and target counts once. An ID manipulation finding without an ownership signal stays unverified and is not scored.`
+- **Probe finding detail** (Panel, 540 px, sticky):
+  - Header: Probe source tag.
+  - Verification: chip (`Deterministic`, or `Unverified` for IDOR without an ownership signal) and the meta `probe check, no model call`. Then a `Probe confidence` meter with the 0.80 tick, a key-value pair `Requests 9 of 16` and `Origin Managed`/`Answered`, and the verdict sentence.
+  - IDOR unverified also shows a bg-2 note: `Ownership signal: none found. With one (the test account named in its own order, or a different owner in the neighbour) this check is deterministic at 0.85 and scored.` Its footer reads `±0.00  not scored: unverified, no ownership signal`. As an unverified high finding it marks security partial.
+- **HttpExchangeViewer** (evidence section `HTTP exchanges`, meta `N recorded · up to 3 per finding`):
+  - Selector: a vertical segmented list, one 28 px mono row per exchange (`1  GET  /api/orders/1042  200`), pressed row on bg-3, 5xx status in the failed colour.
+  - Caption in text-2 saying what the exchange shows (`The cookie captured before logout, replayed afterwards.`).
+  - One bg-0 block, mono 12/20, three parts divided by hairlines:
+    - **Request**: method in 600 plus path exactly as sent (URL-encoded), then the selected headers in a `176px minmax(0,1fr)` grid: `user-agent`, `x-verdict-probe`, `cookie`, `content-type`, and a `form body` line for POSTs.
+    - **Response**: status line, timing and type on the right, then the selected headers. The decisive header row is tinted with the severity at 10 % plus the inset bar. Missing headers read `(not sent)` in text-3.
+    - **Body excerpt** (`lines 40–43 · redacted`): a 40 px line-number gutter, no wrapping, horizontal scroll, and the matched line marked like a flagged code line.
+  - Redirects and header-only exchanges show one text-3 line instead of a body (`No body: a redirect. verdict-probe.invalid was never contacted.`).
+  - Lock note: `Shown as plain text, never rendered. Cookies, tokens and passwords are masked here, in stored findings and in exports; bodies are cut to 1 KB.`
+  - Implementation: every value is a text node inside a `pre`-like element. Never use `dangerouslySetInnerHTML` or markup parsing, so the XSS marker `<vrdct-…>` shows literally. Secrets use the Phase 5 mask (`sid=••••••••3a1f`).
+
+### Health panel with probes
+
+- **Partial chip**: next to the `Security` label, 18 px, warn at 14 %, triangle and `Partial`, shown when security is scored and partial.
+- **Notes**, warn triangle, in this order:
+  - `Partial: probes did not finish (deadline)` (text), then a text-2 line naming the probes that did not finish (`Session after logout incomplete, login rate limit not run`).
+  - `N high or critical finding(s) could not be verified`, as in Phase 5.
+  - The penalty line, which names the probe share (`Penalty 0.61 from 7 counted findings, 5 of them from probes`).
+- **Other states**:
+  - Running: `Probing · 41 of 150 requests · 4 of 6 probes` with the pulsing dot, and `Probe findings join the score as they are found`. The score is provisional, not n/a, because the scanner has already completed.
+  - Probes not authorised: `Probes not run · not authorised` (dash, text-3). Not partial, and the score is unaffected.
+  - Completed: `Probes completed · 70 of 150 requests` (check, text-3).
+- **Ring caption**: `partial` when the run stopped at its deadline while probing.
+- **Breakdown disclosure**: the penalty footnote becomes `Each rule and target counts once, probe findings included. Unverified and rejected findings, a skipped audit and probes that did not run add nothing. The penalty is capped at 1.` The deadline explanation reads `Probes stopped at the run deadline, so security is marked partial: the probes that did not finish could have found more. The findings they did report count like scanner findings. The next Deep run that finishes its probes scores in full.`
+
+### Motion used in Phase 6
+
+All values come from the motion tokens above.
+
+| Element | Tokens |
+|---|---|
+| Authorisation dialog and scrim | Presence enter/exit (`--duration-enter` / `--duration-exit`, `--motion-enter-scale`, `--motion-rise`) |
+| Variant switch, withdrawn banner, footer swap | ViewTransition (`--duration-view-enter`, `--motion-rise`, `--motion-blur`), keyed by variant |
+| Countdown bar | `transform: scaleX()` over 1000 ms linear per tick (time progress, so linear); colour to warn over `--duration-state` |
+| Probe summary state swap, exchange swap, finding detail swap | ViewTransition keyed by run state, exchange index or finding id |
+| Request meters and active phase fill | `scaleX` from 0 over 480 ms `--ease-out` on first show |
+| Running probe, Probing chip, active Probe segment, health probing line | `animate-pulse-soft` |
+| Buttons, chips, rows, mode cards | press `--motion-press-scale` (mode cards 0.98) over `--duration-press`; hover colour over `--duration-hover` |
+
+Reduced motion keeps colour changes. Press becomes opacity 0.85, swaps and Presence become opacity-only, bars appear at rest, the countdown bar steps once a second without a transition, and the pulse is off.

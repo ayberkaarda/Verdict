@@ -2,7 +2,8 @@ import { type RunState, adaptiveKnown, adaptiveOf } from '../engine/run-state';
 import { adaptStopWord } from '../ui/adaptive';
 import { clock } from '../ui/format';
 import { type ModelRoles, PHASE_SLOTS, modeInfo, skipReason } from '../ui/modes';
-import { CheckIcon, RefreshIcon } from './icons';
+import { REASON_TEXT } from '../ui/probes';
+import { CheckIcon, RefreshIcon, WarningIcon } from './icons';
 
 type SegmentState = 'done' | 'active' | 'skipped' | 'pending';
 
@@ -21,6 +22,12 @@ export interface PhaseSegment {
   doneNote?: string;
   /** Adaptive rounds use the loop glyph while active and a narrower minimum width. */
   adaptive?: boolean;
+  /** The Probe segment (Deep): wider minimum so its state text fits. */
+  probe?: boolean;
+  /** A done segment whose phase did not finish its work (probes stopped at the deadline). */
+  incomplete?: boolean;
+  /** Its time was not recorded (a run read back from the engine has no phase events). */
+  timeUnknown?: boolean;
 }
 
 /**
@@ -33,6 +40,10 @@ export function phaseSegments(run: RunState, elapsed: number, models?: ModelRole
   const mode = modeInfo(run.mode);
   const segments: PhaseSegment[] = [];
   for (const slot of PHASE_SLOTS) {
+    if (slot.phase === 'probing' && mode.probeMs === 0) {
+      // Quick and Standard have no PROBING phase event, so no Probe segment.
+      continue;
+    }
     const phase = run.phases[slot.phase];
     let state: SegmentState = phase?.status ?? 'pending';
     if (finished && state === 'pending') {
@@ -45,6 +56,33 @@ export function phaseSegments(run: RunState, elapsed: number, models?: ModelRole
         : state === 'active'
           ? Math.max(0, elapsed - started)
           : 0;
+    if (slot.phase === 'probing') {
+      const probes = run.summary?.scanner?.probes;
+      // A stored run has no phase events: the recorded probe summary gives the final state, and
+      // the time stays unknown.
+      const reconstructed =
+        finished && phase === undefined && probes !== undefined && probes.status !== 'not_run';
+      const final: SegmentState = reconstructed ? 'done' : state;
+      const incomplete = final === 'done' && probes?.status === 'incomplete';
+      segments.push({
+        key: slot.phase,
+        label: slot.label,
+        weightMs: mode.probeMs,
+        // A probe phase that never started is reported by its summary as not run.
+        state: probes?.status === 'not_run' && state !== 'active' ? 'skipped' : final,
+        spentMs,
+        ...(reconstructed ? { timeUnknown: true } : {}),
+        reason:
+          probes?.reason === undefined
+            ? state === 'skipped'
+              ? 'skipped'
+              : ''
+            : REASON_TEXT[probes.reason],
+        probe: true,
+        ...(incomplete ? { incomplete } : {}),
+      });
+      continue;
+    }
     segments.push({
       key: slot.phase,
       label: slot.label,
@@ -143,26 +181,33 @@ export function PhaseBar({
         const { state, spentMs: spent } = segment;
         const budget = segment.weightMs;
         const fill = state === 'done' ? 1 : state === 'active' ? Math.min(1, spent / budget) : 0;
+        const incomplete = segment.incomplete === true;
+        const time = segment.timeUnknown === true ? 'time not recorded' : clock(spent);
         const stateWord =
-          state === 'done'
-            ? `done in ${clock(spent)}${segment.doneNote === undefined ? '' : `, ${segment.doneNote} specs`}`
-            : state === 'active'
-              ? `running, ${clock(spent)} of ${clock(budget)}`
-              : state === 'skipped'
-                ? `skipped, ${segment.reason}`
-                : 'pending';
+          state === 'done' && incomplete
+            ? `incomplete after ${time}`
+            : state === 'done'
+              ? `done in ${time}${segment.doneNote === undefined ? '' : `, ${segment.doneNote} specs`}`
+              : state === 'active'
+                ? `running, ${clock(spent)} of ${clock(budget)}`
+                : state === 'skipped'
+                  ? `skipped, ${segment.reason}`
+                  : 'pending';
         // Deep has five rounds: the bar compacts so all its segments fit at 1024 px. Space goes
         // by need: the active round is wide, done rounds show their time, pending ones a number.
         const adaptive = segment.adaptive === true;
-        const [minWidth, grow] = !many
-          ? ['min-w-[92px]', budget]
-          : !adaptive
-            ? ['min-w-[76px]', 10]
-            : state === 'active'
-              ? ['min-w-[92px]', 12]
-              : state === 'done'
-                ? ['min-w-[40px]', 5]
-                : ['min-w-[28px]', 3];
+        const [minWidth, grow] =
+          segment.probe === true
+            ? ['min-w-[100px]', many ? 12 : budget]
+            : !many
+              ? ['min-w-[92px]', budget]
+              : !adaptive
+                ? ['min-w-[64px]', 10]
+                : state === 'active'
+                  ? ['min-w-[92px]', 12]
+                  : state === 'done'
+                    ? ['min-w-[40px]', 5]
+                    : ['min-w-[28px]', 3];
         const round = /^Adapt (\d+)$/.exec(segment.label)?.[1];
         const label = many && round !== undefined && state !== 'active' ? round : segment.label;
         const note = many ? undefined : segment.doneNote;
@@ -184,7 +229,7 @@ export function PhaseBar({
                 <span className="absolute inset-x-0 top-1/2 h-0 -translate-y-1/2 border-t border-dashed border-line-2" />
               ) : (
                 <span
-                  className={`${state === 'active' ? 'phase-fill bg-accent' : 'bar-fill bg-accent/55'} absolute inset-0 rounded-full`}
+                  className={`${state === 'active' ? 'phase-fill bg-accent' : incomplete ? 'bar-fill bg-warn/55' : 'bar-fill bg-accent/55'} absolute inset-0 rounded-full`}
                   style={{ transform: `scaleX(${String(fill)})` }}
                 />
               )}
@@ -199,22 +244,34 @@ export function PhaseBar({
                       : 'text-text-3'
                 }`}
               >
-                {state === 'done' ? <CheckIcon className="size-3 shrink-0 text-text-2" /> : null}
+                {state === 'done' && incomplete ? (
+                  <WarningIcon className="size-3 shrink-0 text-warn" strokeWidth={2.2} />
+                ) : state === 'done' ? (
+                  <CheckIcon className="size-3 shrink-0 text-text-2" />
+                ) : null}
+                {state === 'active' && segment.probe === true ? (
+                  <span
+                    aria-hidden
+                    className="size-1.5 shrink-0 animate-pulse-soft rounded-full bg-accent"
+                  />
+                ) : null}
                 {state === 'active' && segment.adaptive === true ? (
                   <RefreshIcon className="size-3 shrink-0 text-accent" strokeWidth={2.2} />
                 ) : null}
                 <span className="truncate">{label}</span>
               </div>
               <div
-                className={`mt-0.5 truncate font-mono text-mono tabular-nums ${state === 'active' ? 'text-text' : 'text-text-3'}`}
+                className={`mt-0.5 truncate font-mono text-mono tabular-nums ${state === 'active' ? 'text-text' : incomplete ? 'text-warn' : 'text-text-3'}`}
               >
-                {state === 'done'
-                  ? `${clock(spent)}${note === undefined ? '' : ` · ${note}`}`
-                  : state === 'active'
-                    ? `${clock(spent)} / ${clock(budget)}`
-                    : state === 'skipped'
-                      ? segment.reason
-                      : ' '}
+                {state === 'done' && incomplete
+                  ? 'incomplete'
+                  : state === 'done'
+                    ? `${segment.timeUnknown === true ? '—' : clock(spent)}${note === undefined ? '' : ` · ${note}`}`
+                    : state === 'active'
+                      ? `${clock(spent)} / ${clock(budget)}`
+                      : state === 'skipped'
+                        ? segment.reason
+                        : ' '}
               </div>
             </div>
           </li>

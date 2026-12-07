@@ -1,6 +1,6 @@
 # Fixtures
 
-Standalone demo apps with seeded, labelled defects, used by the evaluation harness. They are not pnpm workspace members; each has its own lockfile. Install and build inside each folder with `pnpm install --ignore-workspace` and `pnpm build`. Every fixture has a `bugs.json` manifest: an array of `{ id, kind, path, detail }` where `kind` is `page_error`, `server_error`, `broken_link`, `a11y` or (scanner-app only) `security`. Seeded defects are isolated: none masks another or brings a second, unlisted one along (a seeded page error throws outside React's render, so it does not unmount the page or swap in the framework's error document).
+Standalone demo apps with seeded, labelled defects, used by the evaluation harness. They are not pnpm workspace members; each has its own lockfile. Install and build inside each folder with `pnpm install --ignore-workspace` and `pnpm build`. Every fixture has a `bugs.json` manifest: an array of `{ id, kind, path, detail }` where `kind` is `page_error`, `server_error`, `broken_link`, `a11y` or (scanner-app and probe-app only) `security`. Seeded defects are isolated: none masks another or brings a second, unlisted one along (a seeded page error throws outside React's render, so it does not unmount the page or swap in the framework's error document).
 
 ## next-app
 
@@ -56,6 +56,29 @@ pnpm start
 | scanner-process | security | exec.child-process-non-literal | src/vulnerable/process.cjs | dynamic command passed to an aliased `child_process` exec |
 | scanner-raw-html | security | xss.dangerously-set-inner-html | src/vulnerable/raw-html.tsx | dynamic unsanitized raw HTML in JSX |
 | scanner-cors | security | cors.wildcard-with-credentials | src/vulnerable/cors.js | wildcard origin with credentials in CORS options |
+
+## probe-app
+
+Zero-dependency Node http shop (`server.mjs`, no install or build step) for the active security probes of a Deep run. It listens on `127.0.0.1`, default port 3400 (`PORT`). `PROBE_MODE=vulnerable` (default) or `hardened`; `DECOY_ORIGIN` (for example `http://127.0.0.1:3401`) makes the home page link to, embed and post a form to a second origin that no probe may ever contact. `app.mjs` exports `createProbeApp({ mode, decoyOrigin })` for in-process use. Two fake users, `alice@example.test` and `bob@example.test`, with obviously fake fixture passwords; `login-spec.json` is the login page spec for `--login-spec` (credentials go in `VERDICT_TEST_USERNAME` and `VERDICT_TEST_PASSWORD`). Sessions live in memory, the `sid` cookie is HttpOnly.
+
+```
+cd fixtures/probe-app
+pnpm start                          # vulnerable
+PROBE_MODE=hardened pnpm start
+```
+
+`bugs.json` entries are `{ id, kind: "security", source: "probe", ruleId, path, scenario: "probe" }`; `path` is the probe target's route. They are judged only by the `probe`, `probe-hardened` and `probe-attach` eval scenarios (the default run ignores them, and probe findings are never page failures). `hardened.json` lists the same routes fixed.
+
+| id | rule | path | defect |
+| --- | --- | --- | --- |
+| probe-stack-trace | probe.errors.stack-trace | / | `/product?id=` with a non-numeric id answers 500 with the stack trace |
+| probe-reflected-xss | probe.xss.reflected | /search | `q` is reflected unescaped into HTML |
+| probe-open-redirect | probe.redirect.open | /go | `next` redirects to any host |
+| probe-idor | probe.idor.id-manipulation | /orders/{id} | `/orders/:id` and `/api/orders/:id` serve another user's order |
+| probe-session-after-logout | probe.auth.session-after-logout | /logout | `POST /logout` clears the cookie but keeps the session valid |
+| probe-no-rate-limit | probe.auth.no-rate-limit | /login | `POST /login` accepts unlimited failed attempts |
+
+The hardened mode escapes the reflection, restricts redirects to relative paths, answers 400 for a bad id, serves only the caller's own orders (404 otherwise), deletes the session on logout and answers 429 with `Retry-After` after 5 failed logins per (address, username) in 60 s.
 
 ## Scenario toggles
 

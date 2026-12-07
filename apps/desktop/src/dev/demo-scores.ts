@@ -33,6 +33,8 @@ export interface DemoScoreInput {
       verification:
         'deterministic' | { kind: 'llm'; confidence: number } | 'unverified' | 'rejected';
     }[];
+    /** Deep runs: how PROBING ended (incomplete marks security partial). */
+    probes?: { status: 'completed' | 'incomplete' | 'not_run' };
   };
 }
 
@@ -93,12 +95,15 @@ export function demoScorePage(
 export function demoSecurityInput(
   findings: readonly SecurityFindingInfo[],
   completed: boolean,
+  probes?: 'completed' | 'incomplete' | 'not_run',
 ): NonNullable<DemoScoreInput['security']> {
+  const probed = probes === undefined ? {} : { probes: { status: probes } };
   if (!completed) {
-    return { completed: false, findings: [] };
+    return { completed: false, findings: [], ...probed };
   }
   return {
     completed: true,
+    ...probed,
     findings: findings.flatMap((finding) =>
       finding.category === 'security' &&
       (finding.source === 'scanner' || finding.source === 'probe') &&

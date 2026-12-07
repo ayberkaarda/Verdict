@@ -2,6 +2,7 @@ import type {
   HealthScore as SharedHealthScore,
   AxeImpact,
   AxeStatus,
+  ScannerStatus,
   FindingCategory,
   FindingSource,
   Severity,
@@ -51,6 +52,11 @@ export interface ScoreSecurityInput {
   /** False means the scanner did not run or did not finish. */
   readonly completed: boolean;
   readonly findings: readonly ScoreSecurityFinding[];
+  /**
+   * The PROBING status when probes were part of the run. `incomplete` marks the sub-score
+   * partial; `not_run` and `completed` change nothing. Absent for runs without probes.
+   */
+  readonly probes?: { readonly status: ScannerStatus } | undefined;
 }
 
 export interface ScoreInput {
@@ -86,6 +92,11 @@ export interface SecurityBreakdown {
   readonly partial: boolean;
   /** Unique (ruleId, target) pairs of unverified high or critical security findings. */
   readonly unverifiedHigh: number;
+  /**
+   * Probes started but did not finish: the sub-score may miss findings, so it is partial. Present
+   * only when probes were part of the run; probes that did not run never set it.
+   */
+  readonly probesIncomplete?: boolean | undefined;
 }
 
 /** How the scorer arrived at its numbers, so front ends display rather than recompute them. */
@@ -195,6 +206,7 @@ function computeSecurityScore(input: ScoreSecurityInput): {
     penalty += charge;
   }
 
+  const probesIncomplete = input.probes?.status === 'incomplete';
   const applied = Math.min(1, penalty);
   return {
     score: 1 - applied,
@@ -202,8 +214,9 @@ function computeSecurityScore(input: ScoreSecurityInput): {
       completed: true,
       penalty: roundScore(applied) ?? 0,
       counted,
-      partial: unverified.size > 0,
+      partial: unverified.size > 0 || probesIncomplete,
       unverifiedHigh: unverified.size,
+      ...(input.probes === undefined ? {} : { probesIncomplete }),
     },
   };
 }

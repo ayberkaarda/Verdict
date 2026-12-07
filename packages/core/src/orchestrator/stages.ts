@@ -21,8 +21,10 @@ import type { ConfirmationPort } from '../policy/confirmation.js';
 import type { PathPolicy } from '../policy/path-policy.js';
 import { AppLauncher, type HealthCheck } from '../process/app-launcher.js';
 import { createProcessTable } from '../process/process-table.js';
+import { ProcessTracker } from '../process/process-tracker.js';
 import type { OutputLine } from '../process/ring-buffer.js';
 import type { ProcessTable } from '../process/types.js';
+import { createProbeClientFactory, createProbeScope, runProbes } from '../probes/index.js';
 import { planLaunch } from '../project/launch-planner.js';
 import { analyzeProject } from '../project/project-analyzer.js';
 import type { LaunchPlan } from '../project/types.js';
@@ -30,9 +32,11 @@ import { runDependencyAudit } from '../scanner/audit/index.js';
 import { runSast } from '../scanner/sast/index.js';
 import type { AuditConsentCheck, AuditSpawn, ScannerStage } from '../scanner/types.js';
 import type { Redactor } from '../security/redactor.js';
+import { ENGINE_VERSION } from '../version.js';
 import { playwrightBrowserStage, type BrowserPool, type BrowserStage } from './browser-stage.js';
 import type { LlmStage } from './llm-stage.js';
-import { lookupHost, readDotEnvSecrets } from './run-helpers.js';
+import type { ProbeStageFactory } from './probe-run.js';
+import { isLoopbackHost, lookupHost, readDotEnvSecrets } from './run-helpers.js';
 
 export interface DiscoveryInput {
   readonly paths: PathPolicy;
@@ -51,6 +55,11 @@ export interface DiscoveryResult {
   readonly dynamicSecrets: readonly string[];
   /** Detected frameworks, for the analyzer's framework notes (SPEC §8.2). */
   readonly frameworks?: readonly string[];
+  /**
+   * Non-loopback upstreams a planned service's dev-server proxy forwards to, by service name
+   * (SPEC §9.7): such a service is not probed without a per-run authorisation.
+   */
+  readonly proxyUpstreams?: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface ServiceStatusUpdate {
@@ -116,6 +125,12 @@ export interface AppStage {
    * a 5xx response with a logged stack (SPEC §8.3). Absent: no server stacks are correlated.
    */
   output?(): readonly ServiceOutput[];
+  /**
+   * Whether every listener on `origin`'s port is still a process this run started (its PID and
+   * start time recorded by the supervisor), re-read now. A listener that exited and was replaced
+   * by another process is not owned. Absent: the startup status is trusted.
+   */
+  ownsListener?(origin: string): Promise<boolean>;
 }
 
 export interface ReachabilityResult {
@@ -168,6 +183,11 @@ export interface RunStages {
    * (no SCANNING phase, no security sub-score), exactly as before Phase 5.
    */
   readonly scanner?: ScannerStage;
+  /**
+   * Active security probes (SPEC §9.7). Without it, Deep runs do not probe (no PROBING phase, no
+   * probe summary), exactly as before Phase 6.
+   */
+  readonly probes?: ProbeStageFactory;
 }
 
 /** What the dependency audit of the default stages is bound to (SPEC §4.4, §11.3). */
@@ -199,7 +219,20 @@ export interface DefaultStagesOptions {
   readonly auth?: AuthStage;
   /** The dependency audit's consents and spawn; the SAST walk is always wired. */
   readonly scanner?: ScannerStageOptions;
+  /** Replaces the probe stage (tests); default: the real scope, clients and runner. */
+  readonly probes?: ProbeStageFactory;
 }
+
+/** The PROBING stage over the probe scope, the policed probe clients and `runProbes`. */
+export const createProbeStage: ProbeStageFactory = ({ pool }) => ({
+  createScope: createProbeScope,
+  createClients: createProbeClientFactory({
+    pool,
+    dedicatedBrowser: true,
+    engineVersion: ENGINE_VERSION,
+  }),
+  run: (input) => runProbes(input),
+});
 
 /** No project may be audited: the audit reports why it would not run and spawns nothing. */
 const NO_AUDIT_CONSENTS: AuditConsentCheck = {
@@ -243,6 +276,7 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
       ...(options.env === undefined ? {} : { env: options.env }),
       ...(options.platform === undefined ? {} : { platform: options.platform }),
     }),
+    probes: options.probes ?? createProbeStage,
 
     async discover({ paths }) {
       const previous = cachedFingerprint(db, paths.root);
@@ -253,7 +287,9 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
       });
       const plan = planLaunch(analysis);
       const secrets = await readDotEnvSecrets(paths, ['', ...analysis.workspaces]);
+      const proxyUpstreams = await findProxyUpstreams(paths, plan.services);
       return {
+        ...(Object.keys(proxyUpstreams).length === 0 ? {} : { proxyUpstreams }),
         projectName: basename(paths.root) || paths.root,
         fingerprint: analysis.fingerprint,
         cacheHit: previous === analysis.fingerprint,
@@ -281,7 +317,13 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
         ...(options.env === undefined ? {} : { env: options.env }),
         ...(options.platform === undefined ? {} : { platform: options.platform }),
       });
+      // Shared with the launcher, so the listeners of managed services can be re-verified later.
+      const tracker = new ProcessTracker({
+        table,
+        ...(options.platform === undefined ? {} : { platform: options.platform }),
+      });
       const launcher = new AppLauncher({
+        tracker,
         commandPolicy,
         table,
         redactor: input.redactor,
@@ -345,6 +387,21 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
             };
           });
         },
+        async ownsListener(origin) {
+          const url = URL.parse(origin);
+          if (url === null || closed) return false;
+          const port = url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port);
+          // Descendants started since the last sample count as owned.
+          await tracker.sample().catch(() => undefined);
+          const listeners = (await table.listeners()).filter((entry) => entry.port === port);
+          if (listeners.length === 0) return false;
+          for (const listener of listeners) {
+            if (listener.pid === undefined) return false;
+            const info = await table.get(listener.pid).catch(() => undefined);
+            if (info === undefined || !tracker.isOwned(info.pid, info.startTime)) return false;
+          }
+          return true;
+        },
         output() {
           return input.plan.services.map((planned) => {
             const origin = states.get(planned.name)?.origin;
@@ -399,6 +456,82 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
       }
     },
   };
+}
+
+/** Dev-server configuration files that may declare a proxy, relative to a service's folder. */
+const PROXY_CONFIG_FILES = [
+  'vite.config.ts',
+  'vite.config.js',
+  'vite.config.mjs',
+  'vite.config.mts',
+  'vite.config.cjs',
+  'next.config.js',
+  'next.config.mjs',
+  'next.config.ts',
+  'next.config.cjs',
+  'vue.config.js',
+  'webpack.config.js',
+  'proxy.conf.json',
+  'proxy.conf.js',
+  'src/setupProxy.js',
+  'src/setupProxy.ts',
+] as const;
+
+const CONFIG_URL = /\bhttps?:\/\/[^\s'"`)<>,;\\]+/gi;
+/** A URL counts as a proxy upstream when one of these words comes shortly before it. */
+const PROXY_CONTEXT = /proxy|target|destination|rewrites|upstream|forward/i;
+const PROXY_CONTEXT_CHARS = 300;
+
+/** Removes block comments and whole-line `//` comments (documentation links are not upstreams). */
+function stripComments(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+}
+
+/**
+ * Non-loopback upstreams each planned service's dev-server proxy forwards to: URLs in a proxy
+ * context of its Vite, Next.js, Vue CLI, webpack or Angular proxy configuration, and the
+ * `package.json` `proxy` field. It errs on the side of asking: a match only means the service is
+ * probed after a per-run authorisation instead of automatically.
+ */
+export async function findProxyUpstreams(
+  paths: PathPolicy,
+  services: readonly { readonly name: string; readonly cwd: string }[],
+): Promise<Record<string, string[]>> {
+  const out: Record<string, string[]> = {};
+  for (const service of services) {
+    const folder = service.cwd
+      .replace(/\\/g, '/')
+      .replace(/^\.\/?$/, '')
+      .replace(/\/$/, '');
+    const prefix = folder === '' ? '' : `${folder}/`;
+    const urls = new Set<string>();
+    for (const file of PROXY_CONFIG_FILES) {
+      const text = await paths.readFile(`${prefix}${file}`).catch(() => null);
+      if (text === null) continue;
+      const code = stripComments(text);
+      for (const match of code.matchAll(CONFIG_URL)) {
+        const before = code.slice(Math.max(0, match.index - PROXY_CONTEXT_CHARS), match.index);
+        if (PROXY_CONTEXT.test(before)) urls.add(match[0]);
+      }
+    }
+    const manifest = await paths.readFile(`${prefix}package.json`).catch(() => null);
+    if (manifest !== null) {
+      try {
+        const proxy: unknown = (JSON.parse(manifest) as { proxy?: unknown }).proxy;
+        if (typeof proxy === 'string') urls.add(proxy);
+      } catch {
+        // Not JSON: nothing declared.
+      }
+    }
+    const upstreams = new Set<string>();
+    for (const url of urls) {
+      const parsed = URL.parse(url);
+      if (parsed === null || isLoopbackHost(parsed.hostname)) continue;
+      upstreams.add(parsed.origin);
+    }
+    if (upstreams.size > 0) out[service.name] = [...upstreams];
+  }
+  return out;
 }
 
 /** Lines of stderr kept per service for the startup diagnosis. */

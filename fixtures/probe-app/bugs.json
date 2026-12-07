@@ -1,0 +1,8 @@
+[
+  {"id":"probe-stack-trace","kind":"security","source":"probe","ruleId":"probe.errors.stack-trace","path":"/","scenario":"probe","detail":"/product?id= with a non-numeric id answers 500 with the stack trace"},
+  {"id":"probe-reflected-xss","kind":"security","source":"probe","ruleId":"probe.xss.reflected","path":"/search","scenario":"probe","detail":"/search reflects q unescaped into HTML"},
+  {"id":"probe-open-redirect","kind":"security","source":"probe","ruleId":"probe.redirect.open","path":"/go","scenario":"probe","detail":"/go redirects to any next value, other hosts included"},
+  {"id":"probe-idor","kind":"security","source":"probe","ruleId":"probe.idor.id-manipulation","path":"/orders/{id}","scenario":"probe","detail":"/orders/:id and /api/orders/:id serve another user's order"},
+  {"id":"probe-session-after-logout","kind":"security","source":"probe","ruleId":"probe.auth.session-after-logout","path":"/logout","scenario":"probe","detail":"POST /logout clears the cookie but keeps the session valid"},
+  {"id":"probe-no-rate-limit","kind":"security","source":"probe","ruleId":"probe.auth.no-rate-limit","path":"/login","scenario":"probe","detail":"POST /login accepts unlimited failed attempts"}
+]

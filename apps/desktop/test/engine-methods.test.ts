@@ -65,6 +65,28 @@ describe('renderer engine calls', () => {
     }
   });
 
+  it('calls the probe authorisation answer from the run backend', () => {
+    expect(calledMethods()).toContain('engine.run.probeAuthorisation.answer');
+  });
+
+  it('grants probes only through the shell confirmations', () => {
+    const called = calledMethods();
+    expect(called).toEqual(
+      expect.arrayContaining(['shell.probeAuthorisation.confirm', 'shell.run.startWithProbes']),
+    );
+    expect(called).not.toContain('engine.run.startWithProbes');
+    expect(called).not.toContain('engine.run.probeAuthorisation.confirm');
+  });
+
+  it('lets the renderer answer a probe authorisation request', () => {
+    expect(allowlist).toContainEqual(
+      expect.objectContaining({
+        name: 'engine.run.probeAuthorisation.answer',
+        exposure: 'renderer',
+      }),
+    );
+  });
+
   it('calls only methods in the generated shell allowlist', () => {
     const allowed = new Set(allowlist.map((entry) => entry.name));
     const missing = calledMethods().filter((name) => !allowed.has(name));

@@ -624,3 +624,21 @@
     transition: none;
   }
 }
+
+@layer components {
+  /* The in-run probe question's countdown (DESIGN.md "Motion used in Phase 6"): time progress, so
+     the bar shrinks linearly between ticks; its colour turns warn in the last 10 s. */
+  .countdown-bar {
+    transform-origin: left center;
+    transition:
+      transform 1000ms linear,
+      background-color var(--duration-state) ease;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Steps once a second without a transition. */
+  .countdown-bar {
+    transition: background-color var(--duration-state) ease;
+  }
+}

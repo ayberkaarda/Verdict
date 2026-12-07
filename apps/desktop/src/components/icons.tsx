@@ -425,3 +425,42 @@ export function InfoIcon(props: IconProps) {
     </Icon>
   );
 }
+
+/** Security probes: a crosshair (circle plus four ticks). */
+export function CrosshairIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4" />
+    </Icon>
+  );
+}
+
+/** A person (the test account). */
+export function UserIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="8" r="3.5" />
+      <path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" />
+    </Icon>
+  );
+}
+
+/** A label tag (marked requests). */
+export function TagIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7l8.3 8.3a1 1 0 0 1 0 1.4l-7.1 7.1a1 1 0 0 1-1.4 0z" />
+      <path d="M8 8v.1" />
+    </Icon>
+  );
+}
+
+/** Lines of a list (request methods). */
+export function ListIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M5 7h14M5 12h14M5 17h9" />
+    </Icon>
+  );
+}

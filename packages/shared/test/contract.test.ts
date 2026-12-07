@@ -13,7 +13,13 @@ import {
   jsonRpcNotificationSchema,
   jsonRpcResponseSchema,
   JSON_RPC_ERROR_CODES,
+  PROBE_LOGIN_ATTEMPTS,
+  PROBE_MAX_REQUESTS,
+  PROBE_REQUEST_CAPS,
+  ProbeAuthorisationRequestSchema,
+  ProbeSummarySchema,
   RunDetailSchema,
+  RunScoreSchema,
   ScannerSummarySchema,
 } from '@verdict/shared';
 import type { MethodHandlers, MethodName, ParamsOf, ResultOf } from '@verdict/shared';
@@ -38,9 +44,13 @@ describe('engine contract', () => {
       | 'engine.ping'
       | 'engine.shutdown'
       | 'engine.run.start'
+      | 'engine.run.startWithProbes'
       | 'engine.run.cancel'
       | 'engine.run.llmFallback.answer'
       | 'engine.run.openapiApproval.answer'
+      | 'engine.run.probeAuthorisation.answer'
+      | 'engine.run.probeAuthorisation.confirm'
+      | 'engine.run.probeAuthorisation.pending'
       | 'engine.openapi.approvals.list'
       | 'engine.openapi.approvals.set'
       | 'engine.openapi.approvals.clear'
@@ -79,6 +89,8 @@ describe('engine contract', () => {
       | 'engine.heals.approve'
       | 'engine.heals.reject'
       | 'shell.pickFolder'
+      | 'shell.probeAuthorisation.confirm'
+      | 'shell.run.startWithProbes'
     >();
     expectTypeOf(ping.name).toEqualTypeOf<'engine.ping'>();
     expectTypeOf(ping.exposure).toEqualTypeOf<'renderer'>();
@@ -244,6 +256,289 @@ describe('engine contract', () => {
     ).toBe(true);
   });
 
+  it('validates the probe summary: reasons, consistency with its probes, unique entries', () => {
+    const completed = {
+      status: 'completed',
+      origins: [
+        { origin: 'http://127.0.0.1:3000', status: 'managed' },
+        { origin: 'http://127.0.0.1:4000', status: 'declined' },
+      ],
+      probes: [
+        { id: 'verbose_errors', status: 'completed', requests: 7, findings: 1 },
+        { id: 'auth_bypass', status: 'not_run', reason: 'no_logout', requests: 0, findings: 0 },
+      ],
+      requests: 9,
+    };
+    expect(ProbeSummarySchema.parse(completed)).toEqual(completed);
+    const notRun = {
+      status: 'not_run',
+      reason: 'not_authorised',
+      origins: [{ origin: 'http://127.0.0.1:3000', status: 'not_answered' }],
+      probes: [],
+      requests: 0,
+    };
+    expect(ProbeSummarySchema.parse(notRun)).toEqual(notRun);
+    const bad = (value: unknown): boolean => !ProbeSummarySchema.safeParse(value).success;
+    // A part that did not run names its reason.
+    expect(bad({ ...notRun, reason: undefined })).toBe(true);
+    expect(
+      bad({
+        ...completed,
+        probes: [{ id: 'idor', status: 'not_run', requests: 0, findings: 0 }],
+      }),
+    ).toBe(true);
+    // An incomplete probe makes the phase incomplete; a phase that did not run sent nothing.
+    const cut = { id: 'idor', status: 'incomplete', reason: 'deadline', requests: 3, findings: 0 };
+    expect(bad({ ...completed, probes: [cut] })).toBe(true);
+    expect(
+      ProbeSummarySchema.safeParse({ ...completed, status: 'incomplete', probes: [cut] }).success,
+    ).toBe(true);
+    expect(bad({ ...notRun, requests: 1 })).toBe(true);
+    expect(bad({ ...notRun, probes: [{ ...cut, status: 'completed' }] })).toBe(true);
+    // Per-probe requests never exceed the shared total; probes and origins are listed once.
+    expect(bad({ ...completed, requests: 6 })).toBe(true);
+    expect(
+      bad({ ...completed, probes: [completed.probes[0], completed.probes[0]], requests: 14 }),
+    ).toBe(true);
+    expect(bad({ ...completed, origins: [completed.origins[0], completed.origins[0]] })).toBe(true);
+    expect(bad({ ...completed, origins: [{ origin: 'x', status: 'authorised' }] })).toBe(true);
+  });
+
+  it('keeps probes outside the scanner status refinement', () => {
+    const scanner = {
+      status: 'completed',
+      sast: { status: 'completed', filesScanned: 1, filesSkipped: 0 },
+      headers: { status: 'completed' },
+      verification: { confirmed: 0, rejected: 0, unverified: 0 },
+      audit: { status: 'not_run', reason: 'no_consent' },
+    };
+    const probes = {
+      status: 'incomplete',
+      reason: 'deadline',
+      origins: [{ origin: 'http://127.0.0.1:3000', status: 'answered' }],
+      probes: [{ id: 'verbose_errors', status: 'incomplete', requests: 2, findings: 0 }],
+      requests: 2,
+    };
+    // Incomplete probes leave a completed scanner completed (the scorer marks the score partial).
+    expect(ScannerSummarySchema.parse({ ...scanner, probes })).toEqual({ ...scanner, probes });
+    expect(ScannerSummarySchema.parse(scanner)).toEqual(scanner);
+    expect(ScannerSummarySchema.safeParse({ ...scanner, probes: null }).success).toBe(false);
+    expect(
+      ScannerSummarySchema.safeParse({ ...scanner, probes: { ...probes, reason: 'quick_mode' } })
+        .success,
+    ).toBe(false);
+  });
+
+  it('refuses impossible probe summaries: counts, caps, eligible origins, canonical origins', () => {
+    const managed = { origin: 'http://localhost:3000', status: 'managed' };
+    const summary = {
+      status: 'completed',
+      origins: [managed],
+      probes: [{ id: 'verbose_errors', status: 'completed', requests: 12, findings: 1 }],
+      requests: 12,
+    };
+    expect(ProbeSummarySchema.safeParse(summary).success).toBe(true);
+    const bad = (value: unknown): boolean => !ProbeSummarySchema.safeParse(value).success;
+    // A probe never exceeds its own cap, nor the run the shared cap.
+    expect(
+      bad({ ...summary, probes: [{ ...summary.probes[0], requests: 13 }], requests: 13 }),
+    ).toBe(true);
+    expect(bad({ ...summary, requests: 151 })).toBe(true);
+    // A probe that did not run reports no finding (it may have spent requests on a login).
+    const failedLogin = { id: 'idor', status: 'not_run', reason: 'login_failed', requests: 2 };
+    expect(bad({ ...summary, probes: [{ ...failedLogin, findings: 1 }], requests: 2 })).toBe(true);
+    expect(bad({ ...summary, probes: [{ ...failedLogin, findings: 0 }], requests: 2 })).toBe(false);
+    // Requests or a run phase need a managed or authorised origin.
+    const declined = [{ origin: 'http://localhost:3000', status: 'declined' }];
+    expect(bad({ ...summary, origins: declined })).toBe(true);
+    expect(bad({ ...summary, origins: [], probes: [], requests: 0 })).toBe(true);
+    expect(
+      bad({
+        status: 'not_run',
+        reason: 'not_authorised',
+        origins: declined,
+        probes: [],
+        requests: 0,
+      }),
+    ).toBe(false);
+    // Origins compare canonically: a default port is the same origin; a non-URL is refused.
+    expect(
+      bad({
+        ...summary,
+        origins: [managed, { origin: 'HTTP://LOCALHOST:80', status: 'declined' }],
+      }),
+    ).toBe(false);
+    expect(
+      bad({
+        ...summary,
+        origins: [
+          { origin: 'http://localhost', status: 'managed' },
+          { origin: 'http://localhost:80', status: 'declined' },
+        ],
+      }),
+    ).toBe(true);
+    expect(bad({ ...summary, origins: [managed, { origin: 'nope', status: 'declined' }] })).toBe(
+      true,
+    );
+  });
+
+  it('fits every probe cap in the shared request cap', () => {
+    const caps = Object.values(PROBE_REQUEST_CAPS);
+    expect(caps.reduce((sum, cap) => sum + cap, 0)).toBeLessThanOrEqual(PROBE_MAX_REQUESTS);
+    // One navigation to the login page, then one submit per synthetic login attempt.
+    expect(PROBE_REQUEST_CAPS.rate_limit).toBe(PROBE_LOGIN_ATTEMPTS + 1);
+  });
+
+  it('refuses an authorisation request that understates what the probes do', () => {
+    const all = [
+      { id: 'verbose_errors', title: 'Verbose errors', maxRequests: 12 },
+      { id: 'idor', title: 'IDOR', maxRequests: 24 },
+      { id: 'rate_limit', title: 'Login rate limit', maxRequests: 21 },
+    ];
+    const request = {
+      origin: 'http://127.0.0.1:3000',
+      kind: 'attached',
+      probes: all,
+      methods: ['GET', 'HEAD', 'POST'],
+      loginAttempts: 20,
+    };
+    const ok = (value: unknown): boolean =>
+      ProbeAuthorisationRequestSchema.safeParse(value).success;
+    expect(ok(request)).toBe(true);
+    // The rate-limit probe means POST and 20 login attempts, with its own cap.
+    expect(ok({ ...request, methods: ['GET', 'HEAD'] })).toBe(false);
+    expect(ok({ ...request, loginAttempts: 0 })).toBe(false);
+    expect(ok({ ...request, probes: [...all.slice(0, 2), { ...all[2], maxRequests: 0 }] })).toBe(
+      false,
+    );
+    // Without login probes there is no POST and no login attempt.
+    const readOnly = { ...request, probes: [all[0]], methods: ['GET', 'HEAD'], loginAttempts: 0 };
+    expect(ok(readOnly)).toBe(true);
+    expect(ok({ ...readOnly, methods: ['GET', 'HEAD', 'POST'] })).toBe(false);
+    expect(ok({ ...readOnly, loginAttempts: 20 })).toBe(false);
+    expect(ok({ ...readOnly, methods: ['GET'] })).toBe(false);
+    expect(ok({ ...readOnly, methods: ['GET', 'HEAD', 'HEAD'] })).toBe(false);
+    // An empty or repeated probe list, or a non-canonical origin, is refused.
+    expect(ok({ ...readOnly, probes: [] })).toBe(false);
+    expect(ok({ ...readOnly, probes: [all[0], all[0]] })).toBe(false);
+    expect(ok({ ...readOnly, origin: 'http://127.0.0.1:3000/' })).toBe(false);
+  });
+
+  it('validates the probe authorisation request and the answer method', () => {
+    const request = {
+      origin: 'http://127.0.0.1:3000',
+      kind: 'reused',
+      probes: [{ id: 'rate_limit', title: 'Login rate limit', maxRequests: 21 }],
+      methods: ['GET', 'HEAD', 'POST'],
+      loginAttempts: 20,
+    };
+    expect(ProbeAuthorisationRequestSchema.parse(request)).toEqual(request);
+    expect(
+      ProbeAuthorisationRequestSchema.parse({ ...request, answerByMs: 12_000 }).answerByMs,
+    ).toBe(12_000);
+    expect(ProbeAuthorisationRequestSchema.safeParse({ ...request, answerByMs: -1 }).success).toBe(
+      false,
+    );
+    expect(ProbeAuthorisationRequestSchema.safeParse({ ...request, kind: 'managed' }).success).toBe(
+      false,
+    );
+    const answer = contract['engine.run.probeAuthorisation.answer'];
+    expect(answer.exposure).toBe('renderer');
+    // The renderer can only decline; a grant goes through the shell's native confirmation.
+    const params = { runId: 'r1', origin: 'http://127.0.0.1:3000', authorise: false };
+    expect(answer.params.parse(params)).toEqual(params);
+    expect(answer.params.safeParse({ ...params, authorise: true }).success).toBe(false);
+    expect(answer.params.safeParse({ ...params, authorise: 'yes' }).success).toBe(false);
+    expect(answer.params.safeParse({ ...params, extra: 1 }).success).toBe(false);
+    expect(answer.result.parse({ accepted: false })).toEqual({ accepted: false });
+    const confirm = contract['engine.run.probeAuthorisation.confirm'];
+    expect(confirm.exposure).toBe('internal');
+    const ref = { runId: 'r1', origin: params.origin };
+    expect(confirm.params.parse(ref)).toEqual(ref);
+    expect(confirm.params.safeParse(params).success).toBe(false);
+    const pending = contract['engine.run.probeAuthorisation.pending'];
+    expect(pending.exposure).toBe('internal');
+    expect(pending.result.parse({ request: null })).toEqual({ request: null });
+    const proxied = { ...request, kind: 'attached', upstreams: ['https://api.staging.example'] };
+    expect(pending.result.parse({ request: proxied })).toEqual({ request: proxied });
+    expect(
+      ProbeAuthorisationRequestSchema.safeParse({ ...request, upstreams: Array(9).fill('x') })
+        .success,
+    ).toBe(false);
+    const shellConfirm = contract['shell.probeAuthorisation.confirm'];
+    expect(shellConfirm.exposure).toBe('shell-local');
+    expect(shellConfirm.params.parse(ref)).toEqual(ref);
+    expect(shellConfirm.result.parse({ confirmed: false, accepted: false })).toEqual({
+      confirmed: false,
+      accepted: false,
+    });
+  });
+
+  it('takes probe grants only on the engine-only and shell-local starts', () => {
+    const target = { kind: 'attach', url: 'http://127.0.0.1:3000' };
+    const origin = 'http://127.0.0.1:3000';
+    const start = contract['engine.run.start'];
+    expect(start.exposure).toBe('renderer');
+    expect(start.params.safeParse({ target, mode: 'deep', probeOrigins: [origin] }).success).toBe(
+      false,
+    );
+    expect(
+      start.params.parse({ target, mode: 'deep', probeDeclined: [origin] }).probeDeclined,
+    ).toEqual([origin]);
+    expect(
+      start.params.safeParse({ target, mode: 'deep', probeDeclined: Array(9).fill(origin) })
+        .success,
+    ).toBe(false);
+    const granted = contract['engine.run.startWithProbes'];
+    expect(granted.exposure).toBe('internal');
+    expect(
+      granted.params.parse({ target, mode: 'deep', probeOrigins: [origin] }).probeOrigins,
+    ).toEqual([origin]);
+    expect(granted.params.safeParse({ target, mode: 'deep', probeOrigins: [] }).success).toBe(
+      false,
+    );
+    expect(
+      granted.params.safeParse({ target, mode: 'deep', probeOrigins: Array(9).fill(origin) })
+        .success,
+    ).toBe(false);
+    const shellStart = contract['shell.run.startWithProbes'];
+    expect(shellStart.exposure).toBe('shell-local');
+    expect(
+      shellStart.result.parse({ ok: false, code: 'not_confirmed', message: 'cancelled' }),
+    ).toEqual({
+      ok: false,
+      code: 'not_confirmed',
+      message: 'cancelled',
+    });
+  });
+
+  it('reports incomplete probes in the security breakdown and reads older breakdowns', () => {
+    const security = {
+      completed: true,
+      penalty: 0.25,
+      counted: [],
+      partial: true,
+      unverifiedHigh: 0,
+      probesIncomplete: true,
+    };
+    const weights = { functional: 0.5, stability: 0.2, a11y: 0.15, security: 0.15 };
+    const score = {
+      overall: 0.8,
+      functional: 1,
+      stability: 1,
+      a11y: 1,
+      security: 0.75,
+      notes: [],
+      breakdown: { baseWeights: weights, weights, security },
+    };
+    expect(RunScoreSchema.parse(score)).toEqual(score);
+    const older: Partial<typeof security> = { ...security };
+    delete older.probesIncomplete;
+    expect(
+      RunScoreSchema.parse({ ...score, breakdown: { ...score.breakdown, security: older } }),
+    ).toEqual({ ...score, breakdown: { ...score.breakdown, security: older } });
+  });
+
   it('carries scanner data in run details and finding lists', () => {
     const scannerSummary = {
       status: 'incomplete',
@@ -346,6 +641,20 @@ describe('engine contract', () => {
     const generated = getEngineMethods(contract);
     expect(generated).toEqual(expect.arrayContaining(methods));
     expect(generated.map(({ name }) => name)).not.toContain('engine.shutdown');
+    // Probe grants stay off the renderer's allowlist; the shell sends them after its dialog.
+    for (const name of [
+      'engine.run.startWithProbes',
+      'engine.run.probeAuthorisation.confirm',
+      'engine.run.probeAuthorisation.pending',
+    ]) {
+      expect(generated.map((entry) => entry.name)).not.toContain(name);
+    }
+    expect(generated).toEqual(
+      expect.arrayContaining([
+        { name: 'shell.probeAuthorisation.confirm', exposure: 'shell-local' },
+        { name: 'shell.run.startWithProbes', exposure: 'shell-local' },
+      ]),
+    );
     expect(readFileSync(manifest, 'utf8').replaceAll('\r\n', '\n')).toBe(
       JSON.stringify(generated, null, 2) + '\n',
     );

@@ -10,6 +10,7 @@ import {
   clearMissingDemoScores,
   missingDemoScores,
 } from '../src/dev/demo-scores';
+import { DEMO_PROBE_KINDS } from '../src/dev/demo-probes';
 import { DEMO_AUDIT_KINDS, type DemoScanner } from '../src/dev/demo-security';
 
 const RECORDED = new URL('../src/dev/demo-scores.json', import.meta.url);
@@ -30,6 +31,26 @@ function variants(): DemoVariant[] {
               list.push({ mode, planner, adaptive, openapi, apiFails, visual: true, scanner });
             }
           }
+        }
+      }
+    }
+  }
+  // Deep runs with probes, as the demo backend and the preview play them (adaptive, no failed
+  // service): every probe outcome with every complete scan.
+  for (const planner of [false, true]) {
+    for (const openapi of [false, true]) {
+      for (const audit of DEMO_AUDIT_KINDS) {
+        for (const probes of DEMO_PROBE_KINDS) {
+          list.push({
+            mode: 'deep',
+            planner,
+            adaptive: true,
+            openapi,
+            apiFails: false,
+            visual: true,
+            scanner: { audit },
+            probes,
+          });
         }
       }
     }

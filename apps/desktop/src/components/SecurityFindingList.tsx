@@ -6,6 +6,7 @@ import {
   type SecurityCounts,
   type SecurityRow,
   type SeverityFilter,
+  type SourceFilter,
   type StateFilter,
   VERIFY_CONTEXT_LINES,
   VERIFY_THRESHOLD,
@@ -14,8 +15,9 @@ import {
 } from '../ui/security';
 import { SEVERITY_LABEL, SEVERITY_ORDER } from '../ui/status-style';
 import { SeverityLabel } from './FindingBadges';
-import { CodeIcon, GlobeIcon, InfoIcon, PackageIcon, SearchIcon } from './icons';
+import { CodeIcon, CrosshairIcon, GlobeIcon, InfoIcon, PackageIcon, SearchIcon } from './icons';
 import { Panel } from './primitives';
+import { SourceBadge } from './ProbeChips';
 import { VerificationChip } from './VerificationChip';
 
 /** The Score column: the scorer's charge, or a dash with why not. */
@@ -47,12 +49,15 @@ function Chip({
   onClick,
   label,
   count,
+  icon,
 }: {
   pressed: boolean;
   onClick: () => void;
   label: string;
   count?: number | undefined;
+  icon?: typeof CodeIcon | undefined;
 }) {
+  const Icon = icon;
   return (
     <button
       type="button"
@@ -62,6 +67,7 @@ function Chip({
         pressed ? 'border-line-2 bg-bg-3 font-semibold text-text' : 'border-transparent text-text-2'
       }`}
     >
+      {Icon === undefined ? null : <Icon aria-hidden className="size-3.5 shrink-0" />}
       {label}
       {count === undefined ? null : (
         <span className="text-text-3 tabular-nums">{String(count)}</span>
@@ -70,15 +76,39 @@ function Chip({
   );
 }
 
-/** `rule  <icon> path:48:7`: the path may shorten, the position never does. */
-export function TargetLine({ row }: { row: SecurityRow }) {
+/** A path with `{id}` templates shown in accent (IDOR targets keep the template). */
+export function TemplatedPath({ path }: { path: string }) {
+  const parts = path.split(/(\{[^{}/]+\})/);
+  return (
+    <>
+      {parts.map((part, index) =>
+        /^\{[^{}/]+\}$/.test(part) ? (
+          <span key={index} className="text-accent">
+            {part}
+          </span>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+/**
+ * `[source] rule  <icon> path:48:7`: the source badge (Phase 6), the rule, then the target. The
+ * path may shorten, the position never does.
+ */
+export function TargetLine({ row, badge = false }: { row: SecurityRow; badge?: boolean }) {
   const Icon = row.kind === 'url' ? GlobeIcon : row.kind === 'package' ? PackageIcon : CodeIcon;
   return (
     <span className="flex min-w-0 items-center gap-2 font-mono text-[11px] leading-4 text-text-3">
+      {badge ? <SourceBadge source={row.source} /> : null}
       <span className="shrink-0 text-text-2">{row.ruleId}</span>
-      <Icon aria-hidden className="size-3 shrink-0" />
+      {badge ? null : <Icon aria-hidden className="size-3 shrink-0" />}
       <span className="flex min-w-0">
-        <span className="truncate">{row.path}</span>
+        <span className="truncate">
+          <TemplatedPath path={row.path} />
+        </span>
         {row.position === '' ? null : <span className="shrink-0">{row.position}</span>}
       </span>
     </span>
@@ -104,6 +134,9 @@ export function SecurityFindingList({
   onState,
   onQuery,
   onSelect,
+  source = 'all',
+  onSource,
+  probes = false,
 }: {
   /** Rows after filtering. */
   rows: readonly SecurityRow[];
@@ -121,6 +154,11 @@ export function SecurityFindingList({
   onState: (value: StateFilter) => void;
   onQuery: (value: string) => void;
   onSelect: (id: string) => void;
+  /** The Source group; shown when `onSource` is given (Phase 6 runs). */
+  source?: SourceFilter | undefined;
+  onSource?: ((value: SourceFilter) => void) | undefined;
+  /** The run had security probes (Deep): rows carry source badges and the probe footnote. */
+  probes?: boolean | undefined;
 }) {
   const titleId = useId();
   const searchId = useId();
@@ -137,6 +175,46 @@ export function SecurityFindingList({
     >
       <div className="border-b border-line px-4 py-3">
         <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filters">
+          {onSource === undefined ? null : (
+            <>
+              <Chip
+                label="All sources"
+                count={counts.total}
+                pressed={source === 'all'}
+                onClick={() => {
+                  onSource('all');
+                }}
+              />
+              <Chip
+                label="SAST"
+                icon={CodeIcon}
+                count={counts.source.sast}
+                pressed={source === 'sast'}
+                onClick={() => {
+                  onSource('sast');
+                }}
+              />
+              <Chip
+                label="Crawl"
+                icon={GlobeIcon}
+                count={counts.source.crawl}
+                pressed={source === 'crawl'}
+                onClick={() => {
+                  onSource('crawl');
+                }}
+              />
+              <Chip
+                label="Probe"
+                icon={CrosshairIcon}
+                count={counts.source.probe}
+                pressed={source === 'probe'}
+                onClick={() => {
+                  onSource('probe');
+                }}
+              />
+              <span aria-hidden className="mx-2 h-5 w-px bg-line-2" />
+            </>
+          )}
           <Chip
             label="All"
             count={counts.total}
@@ -232,7 +310,9 @@ export function SecurityFindingList({
               ? 'Only the findings this window saw are listed.'
               : total === 0
                 ? 'The scanner reported no security findings.'
-                : 'No finding matches these filters.'}
+                : source === 'probe' && counts.source.probe === 0
+                  ? 'No probe findings in this run.'
+                  : 'No finding matches these filters.'}
         </p>
       ) : (
         <ul data-testid="security-list">
@@ -257,7 +337,7 @@ export function SecurityFindingList({
                       {row.title}
                     </span>
                     <span className="mt-0.5 block">
-                      <TargetLine row={row} />
+                      <TargetLine row={row} badge={probes} />
                     </span>
                   </span>
                   <span
@@ -282,11 +362,22 @@ export function SecurityFindingList({
       )}
       <p className="flex gap-2 px-4 py-3 text-small text-text-3">
         <InfoIcon aria-hidden className="mt-px size-3.5 shrink-0" />
-        <span>
-          Findings under 0.8 confidence are checked by the analyzer model with{' '}
-          {String(VERIFY_CONTEXT_LINES)} lines of context on each side, while model calls remain.
-          Each rule and target counts once.
-        </span>
+        {probes && source === 'probe' ? (
+          <span>
+            Probe findings come from deterministic checks on real responses, with no model call.
+            Each rule and target counts once. An ID manipulation finding without an ownership signal
+            stays unverified and is not scored.
+          </span>
+        ) : (
+          <span>
+            Findings under 0.8 confidence are checked by the analyzer model with{' '}
+            {String(VERIFY_CONTEXT_LINES)} lines of context on each side, while model calls remain.
+            Each rule and target counts once.
+            {probes
+              ? ' Probe findings come from deterministic checks on real responses, with no model call; an ID manipulation finding without an ownership signal stays unverified and is not scored.'
+              : ''}
+          </span>
+        )}
       </p>
     </Panel>
   );

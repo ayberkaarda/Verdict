@@ -1,4 +1,8 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
+import type { LookupAddress } from 'node:dns';
 import { isIP } from 'node:net';
+import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from 'node:zlib';
+import { Agent, request as undiciRequest } from 'undici';
 import {
   request as playwrightRequest,
   type APIResponse,
@@ -20,6 +24,7 @@ import {
   type BlockedRequest,
 } from './blocked-request.js';
 import { destinationOrigin, type OriginSet } from './origin-set.js';
+import { documentHardeningScript, hardenDocumentBody } from './document-hardening.js';
 import { cookieHeader, parseSetCookie } from './set-cookie.js';
 
 // NetworkPolicy (SPEC §4.4), browser side. Every request of a test context goes through one
@@ -53,6 +58,15 @@ import { cookieHeader, parseSetCookie } from './set-cookie.js';
 //   sets are stored under the name, so the jar behaves as if the name had been fetched;
 // - the `blocked_requests` log holds URLs without credentials, redacted as a whole and then
 //   capped; the full targets of checked redirects stay in memory for `gotoFollowingRedirects`.
+// Probe contexts (SPEC §9.7) tighten this on every hop: with `loopbackOnly` a host that is not a
+// loopback literal, `localhost` or a name pinned to a loopback address is aborted
+// (`origin_not_allowed`), and every hop is fetched from a verified loopback address (a literal, the
+// pin, or every resolved address of `localhost` checked) in a request bound to the policy's
+// lifetime with the body capped while it is read; a `requestGuard` that answers `false` and a
+// `dispatchGate` that refuses abort the request (`external_method_not_allowed`), and the gate
+// serialises and charges every hop; `followRedirects: false` stops every redirect at its first
+// hop; `allowWebSockets: false` closes every WebSocket; `disablePeerNetworking` removes WebRTC
+// and WebTransport, which no route handler can see.
 // WebSockets are routed too: OriginSet origins pass through, all others are closed. Playwright
 // only routes WebSockets of documents, so workers are disabled: every fulfilled document carries
 // `Content-Security-Policy: worker-src 'none'`, which local-scheme children (about:blank,
@@ -76,7 +90,56 @@ export interface NetworkPolicyOptions {
    * The browser pool pins its own resolver to the same addresses.
    */
   readonly hostPins?: Readonly<Record<string, string>>;
+  /**
+   * Abort every request whose host is not a loopback literal (127.0.0.0/8, [::1]), `localhost`
+   * or a name pinned to a loopback address in `hostPins` (probe contexts, SPEC §9.7).
+   */
+  readonly loopbackOnly?: boolean;
+  /**
+   * Called for every request before it is forwarded (after the origin checks): `false` aborts
+   * it and logs it as blocked. Probe contexts refuse every method but GET and HEAD, except a POST
+   * to a registered login or logout form action.
+   */
+  readonly requestGuard?: NetworkRequestGuard;
+  /**
+   * Called for every hop after the guard; resolves to a release function called once the hop's
+   * response is in, or `null` to abort the request. Probe contexts charge the request budget and
+   * keep one request in flight here.
+   */
+  readonly dispatchGate?: NetworkDispatchGate;
+  /** Follow subresource redirects inside the allowed origins (default true). */
+  readonly followRedirects?: boolean;
+  /** Pass WebSockets to OriginSet origins through (default true). */
+  readonly allowWebSockets?: boolean;
+  /** Remove WebRTC and WebTransport from every document of the context (probe contexts). */
+  readonly disablePeerNetworking?: boolean;
+  /** Aborts every request the policy fetches itself (in addition to `dispose`). */
+  readonly signal?: AbortSignal;
+  /** Bodies of hops fetched by the policy itself are refused beyond this size (default 64 MiB). */
+  readonly maxResponseBytes?: number;
+  /** Resolves `localhost` for `loopbackOnly` contexts; injectable for tests. */
+  readonly resolveHost?: (hostname: string) => Promise<readonly LookupAddress[]>;
 }
+
+/** The parts of a browser request a {@link NetworkRequestGuard} decides on. */
+export interface GuardedRequest {
+  /** Upper-case HTTP method. */
+  readonly method: string;
+  /** The full request URL (not redacted; never logged by the guard). */
+  readonly url: string;
+  /** Playwright's resource type (`document`, `fetch`, `xhr`, `image`, ...). */
+  readonly resourceType: string;
+  /** A main-frame or sub-frame navigation request. */
+  readonly isNavigation: boolean;
+  /** The page that issued the request; null when it has none (a worker). */
+  readonly page: Page | null;
+}
+
+/** Decides whether a browser request may be forwarded; `false` aborts it. */
+export type NetworkRequestGuard = (request: GuardedRequest) => boolean;
+
+/** Admits one hop: a release function to call once its response is in, or `null` to refuse. */
+export type NetworkDispatchGate = (request: GuardedRequest) => Promise<(() => void) | null>;
 
 export interface NetworkPolicy {
   /** The `blocked_requests` log, in order. */
@@ -87,7 +150,7 @@ export interface NetworkPolicy {
    */
   fullUrls(
     entry: BlockedRequest,
-  ): { readonly url: string; readonly redirectTo?: string } | undefined;
+  ): { readonly url: string; readonly redirectTo?: string; readonly status?: number } | undefined;
   /** Stops recording; pending handlers abort. Call after the browser context is closed. */
   dispose(): Promise<void>;
 }
@@ -117,6 +180,16 @@ const CREDENTIAL_FREE_DROPPED_RESPONSE_HEADERS = new Set([
 ]);
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+/** Framing headers of a raw (not decoded) response the policy re-frames itself. */
+const RAW_DROPPED_RESPONSE_HEADERS = new Set(['content-length', 'transfer-encoding']);
+const RAW_CREDENTIAL_FREE_DROPPED_RESPONSE_HEADERS = new Set([
+  'set-cookie',
+  'set-cookie2',
+  'content-length',
+  'transfer-encoding',
+]);
+
 /** Longest wait for Chromium's error page after a blocked navigation. */
 const ERROR_PAGE_TIMEOUT_MS = 5_000;
 
@@ -161,6 +234,56 @@ const CORS_RESOURCE_TYPES = new Set([
 /** Added to every fulfilled document: no dedicated, shared or service worker can start. */
 const WORKER_CSP = "worker-src 'none'";
 
+/** Framing headers that no longer apply to a body the policy decoded and rewrote. */
+const DECODED_FRAMING_HEADERS = new Set([
+  'content-encoding',
+  'content-length',
+  'transfer-encoding',
+]);
+
+/**
+ * A buffered body without its `Content-Encoding` (decompressed up to `maxBytes`); null when it
+ * cannot be decoded, so the document is not served unread.
+ */
+function decodeContent(
+  body: Buffer,
+  encoding: string | undefined,
+  maxBytes: number,
+): Buffer | null {
+  const name = (encoding ?? '').trim().toLowerCase();
+  const options = { maxOutputLength: Math.max(maxBytes, 1) };
+  try {
+    switch (name) {
+      case '':
+      case 'identity':
+        return body;
+      case 'gzip':
+      case 'x-gzip':
+        return gunzipSync(body, options);
+      case 'deflate':
+        try {
+          return inflateSync(body, options);
+        } catch {
+          // Some servers send raw deflate without the zlib wrapper, as browsers accept.
+          return inflateRawSync(body, options);
+        }
+      case 'br':
+        return brotliDecompressSync(body, options);
+      default:
+        return null;
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** HTML or XHTML, or no declared type (the browser may sniff it as HTML). */
+function isMarkup(contentType: string | undefined): boolean {
+  if (contentType === undefined) return true;
+  const type = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  return type === '' || type === 'text/html' || type === 'application/xhtml+xml';
+}
+
 function isRedirect(status: number): boolean {
   return status >= 300 && status < 400 && status !== 304;
 }
@@ -176,27 +299,37 @@ function withoutHeaders(
   return result;
 }
 
-/**
- * Response headers dropped from a buffered OriginSet response: framing headers that no longer
- * apply to the already-decoded body. Its cookies go to the browser with it.
- */
-const DECODED_DROPPED_RESPONSE_HEADERS = new Set([
-  'content-encoding',
-  'content-length',
-  'transfer-encoding',
-]);
+/** The canonical host of a URL for pin lookups: lower case, no brackets, no trailing dot. */
+function pinKey(hostname: string): string {
+  const bare = hostname.startsWith('[') ? hostname.slice(1, -1) : hostname;
+  return bare.toLowerCase().replace(/\.$/, '');
+}
 
 function hostnameOf(url: string): string {
   if (!URL.canParse(url)) return '';
-  const { hostname } = new URL(url);
-  return (hostname.startsWith('[') ? hostname.slice(1, -1) : hostname).toLowerCase();
+  return pinKey(new URL(url).hostname);
+}
+
+function isLoopbackLiteral(host: string): boolean {
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+  const v4 = host.startsWith('::ffff:') ? host.slice('::ffff:'.length) : host;
+  return isIP(v4) === 4 && v4.startsWith('127.');
+}
+
+/** `true` for a loopback literal, `localhost`, or a name pinned to a loopback address. */
+function isLoopbackHost(url: string, pins: ReadonlyMap<string, string>): boolean {
+  const host = hostnameOf(url);
+  if (host === '') return false;
+  if (isLoopbackLiteral(host) || host === 'localhost') return true;
+  const pinned = pins.get(host);
+  return pinned !== undefined && isLoopbackLiteral(pinned.toLowerCase());
 }
 
 function hostPinMap(pins: Readonly<Record<string, string>> | undefined): Map<string, string> {
   const map = new Map<string, string>();
   for (const [host, address] of Object.entries(pins ?? {})) {
     if (isIP(address) === 0) throw new Error(`not a host pin: ${host} -> ${address}`);
-    map.set(host.toLowerCase(), address);
+    map.set(pinKey(host), address);
   }
   return map;
 }
@@ -307,12 +440,30 @@ export async function installNetworkPolicy(
   const { originSet, allowlist, onBlocked, redact } = options;
   const timeout = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const pins = hostPinMap(options.hostPins);
+  const loopbackOnly = options.loopbackOnly === true;
+  const guard = options.requestGuard;
+  const gate = options.dispatchGate;
+  const followRedirects = options.followRedirects !== false;
+  const allowWebSockets = options.allowWebSockets !== false;
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  const resolveHost =
+    options.resolveHost ??
+    ((hostname: string) => dnsLookup(hostname, { all: true, order: 'verbatim' }));
+  const lifetime = new AbortController();
+  const lifetimeSignal =
+    options.signal === undefined
+      ? lifetime.signal
+      : AbortSignal.any([options.signal, lifetime.signal]);
+  const inFlight = new Set<Promise<unknown>>();
   const blocked: BlockedRequest[] = [];
-  const full = new WeakMap<BlockedRequest, { url: string; redirectTo?: string }>();
+  const full = new WeakMap<BlockedRequest, { url: string; redirectTo?: string; status?: number }>();
   let disposed = false;
+  await context.addInitScript(
+    documentHardeningScript({ peerNetworking: options.disablePeerNetworking !== true }),
+  );
 
   /** Logs `entry`; `url` and `redirectTo` are the raw URLs, prepared for the log here. */
-  const record = (entry: Omit<BlockedRequest, 't' | 'severity'>): void => {
+  const record = (entry: Omit<BlockedRequest, 't' | 'severity'>, status?: number): void => {
     if (disposed) return;
     const { url, redirectTo, ...rest } = entry;
     const logged: BlockedRequest = {
@@ -325,6 +476,7 @@ export async function installNetworkPolicy(
     full.set(logged, {
       url: withoutCredentials(url),
       ...(redirectTo === undefined ? {} : { redirectTo: withoutCredentials(redirectTo) }),
+      ...(status === undefined ? {} : { status }),
     });
     blocked.push(logged);
     onBlocked?.(logged);
@@ -335,61 +487,123 @@ export async function installNetworkPolicy(
     req: Request,
     reason: BlockedReason,
     redirectTo?: string,
+    status?: number,
   ): Promise<void> => {
-    record({
-      url: req.url(),
-      origin: destinationOrigin(req.url()),
-      method: req.method(),
-      resourceType: req.resourceType(),
-      reason,
-      ...(redirectTo === undefined ? {} : { redirectTo }),
-    });
+    record(
+      {
+        url: req.url(),
+        origin: destinationOrigin(req.url()),
+        method: req.method(),
+        resourceType: req.resourceType(),
+        reason,
+        ...(redirectTo === undefined ? {} : { redirectTo }),
+      },
+      status,
+    );
     await route.abort('blockedbyclient');
   };
 
-  const isAllowed = (url: string): boolean => originSet.has(url) || (allowlist?.has(url) ?? false);
+  /** Tracks a request the policy runs itself, so `dispose` can wait for it. */
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    inFlight.add(promise);
+    void promise.finally(() => inFlight.delete(promise)).catch(() => undefined);
+    return promise;
+  };
 
-  /** A hop to a pinned host: fetched from the pinned address in a fresh request context. */
+  /**
+   * The verified addresses a `loopbackOnly` hop may connect to, in order: the literal itself,
+   * the pin, or the addresses of a name whose every resolved address is loopback. Null refuses
+   * the hop.
+   */
+  const loopbackAddresses = async (url: string): Promise<readonly string[] | null> => {
+    const host = hostnameOf(url);
+    if (host === '') return null;
+    if (isIP(host) !== 0) return isLoopbackLiteral(host) ? [host] : null;
+    const pinned = pins.get(host);
+    if (pinned !== undefined) return isLoopbackLiteral(pinned.toLowerCase()) ? [pinned] : null;
+    if (host !== 'localhost') return null;
+    const addresses = await resolveHost(host).catch(() => []);
+    if (addresses.length === 0) return null;
+    if (addresses.some((a) => !isLoopbackLiteral(a.address.toLowerCase()))) return null;
+    return [...new Set(addresses.map((a) => a.address))];
+  };
+
+  const isAllowed = (url: string): boolean =>
+    (originSet.has(url) || (allowlist?.has(url) ?? false)) &&
+    (!loopbackOnly || isLoopbackHost(url, pins));
+
+  /**
+   * A hop fetched from a verified address (a pinned host, or every hop of a `loopbackOnly`
+   * context) with the name in `Host`: one connection to that address only, bound to the policy's
+   * lifetime and the hop timeout, the body refused beyond `maxResponseBytes` while it is read,
+   * and the connection pool closed before the hop returns.
+   */
   const fetchPinned = async (hop: Hop, address: string, origin: boolean): Promise<HopResult> => {
     const target = new URL(hop.url);
     const host = target.host;
+    const servername = hostnameOf(hop.url);
     target.hostname = isIP(address) === 6 ? `[${address}]` : address;
     const headers = origin
       ? withoutHeaders(hop.headers, new Set([...HOP_HEADERS, 'cookie', 'cookie2']))
       : externalHeaders(hop.headers);
+    for (const name of Object.keys(headers)) {
+      if (name.toLowerCase() === 'accept-encoding') Reflect.deleteProperty(headers, name);
+    }
     headers['host'] = host;
+    headers['accept-encoding'] = 'identity';
     if (origin) {
       const cookie = cookieHeader(await context.cookies(hop.url));
       if (cookie !== undefined) headers['cookie'] = cookie;
     }
-    const api = await playwrightRequest.newContext();
-    try {
-      const response = await api.fetch(target.href, {
-        method: hop.method,
-        headers,
-        ...(origin && hop.body !== null ? { data: hop.body } : {}),
-        maxRedirects: 0,
-        failOnStatusCode: false,
+    const agent = new Agent({
+      connect: {
         timeout,
-      });
-      const body = await response.body();
-      const setCookies = response
-        .headersArray()
-        .filter((header) => header.name.toLowerCase() === 'set-cookie')
-        .map((header) => header.value);
-      if (origin) await storeCookies(hop.url, setCookies);
-      return {
-        kind: 'buffered',
-        status: response.status(),
-        headers: withoutHeaders(
-          response.headers(),
-          origin ? DECODED_DROPPED_RESPONSE_HEADERS : CREDENTIAL_FREE_DROPPED_RESPONSE_HEADERS,
-        ),
-        body,
-      };
-    } finally {
-      await api.dispose();
-    }
+        ...(target.protocol === 'https:' && isIP(servername) === 0 ? { servername } : {}),
+      },
+    });
+    const signal = AbortSignal.any([lifetimeSignal, AbortSignal.timeout(timeout)]);
+    const run = async (): Promise<HopResult> => {
+      try {
+        const response = await undiciRequest(target, {
+          dispatcher: agent,
+          method: hop.method,
+          headers,
+          ...(origin && hop.body !== null ? { body: hop.body } : {}),
+          signal,
+        });
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of response.body as AsyncIterable<Buffer>) {
+          size += chunk.length;
+          if (size > maxResponseBytes) {
+            response.body.destroy();
+            throw new Error('Response larger than the policy cap');
+          }
+          chunks.push(chunk);
+        }
+        const setCookies: string[] = [];
+        const flat: Record<string, string> = {};
+        for (const [name, value] of Object.entries(response.headers)) {
+          if (value === undefined) continue;
+          const values = Array.isArray(value) ? value : [value];
+          if (name.toLowerCase() === 'set-cookie') setCookies.push(...values);
+          flat[name] = values.join(name.toLowerCase() === 'set-cookie' ? '\n' : ', ');
+        }
+        if (origin) await storeCookies(hop.url, setCookies);
+        return {
+          kind: 'buffered',
+          status: response.statusCode,
+          headers: withoutHeaders(
+            flat,
+            origin ? RAW_DROPPED_RESPONSE_HEADERS : RAW_CREDENTIAL_FREE_DROPPED_RESPONSE_HEADERS,
+          ),
+          body: Buffer.concat(chunks, size),
+        };
+      } finally {
+        await agent.destroy().catch(() => undefined);
+      }
+    };
+    return track(run());
   };
 
   /** Stores the cookies a pinned OriginSet response set, under the pinned name. */
@@ -424,7 +638,23 @@ export async function installNetworkPolicy(
     }
   };
 
-  const fetchHop = async (route: Route, hop: Hop, first: boolean): Promise<HopResult> => {
+  const fetchHop = async (
+    route: Route,
+    hop: Hop,
+    first: boolean,
+    verified: readonly string[] | null,
+  ): Promise<HopResult> => {
+    if (verified !== null) {
+      // Each verified address in turn; only a refused connection moves on to the next one.
+      for (const [index, candidate] of verified.entries()) {
+        try {
+          return await fetchPinned(hop, candidate, originSet.has(hop.url));
+        } catch (error) {
+          const code = (error as { code?: unknown } | null)?.code;
+          if (code !== 'ECONNREFUSED' || index === verified.length - 1) throw error;
+        }
+      }
+    }
     const address = pins.get(hostnameOf(hop.url));
     if (address !== undefined) return fetchPinned(hop, address, originSet.has(hop.url));
     if (originSet.has(hop.url)) {
@@ -441,8 +671,13 @@ export async function installNetworkPolicy(
           });
       return { kind: 'origin', response };
     }
-    // Allowlisted but outside the OriginSet: a fresh context with no cookies and no credentials.
+    // Allowlisted but outside the OriginSet: a fresh context with no cookies and no credentials,
+    // disposed (cancelling the fetch) when the policy's lifetime ends.
     const api = await playwrightRequest.newContext();
+    const cancel = (): void => {
+      void api.dispose().catch(() => undefined);
+    };
+    lifetimeSignal.addEventListener('abort', cancel, { once: true });
     try {
       const response = await api.fetch(hop.url, {
         method: hop.method,
@@ -458,7 +693,8 @@ export async function installNetworkPolicy(
         body: await response.body(),
       };
     } finally {
-      await api.dispose();
+      lifetimeSignal.removeEventListener('abort', cancel);
+      await api.dispose().catch(() => undefined);
     }
   };
 
@@ -486,10 +722,34 @@ export async function installNetworkPolicy(
       const headers: Record<string, string> = {
         ...(result.kind === 'origin' ? result.response.headers() : result.headers),
       };
-      if (navigation || req.resourceType() === 'document') {
+      // Speculation rules run outside the route handlers (document-hardening.ts).
+      for (const name of Object.keys(headers)) {
+        if (name.toLowerCase() === 'speculation-rules') Reflect.deleteProperty(headers, name);
+      }
+      const isDocument = navigation || req.resourceType() === 'document';
+      if (isDocument) {
         const csp = headers['content-security-policy'];
         headers['content-security-policy'] =
           csp === undefined ? WORKER_CSP : `${csp}, ${WORKER_CSP}`;
+      }
+      let rewritten: Buffer | null = null;
+      if (isDocument && isMarkup(headers['content-type'])) {
+        // An origin response's body() is decoded; a buffered one may still carry its encoding.
+        const body =
+          result.kind === 'origin'
+            ? await result.response.body()
+            : decodeContent(result.body, headers['content-encoding'], maxResponseBytes);
+        if (body === null) {
+          await route.abort('failed');
+          return;
+        }
+        const hardened = hardenDocumentBody(body, headers['content-type']);
+        if (hardened.kind === 'rewritten') {
+          rewritten = hardened.body;
+          if (hardened.contentType !== undefined) headers['content-type'] = hardened.contentType;
+        } else if (result.kind === 'buffered' && body !== result.body) {
+          rewritten = body;
+        }
       }
       if (
         originHeader !== undefined &&
@@ -501,7 +761,14 @@ export async function installNetworkPolicy(
         headers['access-control-allow-origin'] =
           originHeader === 'null' ? 'https://cors-denied.invalid' : 'null';
       }
-      if (result.kind === 'origin') {
+      if (rewritten !== null) {
+        const status = statusOf(result);
+        await route.fulfill({
+          status,
+          headers: withoutHeaders(headers, DECODED_FRAMING_HEADERS),
+          body: rewritten,
+        });
+      } else if (result.kind === 'origin') {
         await route.fulfill({ response: result.response, headers });
       } else {
         await route.fulfill({ status: result.status, headers, body: result.body });
@@ -551,8 +818,49 @@ export async function installNetworkPolicy(
       headers: req.headers(),
       body: req.postDataBuffer(),
     };
+    let page: Page | null;
+    try {
+      page = req.frame().page();
+    } catch {
+      // Requests without a frame (workers) have no page.
+      page = null;
+    }
     for (let redirects = 0; ; redirects += 1) {
+      const guarded: GuardedRequest = {
+        method: hop.method.toUpperCase(),
+        url: hop.url,
+        resourceType: req.resourceType(),
+        isNavigation: req.isNavigationRequest(),
+        page,
+      };
+      if (guard !== undefined && !guard(guarded)) {
+        await block(
+          route,
+          req,
+          'external_method_not_allowed',
+          redirects === 0 ? undefined : hop.url,
+        );
+        return;
+      }
       if (!originSet.has(hop.url) && !isBodylessRead(hop)) {
+        await block(
+          route,
+          req,
+          'external_method_not_allowed',
+          redirects === 0 ? undefined : hop.url,
+        );
+        return;
+      }
+      let verified: readonly string[] | null = null;
+      if (loopbackOnly) {
+        verified = await loopbackAddresses(hop.url);
+        if (verified === null) {
+          await block(route, req, 'origin_not_allowed', redirects === 0 ? undefined : hop.url);
+          return;
+        }
+      }
+      const releaseHop = gate === undefined ? () => undefined : await gate(guarded);
+      if (releaseHop === null) {
         await block(
           route,
           req,
@@ -563,10 +871,12 @@ export async function installNetworkPolicy(
       }
       let result: HopResult;
       try {
-        result = await fetchHop(route, hop, redirects === 0);
+        result = await fetchHop(route, hop, redirects === 0, verified);
       } catch {
         await route.abort('failed');
         return;
+      } finally {
+        releaseHop();
       }
       const location = locationOf(result);
       if (!isRedirect(statusOf(result)) || location === undefined) {
@@ -575,14 +885,16 @@ export async function installNetworkPolicy(
       }
       await release(result);
       const target = URL.canParse(location, hop.url) ? new URL(location, hop.url).href : null;
+      const status = statusOf(result);
       if (target === null || !isAllowed(target)) {
-        await block(route, req, 'redirect_not_allowed', target ?? location);
+        await block(route, req, 'redirect_not_allowed', target ?? location, status);
         return;
       }
-      if (req.isNavigationRequest()) {
+      if (req.isNavigationRequest() || !followRedirects) {
         // Never handed to the browser (its next request would not be routed) and never replaced
-        // by the target's response (that would commit it under this URL's origin).
-        await block(route, req, 'redirect_not_replayable', target);
+        // by the target's response (that would commit it under this URL's origin). Contexts that
+        // do not follow redirects stop every request here.
+        await block(route, req, 'redirect_not_replayable', target, status);
         return;
       }
       if (redirects + 1 > NETWORK_POLICY_MAX_REDIRECTS) {
@@ -606,7 +918,7 @@ export async function installNetworkPolicy(
     () => true,
     (ws: WebSocketRoute) => {
       const url = ws.url();
-      if (originSet.has(url)) {
+      if (allowWebSockets && originSet.has(url) && (!loopbackOnly || isLoopbackHost(url, pins))) {
         ws.connectToServer();
         return;
       }
@@ -624,9 +936,10 @@ export async function installNetworkPolicy(
   return {
     blocked,
     fullUrls: (entry) => full.get(entry),
-    dispose(): Promise<void> {
+    async dispose(): Promise<void> {
       disposed = true;
-      return Promise.resolve();
+      lifetime.abort();
+      await Promise.allSettled([...inFlight]);
     },
   };
 }

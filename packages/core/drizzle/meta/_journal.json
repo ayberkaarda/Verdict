@@ -43,6 +43,13 @@
       "when": 1796649741444,
       "tag": "0005_scanner",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796657324850,
+      "tag": "0006_probing_phase",
+      "breakpoints": true
     }
   ]
 }

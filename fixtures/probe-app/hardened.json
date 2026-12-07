@@ -1,0 +1,12 @@
+{
+  "mode": "hardened",
+  "expectedProbeFindings": 0,
+  "fixes": [
+    {"ruleId":"probe.errors.stack-trace","path":"/product","detail":"a non-numeric id answers 400 without details"},
+    {"ruleId":"probe.xss.reflected","path":"/search","detail":"q is HTML-escaped"},
+    {"ruleId":"probe.redirect.open","path":"/go","detail":"only relative paths, never // or /\, else /"},
+    {"ruleId":"probe.idor.id-manipulation","path":"/orders/{id}","detail":"another user's order answers 404"},
+    {"ruleId":"probe.auth.session-after-logout","path":"/logout","detail":"logout deletes the server session"},
+    {"ruleId":"probe.auth.no-rate-limit","path":"/login","detail":"429 with Retry-After after 5 failures per address and email within 60 s"}
+  ]
+}

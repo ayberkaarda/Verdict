@@ -12,7 +12,7 @@
 // configuration or its client's roots, never from a tool argument; this module only applies them.
 
 import { parse, resolve } from 'node:path';
-import { eq, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   StepSchema,
@@ -23,7 +23,14 @@ import {
   type RunListItem,
 } from '@verdict/shared';
 import type { DatabaseService } from '../db/database.js';
-import { projects, runs, testResults, workspaceTrust } from '../db/schema.js';
+import {
+  evidence,
+  findings as findingRows,
+  projects,
+  runs,
+  testResults,
+  workspaceTrust,
+} from '../db/schema.js';
 import { normaliseOrigin } from '../network/origin-set.js';
 import { isDeviceNamespacePath, isInsideRoot, PathPolicy } from '../policy/path-policy.js';
 
@@ -516,7 +523,40 @@ export class GrantScope {
     const { findings } = await this.history['engine.findings.list']({ runId });
     const access = this.access(runId);
     if (!access.visible) return null;
-    return access.sourceEvidence ? findings : findings.map((item) => findingWithoutSource(item));
+    if (access.sourceEvidence) return findings;
+    const probeEvidence = this.probeEvidenceIds(runId);
+    return findings.map((item) =>
+      findingWithoutSource(item, item.source === 'probe' ? probeEvidence : undefined),
+    );
+  }
+
+  /**
+   * Stored browser-side evidence (the redacted probe exchange, never request headers or cookies)
+   * owned by probe findings; origin grants may see it.
+   */
+  private probeEvidenceIds(runId: string): ReadonlySet<string> {
+    const owners = this.db.db
+      .select({ id: findingRows.id })
+      .from(findingRows)
+      .where(and(eq(findingRows.runId, runId), eq(findingRows.source, 'probe')))
+      .all()
+      .map((row) => row.id);
+    if (owners.length === 0) return NO_EVIDENCE_IDS;
+    return new Set(
+      this.db.db
+        .select({ id: evidence.id })
+        .from(evidence)
+        .where(
+          and(
+            eq(evidence.runId, runId),
+            eq(evidence.ownerKind, 'finding'),
+            eq(evidence.kind, 'http_response'),
+            inArray(evidence.ownerId, owners),
+          ),
+        )
+        .all()
+        .map((row) => row.id),
+    );
   }
 
   /** The failure bundle of a result, or `null` when unknown or outside the grants. */

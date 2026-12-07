@@ -4,7 +4,10 @@ import { chromium, type Browser, type BrowserContext } from 'playwright';
 import {
   createPolicedContext,
   type BlockedRequest,
+  type NetworkDispatchGate,
   type NetworkPolicy,
+  type NetworkPolicyOptions,
+  type NetworkRequestGuard,
   type OriginSet,
 } from '../network/index.js';
 import { CancelledError, isAborted, onAbort } from './abort.js';
@@ -32,7 +35,18 @@ export interface BrowserPoolOptions {
    * routes from the same addresses.
    */
   readonly hostPins?: Readonly<Record<string, string>>;
+  /**
+   * A probe browser (SPEC §9.7): Chromium's own connections cannot leave the probe scope. Its
+   * resolver knows only the pinned names and `localhost` (every other name is NOTFOUND), DNS
+   * prefetch is off, and every connection Chromium would open itself (preconnect, prefetch,
+   * WebRTC over TCP) goes to a proxy that does not exist, loopback included. Routed requests are
+   * unaffected: the network policy fetches them in Node.
+   */
+  readonly probeIsolation?: boolean;
 }
+
+/** An address nothing listens on; the probe browser's own connections end there. */
+export const PROBE_BROWSER_DEAD_PROXY = 'http://127.0.0.1:1';
 
 const PIN_HOST = /^[a-z0-9](?:[a-z0-9-]{0,62}\.)*[a-z0-9-]{0,63}$/i;
 
@@ -46,6 +60,33 @@ export function hostPinArgs(pins: Readonly<Record<string, string>> | undefined):
     rules.push(`MAP ${host} ${isIP(address) === 6 ? `[${address}]` : address}`);
   }
   return rules.length === 0 ? [] : [`--host-resolver-rules=${rules.join(', ')}`];
+}
+
+/** Chromium arguments of a probe browser (`probeIsolation`), host pins included. */
+export function probeBrowserArgs(pins: Readonly<Record<string, string>> | undefined): string[] {
+  const rules: string[] = [];
+  for (const [host, address] of Object.entries(pins ?? {})) {
+    if (!PIN_HOST.test(host) || isIP(address) === 0) {
+      throw new Error(`not a host pin: ${host} -> ${address}`);
+    }
+    rules.push(`MAP ${host} ${isIP(address) === 6 ? `[${address}]` : address}`);
+  }
+  // Chromium checks exclusions before every MAP rule: a pinned `localhost` must not be excluded,
+  // or the browser would resolve it again instead of using its pin.
+  rules.push('MAP * ~NOTFOUND');
+  if (!Object.keys(pins ?? {}).some((host) => host.toLowerCase() === 'localhost')) {
+    rules.push('EXCLUDE localhost');
+  }
+  return [
+    `--host-resolver-rules=${rules.join(', ')}`,
+    '--dns-prefetch-disable',
+    '--disable-features=NetworkPrediction,Prerender2,NoStatePrefetch,PreconnectToSearch',
+    '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+    '--webrtc-ip-handling-policy=disable_non_proxied_udp',
+    `--proxy-server=${PROBE_BROWSER_DEAD_PROXY}`,
+    // Removes Chromium's implicit proxy bypass of loopback hosts.
+    '--proxy-bypass-list=<-loopback>',
+  ];
 }
 
 /** Playwright's storage state object (cookies and origin storage), as a context reports it. */
@@ -65,6 +106,26 @@ export interface WithContextOptions {
   readonly onBlocked?: (entry: BlockedRequest) => void;
   /** Redacts the URLs of the context's `blocked_requests` log before they are capped. */
   readonly redact?: (text: string) => string;
+  /** Probe contexts: abort every non-loopback host except names pinned to loopback. */
+  readonly loopbackOnly?: boolean;
+  /** Probe contexts: decides every request before it is forwarded (`false` aborts it). */
+  readonly requestGuard?: NetworkRequestGuard;
+  /** Sent with every request of the context (probe identification headers). */
+  readonly extraHTTPHeaders?: Readonly<Record<string, string>>;
+  /** The context's user agent (probe contexts). */
+  readonly userAgent?: string;
+  /** Probe contexts: admits, charges and serialises every hop (`null` aborts it). */
+  readonly dispatchGate?: NetworkDispatchGate;
+  /** Probe contexts: `false` stops every redirect at its first hop. */
+  readonly followRedirects?: boolean;
+  /** Probe contexts: `false` closes every WebSocket. */
+  readonly allowWebSockets?: boolean;
+  /** Probe contexts: remove WebRTC and WebTransport from every document. */
+  readonly disablePeerNetworking?: boolean;
+  /** Probe contexts: bodies the policy fetches itself are refused beyond this size. */
+  readonly maxResponseBytes?: number;
+  /** Probe contexts: resolves `localhost` (injectable for tests). */
+  readonly resolveHost?: NetworkPolicyOptions['resolveHost'];
 }
 
 export interface BrowserPool {
@@ -134,10 +195,27 @@ class Pool implements BrowserPool {
           ...(opts.onBlocked === undefined ? {} : { onBlocked: opts.onBlocked }),
           ...(opts.redact === undefined ? {} : { redact: opts.redact }),
           ...(this.#hostPins === undefined ? {} : { hostPins: this.#hostPins }),
+          ...(opts.loopbackOnly === undefined ? {} : { loopbackOnly: opts.loopbackOnly }),
+          ...(opts.requestGuard === undefined ? {} : { requestGuard: opts.requestGuard }),
+          ...(opts.dispatchGate === undefined ? {} : { dispatchGate: opts.dispatchGate }),
+          ...(opts.followRedirects === undefined ? {} : { followRedirects: opts.followRedirects }),
+          ...(opts.allowWebSockets === undefined ? {} : { allowWebSockets: opts.allowWebSockets }),
+          ...(opts.disablePeerNetworking === undefined
+            ? {}
+            : { disablePeerNetworking: opts.disablePeerNetworking }),
+          ...(opts.maxResponseBytes === undefined
+            ? {}
+            : { maxResponseBytes: opts.maxResponseBytes }),
+          ...(opts.resolveHost === undefined ? {} : { resolveHost: opts.resolveHost }),
+          ...(opts.signal === undefined ? {} : { signal: opts.signal }),
         },
         {
           ...CONTEXT_DEFAULTS,
           ...(opts.storageState === undefined ? {} : { storageState: opts.storageState }),
+          ...(opts.extraHTTPHeaders === undefined
+            ? {}
+            : { extraHTTPHeaders: { ...opts.extraHTTPHeaders } }),
+          ...(opts.userAgent === undefined ? {} : { userAgent: opts.userAgent }),
         },
       );
       const unsubscribe = onAbort(opts.signal, () => {
@@ -209,7 +287,8 @@ export function defaultWorkerCount(cpus: number): number {
 export async function createBrowserPool(opts: BrowserPoolOptions): Promise<BrowserPool> {
   if (opts.signal.aborted) throw new CancelledError();
   const workers = Math.max(1, Math.floor(opts.workers));
-  const args = hostPinArgs(opts.hostPins);
+  const args =
+    opts.probeIsolation === true ? probeBrowserArgs(opts.hostPins) : hostPinArgs(opts.hostPins);
   const browser = await chromium.launch({
     headless: opts.headless,
     ...(args.length === 0 ? {} : { args }),

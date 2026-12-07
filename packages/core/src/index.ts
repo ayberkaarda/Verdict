@@ -63,3 +63,15 @@ export * from './openapi/index.js';
 export * from './visual/index.js';
 export * from './export/index.js';
 export * from './scanner/index.js';
+export * from './probes/index.js';
+export {
+  normaliseProbeOrigin,
+  ProbeOriginError,
+  ProbeRun,
+  type ProbeBudgetLike,
+  type ProbeFindingDraft,
+  type ProbeOriginsInput,
+  type ProbePhaseInput,
+  type ProbeRunHost,
+  type ProbeStageFactory,
+} from './orchestrator/probe-run.js';

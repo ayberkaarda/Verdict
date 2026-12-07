@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useEffect, useId, useRef } from 'react';
+import { type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { Presence } from '../motion/Presence';
 
 const FOCUSABLE =
@@ -46,6 +46,7 @@ export function Dialog({
   width = 680,
   testId,
   dismissible = true,
+  focusKey,
 }: {
   open: boolean;
   onClose: () => void;
@@ -63,6 +64,11 @@ export function Dialog({
    * (the OpenAPI approval) turns this off: only its own buttons answer it.
    */
   dismissible?: boolean;
+  /**
+   * The identity of what the dialog asks: when it changes while open (the next queued question),
+   * focus moves to `initialFocus` again.
+   */
+  focusKey?: string | undefined;
 }) {
   const titleId = useId();
   const descriptionId = useId();
@@ -73,6 +79,14 @@ export function Dialog({
     onCloseRef.current = onClose;
     dismissibleRef.current = dismissible;
   });
+
+  // A closing dialog stays on screen while it fades out; it is inert at once, so its buttons and
+  // fields can no longer be clicked, focused or typed into.
+  useLayoutEffect(() => {
+    if (panel.current !== null) {
+      panel.current.inert = !open;
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -113,7 +127,7 @@ export function Dialog({
       document.removeEventListener('keydown', onKey);
       previous?.focus();
     };
-  }, [open, initialFocus]);
+  }, [open, initialFocus, focusKey]);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center p-6">
@@ -138,10 +152,11 @@ export function Dialog({
           tabIndex={-1}
           data-testid={testId}
           data-dismissible={dismissible}
-          className="mx-auto overflow-hidden rounded-dialog border border-line-2 bg-bg-1 shadow-dialog outline-none"
+          className="mx-auto flex max-h-[calc(100vh-48px)] flex-col overflow-hidden rounded-dialog border border-line-2 bg-bg-1 shadow-dialog outline-none"
           style={{ maxWidth: width }}
         >
-          <div className="px-7 pt-7 pb-6">
+          {/* The body scrolls inside the viewport; the actions stay in view (600 px windows). */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-7 pt-7 pb-6" data-dialog-body>
             <div className="flex items-start gap-4">
               {icon === undefined ? null : (
                 <div className="grid size-10 shrink-0 place-items-center rounded-card bg-warn/14 text-warn">
@@ -161,7 +176,7 @@ export function Dialog({
             </div>
             {children}
           </div>
-          <div className="flex items-center gap-2 border-t border-line bg-bg-0 px-7 py-4">
+          <div className="flex shrink-0 items-center gap-2 border-t border-line bg-bg-0 px-7 py-4">
             {footer}
           </div>
         </div>

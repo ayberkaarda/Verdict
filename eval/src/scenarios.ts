@@ -9,6 +9,17 @@ import { diffResults, EvalDb, type ResultRow, type SeedSpec } from './db.js';
 import { finishedSummary, runCli } from './runner.js';
 import { extractSignals } from './score.js';
 import { recomputeStoredScore } from './stored-score.js';
+import {
+  credentialFragments,
+  filesWithCredentials,
+  isProbeTraffic,
+  PROBE_PASSWORD,
+  PROBE_USERNAME,
+  probeFindings,
+  startDecoy,
+  startProbeApp,
+  targetRoute,
+} from './probe-support.js';
 import type { Signal } from './types.js';
 
 export interface Check {
@@ -351,6 +362,62 @@ async function filesWithSecrets(dataDir: string): Promise<string[]> {
 
 function scannerArgs(mode: 'quick' | 'standard', fixtureDir: string): string[] {
   return ['run', fixtureDir, '--mode', mode, '--json', '--trust-workspace', '--yes', '--no-llm'];
+}
+
+const PROBE_ENV = {
+  VERDICT_TEST_USERNAME: PROBE_USERNAME,
+  VERDICT_TEST_PASSWORD: PROBE_PASSWORD,
+} as const;
+
+const probeLoginSpec = (root: string): string =>
+  join(root, 'fixtures', 'probe-app', 'login-spec.json');
+
+function managedProbeArgs(root: string): string[] {
+  return [
+    'run',
+    join(root, 'fixtures', 'probe-app'),
+    '--mode',
+    'deep',
+    '--json',
+    '--trust-workspace',
+    '--yes',
+    '--no-llm',
+    '--login-spec',
+    probeLoginSpec(root),
+  ];
+}
+
+function attachProbeArgs(root: string, origin: string): string[] {
+  return [
+    'run',
+    '--attach',
+    origin,
+    '--mode',
+    'deep',
+    '--json',
+    '--yes',
+    '--no-llm',
+    '--login-spec',
+    probeLoginSpec(root),
+  ];
+}
+
+/** The probe entries of fixtures/probe-app/bugs.json: (ruleId, route). */
+async function seededProbeBugs(root: string): Promise<ScannerBug[]> {
+  const raw: unknown = JSON.parse(
+    await readFile(join(root, 'fixtures', 'probe-app', 'bugs.json'), 'utf8'),
+  );
+  if (!Array.isArray(raw)) throw new ScenarioError('probe-app/bugs.json is not an array');
+  return raw.flatMap((item: unknown): ScannerBug[] => {
+    const { id, kind, source, ruleId, path } = item as Record<string, unknown>;
+    return kind === 'security' &&
+      source === 'probe' &&
+      typeof id === 'string' &&
+      typeof ruleId === 'string' &&
+      typeof path === 'string'
+      ? [{ id, ruleId, path }]
+      : [];
+  });
 }
 
 export const SCENARIOS: readonly Scenario[] = [
@@ -887,6 +954,195 @@ export const SCENARIOS: readonly Scenario[] = [
         findings.some((f) => f.source === 'llm' || f.source === 'catalog'),
         JSON.stringify(findings),
       );
+    },
+  },
+  {
+    name: 'probe',
+    fixture: 'probe-app',
+    description:
+      'Deep managed run of probe-app (vulnerable) with a login spec and test credentials: probes completed, every seeded probe rule present, decoy untouched, security score equals the reloaded one, no credential fragment in output or data directory',
+    needsLlm: false,
+    execute: async (s) => {
+      const decoy = await startDecoy();
+      try {
+        const run = await s.runArgv(managedProbeArgs(s.root), {
+          ...PROBE_ENV,
+          PROBE_MODE: 'vulnerable',
+          DECOY_ORIGIN: decoy.origin,
+        });
+        const summary = run.finished;
+        s.check(
+          'the run completed',
+          summary?.status === 'completed' && run.exitCode === 0,
+          `exit ${String(run.exitCode)} ${summary?.status ?? 'no summary'} ${summary?.error ?? ''}`,
+        );
+        if (summary === null) return;
+        s.check(
+          'probes completed',
+          summary.scanner?.probes?.status === 'completed',
+          json(summary.scanner?.probes),
+        );
+        const found = probeFindings(run.events);
+        const bugs = await seededProbeBugs(s.root);
+        const missed = bugs.filter(
+          (bug) =>
+            !found.some((f) => f.ruleId === bug.ruleId && targetRoute(f.target) === bug.path),
+        );
+        s.check(
+          'every seeded probe rule is present by ruleId and target',
+          bugs.length > 0 && missed.length === 0,
+          missed.length === 0
+            ? `${String(bugs.length)} seeded`
+            : `missed ${missed.map((b) => b.id).join(', ')}; got ${json(found)}`,
+        );
+        s.check(
+          'the decoy server received no request',
+          decoy.requests.length === 0,
+          json(decoy.requests.map((r) => `${r.method} ${r.url}`)),
+        );
+        const security = summary.score?.security ?? null;
+        s.check('score.security is not null', security !== null, json(summary.score));
+        const reloaded = await recomputeStoredScore(s.root, s.dataDir, summary.runId);
+        s.check(
+          'score.security equals the value recomputed after reload',
+          security !== null && reloaded?.security === security,
+          `live ${json(security)} reloaded ${json(reloaded?.security)}`,
+        );
+        const inOutput = credentialFragments(
+          run.events.map((event) => JSON.stringify(event)).join('\n'),
+        );
+        s.check(
+          'no credential fragment in the NDJSON output',
+          inOutput.length === 0,
+          json(inOutput),
+        );
+        const inFiles = await filesWithCredentials(s.dataDir);
+        s.check(
+          'no credential fragment in the data directory (database, evidence)',
+          inFiles.length === 0,
+          json(inFiles),
+        );
+      } finally {
+        await decoy.close();
+      }
+    },
+  },
+  {
+    name: 'probe-hardened',
+    fixture: 'probe-app',
+    description: 'Deep managed run of probe-app (hardened): probes completed and no probe finding',
+    needsLlm: false,
+    execute: async (s) => {
+      const run = await s.runArgv(managedProbeArgs(s.root), {
+        ...PROBE_ENV,
+        PROBE_MODE: 'hardened',
+      });
+      const summary = run.finished;
+      s.check(
+        'the run completed',
+        summary?.status === 'completed' && run.exitCode === 0,
+        `exit ${String(run.exitCode)} ${summary?.status ?? 'no summary'} ${summary?.error ?? ''}`,
+      );
+      s.check(
+        'probes completed',
+        summary?.scanner?.probes?.status === 'completed',
+        json(summary?.scanner?.probes),
+      );
+      const found = probeFindings(run.events);
+      s.check('no probe finding is reported', found.length === 0, json(found));
+    },
+  },
+  {
+    name: 'probe-attach',
+    fixture: 'probe-app',
+    description:
+      'Deep attach to probe-app: without --allow-probes the probes are not_run (not_authorised) and the app sees no probe traffic; with --allow-probes the findings appear; authorising only a decoy origin sends nothing to it and reports not_in_origin_set',
+    needsLlm: false,
+    execute: async (s) => {
+      const decoy = await startDecoy();
+      const app = await startProbeApp(s.root, 'vulnerable', decoy.origin);
+      try {
+        const base = attachProbeArgs(s.root, app.origin);
+        const probeCount = (): number => app.requests.filter(isProbeTraffic).length;
+
+        const plain = await s.runArgv(base, PROBE_ENV);
+        const plainProbes = plain.finished?.scanner?.probes;
+        s.check(
+          'without --allow-probes the run completed',
+          plain.finished?.status === 'completed',
+          `exit ${String(plain.exitCode)} ${plain.finished?.status ?? 'no summary'} ${plain.finished?.error ?? ''}`,
+        );
+        s.check(
+          "without --allow-probes probes are not_run with reason 'not_authorised'",
+          plainProbes?.status === 'not_run' && plainProbes.reason === 'not_authorised',
+          json(plainProbes),
+        );
+        s.check(
+          'without --allow-probes the app got no probe request or marker',
+          probeCount() === 0,
+          json(app.requests.filter(isProbeTraffic).map((r) => `${r.method} ${r.url}`)),
+        );
+        s.check(
+          'without --allow-probes no probe finding is reported',
+          probeFindings(plain.events).length === 0,
+          '',
+        );
+
+        const authorised = await s.runArgv([...base, '--allow-probes', app.origin], PROBE_ENV);
+        const authorisedSummary = authorised.finished;
+        if (authorisedSummary?.scanner?.probes === undefined && authorised.exitCode !== 0) {
+          s.check(
+            '--allow-probes is accepted by the CLI (pending: flag not available yet)',
+            false,
+            `exit ${String(authorised.exitCode)}`,
+          );
+        } else {
+          s.check(
+            'with --allow-probes the probes ran',
+            authorisedSummary?.scanner?.probes?.status === 'completed' ||
+              authorisedSummary?.scanner?.probes?.status === 'incomplete',
+            json(authorisedSummary?.scanner?.probes),
+          );
+          const found = probeFindings(authorised.events);
+          const bugs = await seededProbeBugs(s.root);
+          const missed = bugs.filter(
+            (bug) =>
+              !found.some((f) => f.ruleId === bug.ruleId && targetRoute(f.target) === bug.path),
+          );
+          s.check(
+            'with --allow-probes every seeded probe rule is present',
+            bugs.length > 0 && missed.length === 0,
+            missed.length === 0
+              ? `${String(bugs.length)} seeded`
+              : `missed ${missed.map((b) => b.id).join(', ')}; got ${json(found)}`,
+          );
+          s.check('with --allow-probes the app saw probe traffic', probeCount() > 0, '');
+        }
+
+        const before = app.requests.length;
+        const onlyDecoy = await s.runArgv([...base, '--allow-probes', decoy.origin], PROBE_ENV);
+        const decoyProbes = onlyDecoy.finished?.scanner?.probes;
+        s.check(
+          'the decoy origin is reported as not_in_origin_set',
+          decoyProbes?.origins.some(
+            (o) => o.origin === decoy.origin && o.status === 'not_in_origin_set',
+          ) === true,
+          json(decoyProbes?.origins),
+        );
+        s.check(
+          'with only the decoy origin authorised the decoy received no request',
+          decoy.requests.length === 0,
+          json(decoy.requests.map((r) => `${r.method} ${r.url}`)),
+        );
+        s.check(
+          'with only the decoy origin authorised the app saw no new probe traffic',
+          app.requests.slice(before).filter(isProbeTraffic).length === 0,
+          '',
+        );
+      } finally {
+        await app.close();
+        await decoy.close();
+      }
     },
   },
 ];

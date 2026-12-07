@@ -62,12 +62,13 @@ export type SecurityFindingInfo = FindingInfo & {
 };
 
 export type TargetKind = 'file' | 'url' | 'package';
-export type SecuritySource = 'sast' | 'crawl' | 'audit';
+export type SecuritySource = 'sast' | 'crawl' | 'audit' | 'probe';
 
 export const SOURCE_TAG: Readonly<Record<SecuritySource, string>> = {
   sast: 'SAST',
   crawl: 'crawl response',
   audit: 'dependency audit',
+  probe: 'Probe',
 };
 
 /**
@@ -132,7 +133,10 @@ export function splitTarget(display: string): { path: string; position: string; 
   return { path: display, position: '', kind: 'file' };
 }
 
-export function sourceOf(ruleId: string, target: string): SecuritySource {
+export function sourceOf(ruleId: string, target: string, source?: string): SecuritySource {
+  if (source === 'probe' || ruleId.startsWith('probe.')) {
+    return 'probe';
+  }
   if (ruleId.startsWith('deps.')) {
     return 'audit';
   }
@@ -247,7 +251,7 @@ function rowOf(info: SecurityFindingInfo, event: FindingSummary | undefined): Un
     ruleId,
     target,
     ...split,
-    source: sourceOf(ruleId, split.path),
+    source: sourceOf(ruleId, split.path, info.source),
     confidence: info.confidence,
     verification,
     info,
@@ -270,7 +274,7 @@ function rowFromEvent(event: FindingSummary): UnsharedRow {
     ruleId,
     target,
     ...split,
-    source: sourceOf(ruleId, split.path),
+    source: sourceOf(ruleId, split.path, event.source),
     confidence: event.confidence ?? null,
     verification,
   };
@@ -296,14 +300,23 @@ export function rowCounted(row: SecurityRow): boolean | null {
  */
 export type StateFilter = 'open' | 'counted' | 'unverified' | 'rejected';
 export type SeverityFilter = 'all' | Severity;
+/** The Source group (Phase 6): dependency advisories are listed under All only. */
+export type SourceFilter = 'all' | 'sast' | 'crawl' | 'probe';
 
 export function filterRows(
   rows: readonly SecurityRow[],
-  filter: { severity: SeverityFilter; state: StateFilter; query: string },
+  filter: {
+    severity: SeverityFilter;
+    state: StateFilter;
+    query: string;
+    source?: SourceFilter | undefined;
+  },
 ): SecurityRow[] {
   const query = filter.query.trim().toLowerCase();
+  const source = filter.source ?? 'all';
   return rows.filter(
     (row) =>
+      (source === 'all' || row.source === source) &&
       (filter.severity === 'all' || row.severity === filter.severity) &&
       matchesState(row, filter.state) &&
       (query === '' ||
@@ -336,6 +349,8 @@ export function resolveSelection(
 
 export interface SecurityCounts {
   total: number;
+  /** Rows per source, for the Source chips. */
+  source: Record<SecuritySource, number>;
   /** Every finding except the rejected ones (the default filter). */
   open: number;
   severity: Record<Severity, number>;
@@ -348,6 +363,7 @@ export interface SecurityCounts {
 export function securityCounts(rows: readonly SecurityRow[]): SecurityCounts {
   const counts: SecurityCounts = {
     total: rows.length,
+    source: { sast: 0, crawl: 0, audit: 0, probe: 0 },
     open: 0,
     severity: { critical: 0, high: 0, medium: 0, low: 0 },
     counted: 0,
@@ -357,6 +373,7 @@ export function securityCounts(rows: readonly SecurityRow[]): SecurityCounts {
   let unknown = false;
   for (const row of rows) {
     counts.severity[row.severity] += 1;
+    counts.source[row.source] += 1;
     if (row.verification === 'llm_rejected') {
       counts.rejected += 1;
     } else {
@@ -431,7 +448,21 @@ export function securityPenalty(score: HealthScore | null): number | null {
  */
 export function partialSecurity(score: HealthScore | null): number | null {
   const security = score?.breakdown?.security;
-  return security?.partial === true ? security.unverifiedHigh : null;
+  return security?.partial === true && security.unverifiedHigh > 0 ? security.unverifiedHigh : null;
+}
+
+/**
+ * PROBING started but did not finish, so the scorer marked security partial (SPEC §7). Read from
+ * the breakdown only; `false` when it does not say so (probes that did not run never set it).
+ */
+export function probesIncomplete(score: HealthScore | null): boolean {
+  const security = score?.breakdown?.security;
+  return security?.partial === true && security.probesIncomplete === true;
+}
+
+/** Whether the scorer marked the security sub-score partial, for whatever recorded reason. */
+export function securityMarkedPartial(score: HealthScore | null): boolean {
+  return score?.breakdown?.security?.partial === true;
 }
 
 /** `2 findings could not be verified`. */

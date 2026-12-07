@@ -14,23 +14,90 @@ export function useBackend(): RunBackend {
   return backend;
 }
 
-/** Starts a run and follows it. The start time is taken before the call, so early events fit. */
-export async function startRun(backend: RunBackend, params: RunStartParams): Promise<string> {
-  const requestedAt = Date.now();
-  const result = await backend.startRun(params);
-  if (!result.ok) {
-    throw new Error(result.message);
+/** Refused before anything is sent: a run is live or another start is still in flight. */
+export class RunInProgressError extends Error {
+  constructor() {
+    super('A run is in progress. Open it or cancel it before starting another.');
   }
-  const { runId } = result;
-  // The live run shows what was started; `run_finished` replaces the target with the engine's
-  // redacted display target, and only that one reaches History and storage.
-  runStore().getState().begin({
-    runId,
-    mode: params.mode,
-    target: params.target,
-    startedAt: requestedAt,
-  });
-  return runId;
+}
+
+// One start at a time, checked and set synchronously, so a double press, the keyboard shortcut
+// and the attach form cannot start overlapping runs.
+let starting = false;
+
+/** Whether a run can be started now (no live run, no start in flight). */
+export function canStartRun(): boolean {
+  return !starting && runStore().getState().current?.status !== 'running';
+}
+
+/**
+ * Starts a run and follows it. The start time is taken before the call, so early events fit.
+ * Every launch goes through here: it refuses while a run is live or another start is in flight.
+ * `probeDeclined`: loopback origins the user chose "Not this run" for before the start; the
+ * engine records them declined without asking, and the decision is kept with the run.
+ * `params.probeOrigins` are grants: the shell confirms them in a native dialog first, and a
+ * cancelled dialog rejects with `ProbeConfirmationCancelledError` (nothing started).
+ */
+export async function startRun(
+  backend: RunBackend,
+  params: RunStartParams,
+  options: { probeDeclined?: readonly string[] } = {},
+): Promise<string> {
+  if (!canStartRun()) {
+    throw new RunInProgressError();
+  }
+  starting = true;
+  try {
+    const requestedAt = Date.now();
+    const result = await backend.startRun(params, {
+      probeDeclined: options.probeDeclined,
+    });
+    if (!result.ok) {
+      throw new Error(result.message);
+    }
+    const { runId } = result;
+    const store = runStore().getState();
+    for (const origin of options.probeDeclined ?? []) {
+      store.recordProbeDecision(runId, origin, 'declined');
+    }
+    // The live run shows what was started; `run_finished` replaces the target with the engine's
+    // redacted display target, and only that one reaches History and storage.
+    store.begin({
+      runId,
+      mode: params.mode,
+      target: params.target,
+      startedAt: requestedAt,
+      probeOrigins: params.probeOrigins,
+    });
+    return runId;
+  } finally {
+    starting = false;
+  }
+}
+
+/**
+ * Answers a run's probe authorisation request for exactly `origin` of `runId` (SPEC §4.6) and
+ * keeps the outcome with the run. The engine's `accepted: false` means it no longer waits (the
+ * question was answered, withdrawn or the run ended): recorded as "no longer pending", never as
+ * an outcome the engine did not report. The only renderer call that grants or declines probes
+ * during a run: a grant is confirmed in the shell's native dialog, and a cancelled dialog rejects
+ * with `ProbeConfirmationCancelledError` while the question stays open.
+ */
+export async function answerProbeQuestion(
+  backend: RunBackend,
+  runId: string,
+  origin: string,
+  authorise: boolean,
+): Promise<boolean> {
+  const accepted = await backend.answerProbeAuthorisation(runId, origin, authorise);
+  runStore()
+    .getState()
+    .recordProbeDecision(
+      runId,
+      origin,
+      accepted ? (authorise ? 'authorised' : 'declined') : 'no_longer_pending',
+    );
+  return accepted;
 }
 
 /**

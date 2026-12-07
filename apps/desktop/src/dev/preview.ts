@@ -20,6 +20,9 @@
  * - `scan=incomplete`: the scan of that run runs out of its share of the budget
  * - `consent`: open the dependency audit consent dialog on load: `ask` for northwind-shop, or
  *   `changed` for pocket-ledger, whose registry changed since consent
+ * - `probe`: how PROBING ends in the Deep run played with `at` (managed | attach_authorised |
+ *   not_authorised | declined | deadline); managed asks about a reused admin service in-run
+ * - `next=deep`: open the Dashboard as "Authorise on the next run" does (Deep, attach URL)
  */
 import { type RunTab, type ViewName, useNav } from '../app/nav';
 import { useAuditConsent } from '../engine/audit-store';
@@ -31,6 +34,7 @@ import { createDemoBackend, playDemoRunFrom } from './demo-backend';
 import { createDemoProvidersBackend } from './demo-providers';
 import { createDemoHistoryBackend } from './demo-history';
 import { DEMO_PROJECT_PATH, demoSeed } from './demo-run';
+import { DEMO_PROBE_KINDS, type DemoProbeKind } from './demo-probes';
 import { DEMO_AUDIT_KINDS, type DemoAuditKind } from './demo-security';
 
 const VIEWS = new Set<string>(['dashboard', 'run', 'history', 'settings']);
@@ -75,6 +79,7 @@ export function startPreview(params: URLSearchParams): {
   if (at !== null) {
     const mode = params.get('mode');
     const audit = params.get('audit');
+    const probe = params.get('probe');
     playDemoRunFrom(store, Number(at) * 1000, {
       planner: !params.has('noroles'),
       mode: mode === 'standard' || mode === 'deep' ? mode : 'quick',
@@ -83,6 +88,9 @@ export function startPreview(params: URLSearchParams): {
         ? { audit: audit as DemoAuditKind }
         : {}),
       incompleteScan: params.get('scan') === 'incomplete',
+      ...(probe !== null && (DEMO_PROBE_KINDS as readonly string[]).includes(probe)
+        ? { probes: probe as DemoProbeKind }
+        : {}),
     });
   }
 
@@ -123,6 +131,13 @@ export function startPreview(params: URLSearchParams): {
   const tab = params.get('tab');
   if (tab !== null && TABS.has(tab)) {
     useNav.getState().setRunTab(tab as RunTab);
+  }
+  if (params.get('next') === 'deep') {
+    useNav.getState().openDashboardWith({
+      mode: 'deep',
+      attachUrl: 'http://localhost:5173',
+      projectPath: DEMO_PROJECT_PATH,
+    });
   }
   const consent = params.get('consent');
   if (consent === 'ask' || consent === 'changed') {

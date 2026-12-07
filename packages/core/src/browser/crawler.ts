@@ -1,5 +1,11 @@
 import type { Page, Response } from 'playwright';
 import { destinationOrigin, type BlockedRequest, type OriginSet } from '../network/index.js';
+import type {
+  CapturedForm,
+  CapturedFormInput,
+  CapturedQueryLink,
+  CapturedSessionLink,
+} from '../probes/types.js';
 import type { SecurityHeaderSnapshot } from '../scanner/types.js';
 import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
@@ -15,7 +21,7 @@ import {
   type PageErrorRecord,
   type TransportFailureRecord,
 } from './observer.js';
-import { BrowserPoolClosedError, type BrowserPool } from './pool.js';
+import { BrowserPoolClosedError, type BrowserPool, type StorageState } from './pool.js';
 import { installVitalsCollector, readVitals, type Vitals } from './vitals.js';
 
 // Crawler (SPEC §3.2): breadth-first from the start URL over same-origin links, at most
@@ -35,9 +41,19 @@ export interface CrawlOptions {
   readonly redactor: Redactor;
   readonly signal: AbortSignal;
   readonly onPage: (page: CrawledPage) => void;
-  readonly storageState?: string;
+  /**
+   * A logged-in state: a saved file, or the state itself (session-only credentials keep it in
+   * memory, never on disk).
+   */
+  readonly storageState?: string | StorageState;
   /** Navigation timeout per page (default 15 000 ms). */
   readonly navigationTimeoutMs?: number;
+  /**
+   * Record forms, same-origin query links and the session-ending links the crawl skips on each
+   * page (`CrawledPage.forms`, `queryLinks`, `sessionLinks`) for the security probes. Default
+   * false.
+   */
+  readonly captureSurface?: boolean;
 }
 
 export interface CrawledPage {
@@ -79,6 +95,12 @@ export interface CrawledPage {
    * `null` off the app or without a response; absent from producers that do not set it.
    */
   readonly documentTarget?: string | null;
+  /** Forms on the page (no input values); present with `captureSurface`. */
+  readonly forms?: readonly CapturedForm[];
+  /** Same-origin links with a query string; present with `captureSurface`. */
+  readonly queryLinks?: readonly CapturedQueryLink[];
+  /** Logout links and forms the crawl did not follow; present with `captureSurface`. */
+  readonly sessionLinks?: readonly CapturedSessionLink[];
 }
 
 export interface CrawlResult {
@@ -102,6 +124,38 @@ const NON_PAGE_EXTENSION =
   /\.(?:png|jpe?g|gif|webp|svg|ico|pdf|zip|gz|tar|rar|7z|exe|dmg|msi|mp3|mp4|webm|avi|mov|woff2?|ttf|otf|css|js|mjs|map|json|xml|txt|csv)$/i;
 /** Links that would end the session the crawl may depend on. */
 const SESSION_ENDING = /(?:^|\/)(?:log-?out|sign-?out)(?:\/|$)/i;
+
+const MAX_FORMS_PER_PAGE = 20;
+const MAX_INPUTS_PER_FORM = 30;
+const MAX_QUERY_LINKS_PER_PAGE = 50;
+const MAX_SESSION_LINKS_PER_PAGE = 20;
+const MAX_LABEL = 80;
+const MAX_NAME = 100;
+/** Input types that submit or decorate; they carry no parameter the probes can vary. */
+const NON_PARAMETER_TYPES = new Set(['submit', 'button', 'reset', 'image', 'file']);
+
+/**
+ * Reads the structure of forms and links; never an input value (no `.value`, no `value`
+ * attribute). Attributes are read with `getAttribute` so a field named `action` cannot shadow the
+ * form's own properties.
+ */
+const SURFACE_SCRIPT = `(() => {
+  const text = (el) => (el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 200);
+  const forms = Array.from(document.querySelectorAll('form'), (form) => ({
+    action: form.getAttribute('action'),
+    method: form.getAttribute('method'),
+    label: text(form.querySelector('button, input[type=submit]') || form),
+    fields: Array.from(form.querySelectorAll('input, textarea, select'), (el) => ({
+      name: el.getAttribute('name'),
+      type: el.localName === 'input' ? el.getAttribute('type') : el.localName,
+    })),
+  }));
+  const links = Array.from(document.querySelectorAll('a[href]'), (a) => ({
+    href: a.href,
+    label: text(a),
+  }));
+  return { base: document.baseURI, forms: forms.slice(0, 200), links: links.slice(0, 2000) };
+})()`;
 
 const LINKS_SCRIPT = `Array.from(document.querySelectorAll('a[href]:not([download])'), (a) => a.href).slice(0, ${String(MAX_LINKS_PER_PAGE)})`;
 
@@ -216,6 +270,7 @@ async function visitPage(
         const onApp = destinationOrigin(finalUrl) === origin;
         let vitals: Vitals = { lcpMs: null, cls: null, ttfbMs: null };
         let links: string[] = [];
+        let surface: Surface | null = null;
         let title: string | null = null;
         let axe = SKIPPED_AXE;
         let screenshotPath: string | null = null;
@@ -223,6 +278,9 @@ async function visitPage(
           await sleep(SETTLE_MS, signal);
           vitals = await readVitals(page);
           links = await extractLinks(page, origin);
+          if (opts.captureSurface === true) {
+            surface = await captureSurface(page, opts, origin, redactUrl, redact);
+          }
           title = await readTitle(page, redact);
           const image = await captureScreenshot(page, originSet, SCREENSHOT_TIMEOUT_MS);
           screenshotPath =
@@ -256,6 +314,13 @@ async function visitPage(
           durationMs: Date.now() - started,
           documentHeaders,
           documentTarget: onApp ? structuralUrl(finalUrl, redactor) : null,
+          ...(opts.captureSurface === true
+            ? {
+                forms: surface?.forms ?? [],
+                queryLinks: surface?.queryLinks ?? [],
+                sessionLinks: surface?.sessionLinks ?? [],
+              }
+            : {}),
         };
         return { page: crawled, links, finalKey: onApp ? crawlKey(finalUrl, origin) : null };
       },
@@ -296,6 +361,7 @@ async function visitPage(
       durationMs: Date.now() - started,
       documentHeaders: null,
       documentTarget: null,
+      ...(opts.captureSurface === true ? { forms: [], queryLinks: [], sessionLinks: [] } : {}),
     };
     opts.onPage(page);
     return { page, links: [], finalKey: null };
@@ -317,6 +383,128 @@ async function extractLinks(page: Page, origin: string): Promise<string[]> {
     if (key !== null && !links.includes(key)) links.push(key);
   }
   return links;
+}
+
+interface Surface {
+  readonly forms: CapturedForm[];
+  readonly queryLinks: CapturedQueryLink[];
+  readonly sessionLinks: CapturedSessionLink[];
+}
+
+interface RawSurface {
+  readonly base: string;
+  readonly forms: readonly {
+    readonly action: string | null;
+    readonly method: string | null;
+    readonly label: string;
+    readonly fields: readonly { readonly name: string | null; readonly type: string | null }[];
+  }[];
+  readonly links: readonly { readonly href: string; readonly label: string }[];
+}
+
+function isRawSurface(value: unknown): value is RawSurface {
+  if (typeof value !== 'object' || value === null) return false;
+  const v = value as { base?: unknown; forms?: unknown; links?: unknown };
+  return typeof v.base === 'string' && Array.isArray(v.forms) && Array.isArray(v.links);
+}
+
+/**
+ * Forms, query links and session-ending links of the page. Form actions and links are kept only
+ * when the OriginSet allows them; values of inputs are never read.
+ */
+async function captureSurface(
+  page: Page,
+  opts: CrawlOptions,
+  origin: string,
+  redactUrl: (text: string) => string,
+  redact: (text: string) => string,
+): Promise<Surface> {
+  const surface: Surface = { forms: [], queryLinks: [], sessionLinks: [] };
+  let raw: unknown;
+  try {
+    raw = await page.evaluate<unknown>(SURFACE_SCRIPT);
+  } catch {
+    return surface;
+  }
+  if (!isRawSurface(raw)) return surface;
+  const pageUrl = redactUrl(page.url());
+  const label = (text: string): string => redact(text).slice(0, MAX_LABEL);
+  const sessionSeen = new Set<string>();
+  const addSession = (link: CapturedSessionLink): void => {
+    const key = `${link.via}\n${link.method}\n${link.url}`;
+    if (sessionSeen.has(key) || surface.sessionLinks.length >= MAX_SESSION_LINKS_PER_PAGE) return;
+    sessionSeen.add(key);
+    surface.sessionLinks.push(link);
+  };
+
+  for (const form of raw.forms) {
+    const target = resolveHttp(form.action ?? '', raw.base);
+    if (target === null || !opts.originSet.has(target.href)) continue;
+    const method = form.method?.trim().toLowerCase() === 'post' ? 'POST' : 'GET';
+    if (SESSION_ENDING.test(target.pathname)) {
+      addSession({
+        url: redactUrl(target.href),
+        pageUrl,
+        via: 'form',
+        method,
+        label: label(form.label),
+      });
+      continue;
+    }
+    if (surface.forms.length >= MAX_FORMS_PER_PAGE) continue;
+    const inputs: CapturedFormInput[] = [];
+    let hasPassword = false;
+    for (const field of form.fields) {
+      const type = (field.type ?? 'text').trim().toLowerCase() || 'text';
+      if (type === 'password') hasPassword = true;
+      const name = (field.name ?? '').trim();
+      if (name === '' || NON_PARAMETER_TYPES.has(type)) continue;
+      if (inputs.length >= MAX_INPUTS_PER_FORM) continue;
+      inputs.push({ name: redact(name).slice(0, MAX_NAME), type: type.slice(0, 20) });
+    }
+    surface.forms.push({
+      pageUrl,
+      action: redactUrl(target.href),
+      method,
+      inputs,
+      hasPassword,
+    });
+  }
+
+  const querySeen = new Set<string>();
+  for (const link of raw.links) {
+    const target = resolveHttp(link.href, raw.base);
+    if (target === null || destinationOrigin(target) !== origin) continue;
+    if (SESSION_ENDING.test(target.pathname)) {
+      addSession({
+        url: redactUrl(target.href),
+        pageUrl,
+        via: 'link',
+        method: 'GET',
+        label: label(link.label),
+      });
+      continue;
+    }
+    if (target.search.length <= 1 || surface.queryLinks.length >= MAX_QUERY_LINKS_PER_PAGE) {
+      continue;
+    }
+    target.hash = '';
+    const url = redactUrl(target.href);
+    if (querySeen.has(url)) continue;
+    querySeen.add(url);
+    const params: string[] = [];
+    for (const name of target.searchParams.keys()) {
+      if (!params.includes(name)) params.push(redact(name).slice(0, MAX_NAME));
+    }
+    surface.queryLinks.push({ url, pageUrl, params });
+  }
+  return surface;
+}
+
+function resolveHttp(href: string, base: string): URL | null {
+  if (!URL.canParse(href, base)) return null;
+  const url = new URL(href, base);
+  return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
 }
 
 async function readTitle(page: Page, redact: (text: string) => string): Promise<string | null> {

@@ -132,6 +132,10 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.run.probeAuthorisation.answer",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.run.start",
     "exposure": "renderer"
   },
@@ -169,6 +173,14 @@
   },
   {
     "name": "shell.pickFolder",
+    "exposure": "shell-local"
+  },
+  {
+    "name": "shell.probeAuthorisation.confirm",
+    "exposure": "shell-local"
+  },
+  {
+    "name": "shell.run.startWithProbes",
     "exposure": "shell-local"
   }
 ]

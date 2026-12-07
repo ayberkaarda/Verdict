@@ -1,5 +1,10 @@
 import { eq } from 'drizzle-orm';
-import type { MethodHandlers, OpenApiApprovalRequest, RunSummary } from '@verdict/shared';
+import type {
+  MethodHandlers,
+  OpenApiApprovalRequest,
+  ProbeAuthorisationRequest,
+  RunSummary,
+} from '@verdict/shared';
 import { DbCalibrationCache } from '../ai/calibrator.js';
 import { DbSettingsStore, DynamicSecretSet } from '../ai/profiles/index.js';
 import { TestCredentialStore, type TestCredentialSource } from '../auth/credentials.js';
@@ -12,6 +17,7 @@ import {
   type RunEventListener,
 } from '../orchestrator/run-orchestrator.js';
 import { createStoredLlmStage } from '../orchestrator/llm-stage.js';
+import { normaliseProbeOrigin } from '../orchestrator/probe-run.js';
 import { eligibleOpenApiKeys } from '../orchestrator/openapi-stage.js';
 import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
@@ -38,6 +44,9 @@ import { VisualReview } from './visual-review.js';
 
 /** The contract methods core answers. `engine.shutdown` is lifecycle and stays with the host. */
 export type EngineHandlers = Omit<Required<MethodHandlers>, 'engine.shutdown'>;
+
+type StartRunParams = Parameters<EngineHandlers['engine.run.start']>[0];
+type StartRunResult = Awaited<ReturnType<EngineHandlers['engine.run.start']>>;
 
 /** `settings` key of the explicit setting that permits non-loopback attach URLs (SPEC §4.6). */
 export const ALLOW_NON_LOOPBACK_SETTING = 'attach.allowNonLoopback';
@@ -76,6 +85,24 @@ export interface OpenApiApprovalQuestion extends OpenApiApprovalRequest {
 export type OpenApiApprovalDecision =
   ((question: OpenApiApprovalQuestion) => Promise<readonly string[] | null>) | 'answer';
 
+/** A run asks to authorise active security probes against one loopback origin (SPEC §4.6). */
+export interface ProbeAuthorisationQuestion extends ProbeAuthorisationRequest {
+  readonly runId: string;
+  /** Time left before the run's deadline when the question was asked. */
+  readonly remainingMs: number;
+}
+
+/**
+ * How a front end answers a probe authorisation request: a function returning `true` to
+ * authorise the origin for this run only, or `'answer'`, where the run waits for a decline
+ * (`engine.run.probeAuthorisation.answer`) or an authorisation the desktop shell sends after its
+ * native confirmation (`engine.run.probeAuthorisation.confirm`) while its tests keep running.
+ * In-process front ends that should never ask pass nothing. The question is withdrawn
+ * (not probed) shortly after PROBING starts, and settled as declined when the run ends.
+ */
+export type ProbeAuthorisationDecision =
+  ((question: ProbeAuthorisationQuestion) => Promise<boolean>) | 'answer';
+
 /** Configuration of the run and workspace-trust methods. */
 export interface EngineRunOptions {
   /** Evidence goes to `<dataDir>/runs/<runId>/`. */
@@ -108,6 +135,17 @@ export interface EngineRunOptions {
    * (non-interactive front ends such as the MCP server never wait).
    */
   readonly openApiApproval?: OpenApiApprovalDecision;
+  /**
+   * Probes of attached or reused loopback origins in Deep runs (SPEC §4.6). Default: none is
+   * asked and such origins are not probed (pre-authorise them with `engine.run.startWithProbes`).
+   * Nothing is ever stored.
+   */
+  readonly probeAuthorisation?: ProbeAuthorisationDecision;
+  /**
+   * When set, every run of this engine probes only these loopback origins, managed ones included
+   * (MCP: the `--allow-probes` launch flag). Empty: no run probes anything.
+   */
+  readonly probeOnly?: readonly string[];
   /** The explicit non-loopback attach setting; default: the `attach.allowNonLoopback` setting. */
   readonly allowNonLoopback?: boolean;
   /** Receives every redacted run event (front ends forward them as `engine.event`). */
@@ -288,6 +326,34 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       });
       signal.addEventListener('abort', onAbort, { once: true });
     });
+  // Runs waiting for `engine.run.probeAuthorisation.answer`, by run id and origin. Each question
+  // takes exactly one answer; a withdrawn or settled one is gone.
+  const probeAnswers = new Map<string, (authorise: boolean) => void>();
+  // The open questions themselves, by the same key, for the shell's native confirmation.
+  const probeQuestions = new Map<string, ProbeAuthorisationQuestion>();
+  const awaitProbeAnswer = (question: ProbeAuthorisationQuestion, signal: AbortSignal) =>
+    new Promise<boolean>((resolve) => {
+      if (signal.aborted) {
+        resolve(false);
+        return;
+      }
+      const key = answerKey(question.runId, question.origin);
+      const settle = (authorise: boolean): void => {
+        signal.removeEventListener('abort', onAbort);
+        if (probeAnswers.get(key) === settle) {
+          probeAnswers.delete(key);
+          probeQuestions.delete(key);
+        }
+        resolve(authorise);
+      };
+      const onAbort = (): void => {
+        settle(false);
+      };
+      probeAnswers.get(key)?.(false);
+      probeAnswers.set(key, settle);
+      probeQuestions.set(key, question);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
   const openApiApprovals = new OpenApiApprovalStore(db, now);
   const visual =
     runs === undefined ? undefined : new VisualReview({ db, dataDir: runs.dataDir, now });
@@ -361,6 +427,145 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
     });
   };
 
+  /** Settles the pending probe question of `origin` in run `runId`, once. */
+  function answerProbeQuestion(
+    runId: string,
+    origin: string,
+    authorise: boolean,
+  ): Promise<{ accepted: boolean }> {
+    if (orchestrator === undefined) return unavailable();
+    let key: string;
+    try {
+      // The same origin rules as the request: only a loopback origin can be pending.
+      key = answerKey(runId, normaliseProbeOrigin(origin));
+    } catch {
+      return Promise.resolve({ accepted: false });
+    }
+    const settle = probeAnswers.get(key);
+    if (settle === undefined) return Promise.resolve({ accepted: false });
+    // One answer per question: a repeated answer finds nothing pending.
+    probeAnswers.delete(key);
+    probeQuestions.delete(key);
+    settle(authorise);
+    return Promise.resolve({ accepted: true });
+  }
+
+  /** Starts a run; `probeOrigins` only from the shell-only and in-process start. */
+  async function startRun(
+    params: StartRunParams,
+    probeOrigins: readonly string[],
+  ): Promise<StartRunResult> {
+    const { target, mode, confirmNonLoopback, probeDeclined } = params;
+    if (orchestrator === undefined) return unavailable();
+    // Every probe origin, granted or declined, must be a loopback origin before anything starts.
+    const authorised: string[] = [];
+    const declined: string[] = [];
+    for (const [entries, into] of [
+      [probeOrigins, authorised],
+      [probeDeclined ?? [], declined],
+    ] as const) {
+      for (const entry of entries) {
+        try {
+          into.push(normaliseProbeOrigin(entry));
+        } catch (error) {
+          return {
+            ok: false as const,
+            code: 'invalid_target' as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+    }
+    if (target.projectPath !== undefined) {
+      try {
+        const paths = await PathPolicy.create(target.projectPath);
+        for (const secret of await readWorkspaceSecrets(paths)) promptSecrets.add(secret);
+      } catch {
+        // An unusable folder is refused by the orchestrator below.
+      }
+    }
+    // The fallback question names its run; the id exists once the run was accepted.
+    let accepted: (runId: string) => void = () => undefined;
+    const runId = new Promise<string>((resolve) => {
+      accepted = resolve;
+    });
+    const askFallback = runs?.confirmLlmFallback;
+    const askOpenApi = runs?.openApiApproval;
+    const askProbes = runs?.probeAuthorisation;
+    try {
+      const handle = await orchestrator.start(
+        {
+          target,
+          mode,
+          allowNonLoopback: allowNonLoopback(),
+          ...(authorised.length === 0 ? {} : { probeOrigins: authorised }),
+          ...(declined.length === 0 ? {} : { probeDeclined: declined }),
+          ...(runs?.probeOnly === undefined ? {} : { probeOnly: [...runs.probeOnly] }),
+        },
+        undefined,
+        // Trust is granted only through engine.workspace.trust, after the prompt.
+        {
+          confirmTrust: () => Promise.resolve(false),
+          confirmNonLoopback: () => Promise.resolve(confirmNonLoopback === true),
+          ...(askFallback === undefined
+            ? {}
+            : {
+                // The run redacted the message with its secrets; mask the prompts' ones too.
+                confirmLlmFallback: async (message: string, remainingMs: number) => {
+                  const request: LlmFallbackRequest = {
+                    runId: await runId,
+                    message: promptRedactor().redact(message),
+                    remainingMs,
+                  };
+                  return askFallback === 'answer'
+                    ? awaitFallbackAnswer(request)
+                    : askFallback(request);
+                },
+              }),
+          ...(askOpenApi === undefined
+            ? {}
+            : {
+                approveOpenApi: (request, remainingMs, { runId, signal }) => {
+                  const question: OpenApiApprovalQuestion = { ...request, runId, remainingMs };
+                  return askOpenApi === 'answer'
+                    ? awaitOpenApiAnswer(question, signal)
+                    : askOpenApi(question);
+                },
+              }),
+          ...(askProbes === undefined
+            ? {}
+            : {
+                authoriseProbes: (request, remainingMs, { runId, signal }) => {
+                  const question: ProbeAuthorisationQuestion = { ...request, runId, remainingMs };
+                  return askProbes === 'answer'
+                    ? awaitProbeAnswer(question, signal)
+                    : askProbes(question);
+                },
+              }),
+        },
+      );
+      accepted(handle.runId);
+      const { onRunDone } = runs ?? {};
+      void handle.done.then((summary) => {
+        // A question still open when the run ended is dropped.
+        fallbackAnswers.get(handle.runId)?.(false);
+        for (const [key, settle] of [...openApiAnswers]) {
+          if (key.startsWith(`${handle.runId}\n`)) settle(null);
+        }
+        for (const [key, settle] of [...probeAnswers]) {
+          if (key.startsWith(`${handle.runId}\n`)) settle(false);
+        }
+        onRunDone?.(handle.runId, summary);
+      });
+      return { ok: true as const, runId: handle.runId };
+    } catch (error) {
+      if (error instanceof RunRefusedError) {
+        return { ok: false as const, code: error.code, message: error.message };
+      }
+      throw error;
+    }
+  }
+
   return {
     'engine.ping': ({ message }) => {
       const receivedAt = now();
@@ -373,76 +578,11 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       return Promise.resolve({ message, engineVersion, receivedAt });
     },
 
-    'engine.run.start': async ({ target, mode, confirmNonLoopback }) => {
-      if (orchestrator === undefined) return unavailable();
-      if (target.projectPath !== undefined) {
-        try {
-          const paths = await PathPolicy.create(target.projectPath);
-          for (const secret of await readWorkspaceSecrets(paths)) promptSecrets.add(secret);
-        } catch {
-          // An unusable folder is refused by the orchestrator below.
-        }
-      }
-      // The fallback question names its run; the id exists once the run was accepted.
-      let accepted: (runId: string) => void = () => undefined;
-      const runId = new Promise<string>((resolve) => {
-        accepted = resolve;
-      });
-      const askFallback = runs?.confirmLlmFallback;
-      const askOpenApi = runs?.openApiApproval;
-      try {
-        const handle = await orchestrator.start(
-          { target, mode, allowNonLoopback: allowNonLoopback() },
-          undefined,
-          // Trust is granted only through engine.workspace.trust, after the prompt.
-          {
-            confirmTrust: () => Promise.resolve(false),
-            confirmNonLoopback: () => Promise.resolve(confirmNonLoopback === true),
-            ...(askFallback === undefined
-              ? {}
-              : {
-                  // The run redacted the message with its secrets; mask the prompts' ones too.
-                  confirmLlmFallback: async (message: string, remainingMs: number) => {
-                    const request: LlmFallbackRequest = {
-                      runId: await runId,
-                      message: promptRedactor().redact(message),
-                      remainingMs,
-                    };
-                    return askFallback === 'answer'
-                      ? awaitFallbackAnswer(request)
-                      : askFallback(request);
-                  },
-                }),
-            ...(askOpenApi === undefined
-              ? {}
-              : {
-                  approveOpenApi: (request, remainingMs, { runId, signal }) => {
-                    const question: OpenApiApprovalQuestion = { ...request, runId, remainingMs };
-                    return askOpenApi === 'answer'
-                      ? awaitOpenApiAnswer(question, signal)
-                      : askOpenApi(question);
-                  },
-                }),
-          },
-        );
-        accepted(handle.runId);
-        const { onRunDone } = runs ?? {};
-        void handle.done.then((summary) => {
-          // A question still open when the run ended is dropped.
-          fallbackAnswers.get(handle.runId)?.(false);
-          for (const [key, settle] of [...openApiAnswers]) {
-            if (key.startsWith(`${handle.runId}\n`)) settle(null);
-          }
-          onRunDone?.(handle.runId, summary);
-        });
-        return { ok: true as const, runId: handle.runId };
-      } catch (error) {
-        if (error instanceof RunRefusedError) {
-          return { ok: false as const, code: error.code, message: error.message };
-        }
-        throw error;
-      }
-    },
+    'engine.run.start': (params) => startRun(params, []),
+
+    // Probe grants never come from the renderer (SPEC §4.3): the desktop shell calls this after
+    // its native confirmation, the CLI and MCP with their launch flags.
+    'engine.run.startWithProbes': ({ probeOrigins, ...params }) => startRun(params, probeOrigins),
 
     'engine.run.cancel': ({ runId }) => {
       if (orchestrator === undefined) return unavailable();
@@ -467,6 +607,24 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       const settle = openApiAnswers.get(key);
       return Promise.resolve({ accepted: settle?.(operations) ?? false });
     },
+
+    // The renderer can only decline; an authorisation arrives through the shell-only method.
+    'engine.run.probeAuthorisation.answer': ({ runId, origin, authorise }) =>
+      answerProbeQuestion(runId, origin, authorise),
+
+    'engine.run.probeAuthorisation.pending': ({ runId, origin }) => {
+      if (orchestrator === undefined) return unavailable();
+      let key: string;
+      try {
+        key = answerKey(runId, normaliseProbeOrigin(origin));
+      } catch {
+        return Promise.resolve({ request: null });
+      }
+      return Promise.resolve({ request: probeQuestions.get(key) ?? null });
+    },
+
+    'engine.run.probeAuthorisation.confirm': ({ runId, origin }) =>
+      answerProbeQuestion(runId, origin, true),
 
     'engine.openapi.approvals.list': ({ projectId }) =>
       Promise.resolve().then(() => ({

@@ -73,6 +73,16 @@ export interface PhaseBudgets {
    * margin) left before the report.
    */
   readonly scanReserveMs: number;
+  /**
+   * PROBING (SPEC §9.7): active security probes after SCANNING, Deep only. PROBING gets at most
+   * this, capped by the time left; zero in Quick and Standard mode.
+   */
+  readonly probeMs: number;
+  /**
+   * Run time kept free for PROBING on top of `scanReserveMs`: Deep ADAPTING starts no round with
+   * less than both reserves (plus a small margin) left. Zero where probes do not run.
+   */
+  readonly probeReserveMs: number;
   /** Time reserved after the deadline-bound work for teardown and the report. */
   readonly reportMs: number;
 }
@@ -90,6 +100,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     visualMs: 30_000,
     scanMs: 0,
     scanReserveMs: 0,
+    probeMs: 0,
+    probeReserveMs: 0,
     reportMs: 10_000,
   },
   standard: {
@@ -104,6 +116,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     visualMs: 60_000,
     scanMs: 90_000,
     scanReserveMs: 30_000,
+    probeMs: 0,
+    probeReserveMs: 0,
     reportMs: 15_000,
   },
   deep: {
@@ -118,6 +132,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     visualMs: 120_000,
     scanMs: 180_000,
     scanReserveMs: 60_000,
+    probeMs: 90_000,
+    probeReserveMs: 45_000,
     reportMs: 30_000,
   },
 };

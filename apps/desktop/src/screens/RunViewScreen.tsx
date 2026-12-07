@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { answerLlmFallback, errorMessage, useBackend } from '../app/backend';
+import { answerLlmFallback, answerProbeQuestion, errorMessage, useBackend } from '../app/backend';
 import { useHistoryBackend } from '../app/history';
 import { useNav } from '../app/nav';
 import { AdaptiveRoundsPanel } from '../components/AdaptiveRoundsPanel';
@@ -11,6 +11,9 @@ import { LiveLog } from '../components/LiveLog';
 import { LlmFallbackDialog } from '../components/LlmFallbackDialog';
 import { OpenApiApprovalDialog } from '../components/OpenApiApprovalDialog';
 import { PhaseBar } from '../components/PhaseBar';
+import { ProbeAuthorisationDialog } from '../components/ProbeAuthorisationDialog';
+import { ProbeResultCards } from '../components/ProbeResultCards';
+import { ProbeSummaryCard } from '../components/ProbeSummaryCard';
 import { ServiceChip, StatusChip, Tag } from '../components/primitives';
 import { LocalityBadge } from '../components/ProviderBadges';
 import { type RunTabItem, RunSectionTabs } from '../components/RunSectionTabs';
@@ -25,7 +28,9 @@ import {
   llmCallsUsed,
   llmFallbackMessage,
   openapiDocumentFor,
+  type ProbeRequestEntry,
   openapiOf,
+  probesOf,
   projectNameOf,
 } from '../engine/run-state';
 import { useProviders } from '../engine/providers-store';
@@ -42,8 +47,20 @@ import {
   openRequest,
   settleAnswer,
 } from '../ui/openapi-answer';
+import {
+  type ProbeAnswerState,
+  beginProbeAnswer,
+  decidedResults,
+  originKey,
+  initialProbeAnswers,
+  openProbeRequest,
+  probeKey,
+  probeQuestionShown,
+  settleProbeAnswer,
+} from '../ui/probe-answer';
+import { PROBE_ANSWER_GRACE_MS, originTag, probeCardView, requestTiming } from '../ui/probes';
 import { ROLE_INFO } from '../ui/providers';
-import { isSecurityFinding } from '../ui/security';
+import { isSecurityFinding, securityRows } from '../ui/security';
 import type { DisplayStatus } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
 import { useResource } from '../ui/use-resource';
@@ -68,6 +85,7 @@ export function RunViewScreen() {
       run={run}
       readOnly={historyRunId !== null}
       projectFolder={projectFolder}
+      runFolder={run.target.projectPath}
     />
   );
 }
@@ -85,7 +103,7 @@ function StoredRun({ runId }: { runId: string }) {
   if (run !== null) {
     // The stored record names the project but not its folder (the contract carries no local
     // paths), and a name can match several checkouts: no consent action is offered here.
-    return <RunView run={run} readOnly projectFolder={undefined} />;
+    return <RunView run={run} readOnly projectFolder={undefined} runFolder={undefined} />;
   }
   return (
     <div className="grid min-h-[70vh] place-items-center px-6 py-14">
@@ -185,11 +203,17 @@ function RunView({
   run,
   readOnly,
   projectFolder,
+  runFolder,
 }: {
   run: RunState;
   readOnly: boolean;
   /** The run's own project folder, when it is identified; the consent action needs it. */
   projectFolder: string | undefined;
+  /**
+   * The folder a run this window followed belonged to (managed or attach); undefined for a run
+   * read back from the engine, whose record names no folder. Used by "Authorise on the next run".
+   */
+  runFolder: string | undefined;
 }) {
   const backend = useBackend();
   const history = useHistoryBackend();
@@ -313,6 +337,78 @@ function RunView({
     updateAnswers(settleAnswer(answersRef.current, origin, outcome));
   };
 
+  // Probe authorisation requests (SPEC §4.6): asked while tests run, withdrawn when PROBING
+  // starts without an answer. How each ended is kept with the run in the store; the answer in
+  // flight is bound to run id and origin. A refused answer stays on screen as "no longer
+  // pending" until it is closed.
+  const decisions = useRunStore((state) => state.probeDecisions[run.runId]);
+  const recordProbeDecision = useRunStore((state) => state.recordProbeDecision);
+  const [probeAnswers, setProbeAnswers] = useState<ProbeAnswerState>(initialProbeAnswers);
+  const probeAnswersRef = useRef<ProbeAnswerState>(initialProbeAnswers);
+  const updateProbeAnswers = (next: ProbeAnswerState) => {
+    probeAnswersRef.current = next;
+    setProbeAnswers(next);
+  };
+  const [ended, setEnded] = useState<ProbeRequestEntry | null>(null);
+  const nowRunMs = Math.max(run.lastEventMs, now - run.startedAt);
+  const requests = probesOf(run).requests;
+  const pendingEntry = readOnly || !live ? null : openProbeRequest(requests, decisions);
+  // RunView is keyed by run id, so a refused answer shown here belongs to this run.
+  const endedEntry = ended;
+  const probeEntry = endedEntry ?? pendingEntry;
+  const probeRequestKey =
+    probeEntry === null ? null : probeKey(run.runId, probeEntry.request.origin);
+  const probeTiming =
+    probeEntry === null || endedEntry !== null ? null : requestTiming(run, probeEntry, nowRunMs);
+  const probeWithdrawn = probeTiming?.kind === 'withdrawn';
+  const answerProbe = async (authorise: boolean) => {
+    if (probeEntry === null || probeRequestKey === null || probeWithdrawn || endedEntry !== null) {
+      return;
+    }
+    const entry = probeEntry;
+    const key = probeRequestKey;
+    const started = beginProbeAnswer(
+      probeAnswersRef.current,
+      key,
+      authorise ? 'authorise' : 'decline',
+      decisions?.[originKey(entry.request.origin)] !== undefined,
+    );
+    if (started === null) {
+      return;
+    }
+    updateProbeAnswers(started);
+    try {
+      const accepted = await answerProbeQuestion(
+        backend,
+        run.runId,
+        entry.request.origin,
+        authorise,
+      );
+      if (!accepted) {
+        setEnded(entry);
+      }
+      updateProbeAnswers(settleProbeAnswer(probeAnswersRef.current, key, { done: true }));
+    } catch (error) {
+      updateProbeAnswers(
+        settleProbeAnswer(probeAnswersRef.current, key, { error: errorMessage(error) }),
+      );
+    }
+  };
+  const closeProbe = () => {
+    if (endedEntry !== null) {
+      setEnded(null);
+    } else if (probeEntry !== null && probeWithdrawn) {
+      recordProbeDecision(run.runId, probeEntry.request.origin, 'withdrawn');
+    }
+  };
+  const probeResults = decidedResults(requests, decisions);
+  const liveProbeView =
+    live && run.mode === 'deep' && run.phases.probing !== undefined
+      ? probeCardView(run, nowRunMs, securityRows(run.findings, undefined, run.score))
+      : null;
+  // One question at a time: the OpenAPI approval and the model fallback come first.
+  const probeDialogOpen = probeQuestionShown(probeEntry, { approval, fallback });
+
   const cancel = async () => {
     setCancelling(true);
     setCancelError(null);
@@ -430,6 +526,12 @@ function RunView({
         <p className="mt-3 text-small text-text-2 tabular-nums" data-testid="run-checks">
           {checks}
         </p>
+      )}
+      {probeResults.length === 0 ? null : <ProbeResultCards results={probeResults} />}
+      {liveProbeView === null ? null : (
+        <div className="mt-5">
+          <ProbeSummaryCard view={liveProbeView} projectFolder={runFolder} />
+        </div>
       )}
 
       {adaptiveMode ? (
@@ -610,6 +712,7 @@ function RunView({
                 }
                 auditStatus={auditStatus.data}
                 onConsent={askAudit}
+                projectFolder={runFolder}
               />
             ) : (
               <LiveLog rows={run.logs} live={live} className="h-[max(480px,calc(100vh-300px))]" />
@@ -634,6 +737,45 @@ function RunView({
         onSkip={() => {
           void answerOpenApi(null);
         }}
+      />
+      <ProbeAuthorisationDialog
+        open={probeDialogOpen}
+        identity={probeRequestKey ?? undefined}
+        variant="in_run"
+        request={probeEntry?.request ?? null}
+        serviceTag={
+          probeEntry === null ? undefined : (originTag(run, probeEntry.request.origin) ?? undefined)
+        }
+        runLabel={runLabel(run.runId)}
+        countdown={
+          probeTiming?.kind === 'open' &&
+          probeTiming.deadlineMs !== null &&
+          probeEntry?.request.answerByMs !== undefined
+            ? {
+                remainingMs: probeTiming.deadlineMs - nowRunMs,
+                totalMs: probeEntry.request.answerByMs + PROBE_ANSWER_GRACE_MS,
+              }
+            : null
+        }
+        withdrawn={probeWithdrawn}
+        notPending={endedEntry !== null}
+        busy={
+          probeAnswers.busy !== null && probeAnswers.busy.key === probeRequestKey
+            ? probeAnswers.busy.kind
+            : null
+        }
+        error={
+          probeAnswers.error !== null && probeAnswers.error.key === probeRequestKey
+            ? probeAnswers.error.message
+            : null
+        }
+        onAuthorise={() => {
+          void answerProbe(true);
+        }}
+        onDecline={() => {
+          void answerProbe(false);
+        }}
+        onClose={closeProbe}
       />
       <LlmFallbackDialog
         message={fallback}

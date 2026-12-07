@@ -29,6 +29,14 @@ export interface RecentProject {
   lastRun?: { runId: string; at: number; score: number | null; mode: RunMode };
 }
 
+/**
+ * How a probe authorisation question of a run ended in this renderer: answered (the engine
+ * accepted), declined before the start, or no longer pending (the engine refused the answer
+ * because it no longer waited), or closed after it was withdrawn. The engine's own outcome is the
+ * probe summary.
+ */
+export type ProbeDecision = 'authorised' | 'declined' | 'no_longer_pending' | 'withdrawn';
+
 export interface RunStoreState {
   /** The run on screen in RunView: running, or the last one that finished. */
   current: RunState | null;
@@ -36,11 +44,24 @@ export interface RunStoreState {
   history: RunState[];
   projects: RecentProject[];
   /** Starts following a run the engine accepted. Replays events that arrived first. */
-  begin: (init: { runId: string; mode: RunMode; target: RunTarget; startedAt: number }) => void;
+  begin: (init: RunInit) => void;
   /** Routes an engine event to its run. `receivedAt` is wall-clock ms. */
   receive: (envelope: RunEventEnvelope, receivedAt: number) => void;
+  /** Probe decisions by run id and origin; kept with the store, not with a mounted view. */
+  probeDecisions: Readonly<Record<string, Readonly<Record<string, ProbeDecision>>>>;
+  recordProbeDecision: (runId: string, origin: string, decision: ProbeDecision) => void;
   rememberProject: (path: string) => void;
   setProjectTrust: (path: string, trusted: boolean) => void;
+}
+
+/** What the renderer knows about a run it starts following. */
+export interface RunInit {
+  runId: string;
+  mode: RunMode;
+  target: RunTarget;
+  startedAt: number;
+  /** Origins the user authorised for probes before the run started (this run only). */
+  probeOrigins?: readonly string[] | undefined;
 }
 
 type Persisted = Pick<RunStoreState, 'history' | 'projects'>;
@@ -56,7 +77,7 @@ interface ReceivedEvent {
  * run's events from 1 (`seq`); the bridge may still deliver them late, twice or out of order.
  */
 interface RunStream {
-  init: { runId: string; mode: RunMode; target: RunTarget; startedAt: number };
+  init: RunInit;
   /** Applied events in `seq` order, so a late one can be slotted in and the run re-derived. */
   events: ReceivedEvent[];
   seen: Set<number>;
@@ -138,6 +159,21 @@ export function createRunStore(options: RunStoreOptions = {}): StoreApi<RunStore
     current: null,
     history: initial.history,
     projects: initial.projects,
+    probeDecisions: {},
+
+    recordProbeDecision(runId, origin, decision) {
+      const key = origin.replace(/\/+$/, '');
+      set((state) => {
+        const prev = state.probeDecisions[runId] ?? {};
+        // A recorded answer stands: a later refusal of a repeated answer does not undo it.
+        if (decision === 'no_longer_pending' && prev[key] !== undefined) {
+          return state;
+        }
+        return {
+          probeDecisions: { ...state.probeDecisions, [runId]: { ...prev, [key]: decision } },
+        };
+      });
+    },
 
     begin(init) {
       stream = { init, events: [], seen: new Set(), finishedSeq: undefined };

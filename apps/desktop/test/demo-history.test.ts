@@ -14,9 +14,23 @@ describe('demo history backend', () => {
   it('lists stored runs newest first with their counts', async () => {
     const { history } = setup();
     const { runs } = await history.listRuns();
-    expect(runs.map((run) => run.id)).toEqual(['42', '41', '40', '39', '38', '37', '36', '35']);
+    expect(runs.map((run) => run.id)).toEqual([
+      '42',
+      '41',
+      '40',
+      '39',
+      '38',
+      '37',
+      '36',
+      '35',
+      '34',
+      '33',
+    ]);
     expect(runs[0]?.tests).toMatchObject({ total: 23, failed: 4, flaky: 1 });
-    expect(runs.at(-1)?.partial).toBe(true);
+    // #35's api did not start; #34 stopped at the deadline while probing.
+    expect(runs.find((run) => run.id === '35')?.partial).toBe(true);
+    expect(runs.find((run) => run.id === '34')?.partial).toBe(true);
+    expect(runs.find((run) => run.id === '33')?.partial).toBe(false);
   });
 
   it('diffs #42 against #41: new failure, fixed, still failing, newly flaky', async () => {
