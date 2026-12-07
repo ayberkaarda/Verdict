@@ -1,27 +1,45 @@
-// The probe browser (SPEC §9.7): policed contexts limited to the scope's origins, loopback only,
-// with a request guard that aborts every method but GET and HEAD except a POST to a login or
-// logout form action this module verified and registered itself. Every navigation and submit runs
-// the scope check and the budget debit first and carries the probe headers. Credentials are typed
-// only into a page whose committed origin is in scope; checks get opaque, origin-bound session
-// and action handles and an identity predicate, never a credential or a cookie. Each handle is
-// bound to the probe it is charged to; only the rate-limit probe can send synthetic logins.
+// The probe browser (SPEC §9.7). Every probe context is policed for one origin only (the login
+// origin, so a session cookie never reaches another port of the same host), loopback only, with
+// every hop fetched from a verified loopback address, charged to the probe's budget and
+// serialised with the probe HTTP client at dispatch, no redirect followed (navigations and
+// subresources stop at the first 3xx), no WebSocket, no WebRTC or WebTransport, and a request
+// guard that refuses every method but GET and HEAD except one POST: the form navigation this
+// module armed for one page, consumed when it is dispatched.
+//
+// Credentials are typed only after the page, the form, its method, its full action and its
+// effective submitter were verified against the login action derived from the login spec and the
+// surface. Checks get opaque, origin-bound session and action handles and an identity predicate,
+// never a credential or a cookie. Session cookie values, cookies set on any response and the
+// synthetic passwords join the probe redactor before a response becomes an exchange.
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { canonicalProbeOrigin, type ProbeId } from '@verdict/shared';
+import { canonicalProbeOrigin, matchUrlPattern, type ProbeId } from '@verdict/shared';
 import type { BrowserContext, Frame, Page, Response } from 'playwright';
 import { resolveLocator, type LoginSpec } from '../auth/bootstrap.js';
 import type { TestCredentials, TestCredentialSource } from '../auth/credentials.js';
-import type { BrowserPool, WithContextOptions } from '../browser/pool.js';
-import type { NetworkPolicy, NetworkRequestGuard } from '../network/network-policy.js';
+import type { BrowserPool, StorageState, WithContextOptions } from '../browser/pool.js';
+import type {
+  GuardedRequest,
+  NetworkDispatchGate,
+  NetworkPolicy,
+  NetworkPolicyOptions,
+  NetworkRequestGuard,
+} from '../network/network-policy.js';
 import { OriginSet } from '../network/origin-set.js';
 import { structuralUrl } from '../security/structural-key.js';
 import type { Redactor } from '../security/redactor.js';
 import {
+  createProbeDispatcher,
   createProbeHttp,
+  createProbeRedactor,
   createProbeSessionVault,
   probeHeaders,
+  setCookieValues,
   withoutSecretHeaders,
+  type ProbeDispatcher,
   type ProbeNetworkOptions,
+  type ProbeRedactor,
+  type ProbeSessionCookie,
   type ProbeSessionVault,
 } from './client.js';
 import { createProbeExchange, PROBE_LIMITS, redactProbeText } from './limits.js';
@@ -48,50 +66,137 @@ import {
   type RedactedText,
 } from './types.js';
 
-/** Most redirect hops a probe navigation follows (each one checked and charged). */
-const MAX_NAVIGATION_HOPS = 5;
 /** Characters of visible page text an attempt keeps. */
 const ATTEMPT_TEXT_CHARS = 8_192;
 
-/**
- * The request guard of probe contexts (third layer): GET and HEAD pass, a POST passes only to a
- * registered form action of the scope, everything else is aborted.
- */
-export function probeRequestGuard(scope: ProbeScope): NetworkRequestGuard {
-  return ({ method, url }) => {
-    const upper = method.toUpperCase();
-    if (upper === 'GET' || upper === 'HEAD') return true;
-    if (upper !== 'POST') return false;
-    try {
-      scope.assertTarget(url, 'POST');
+// ---------------------------------------------------------------------------------------------
+// Request guard and dispatch gate
+
+/** Arms exactly one form POST navigation of one page; the guard consumes it on dispatch. */
+export interface ProbePostGate {
+  arm(page: Page, actionUrl: string): void;
+  disarm(): void;
+  /** Consumes the armed POST when `request` is it; false otherwise. */
+  take(request: GuardedRequest): boolean;
+}
+
+function withoutHash(url: string): string {
+  const parsed = new URL(url);
+  parsed.hash = '';
+  return parsed.href;
+}
+
+export function createProbePostGate(): ProbePostGate {
+  let armed: { page: Page; url: string } | null = null;
+  return {
+    arm(page, actionUrl): void {
+      armed = { page, url: withoutHash(actionUrl) };
+    },
+    disarm(): void {
+      armed = null;
+    },
+    take(request): boolean {
+      const current = armed;
+      if (current === null) return false;
+      if (
+        request.page !== current.page ||
+        !request.isNavigation ||
+        request.resourceType !== 'document' ||
+        !URL.canParse(request.url) ||
+        withoutHash(request.url) !== current.url
+      ) {
+        return false;
+      }
+      armed = null;
       return true;
-    } catch {
-      return false;
-    }
+    },
   };
 }
 
-/** The policed context options of a probe context. */
+/**
+ * The request guard of probe contexts (third layer): GET and HEAD pass, a POST passes only when
+ * it is the armed form navigation and its target is a registered action of the scope.
+ */
+export function probeRequestGuard(scope: ProbeScope, posts?: ProbePostGate): NetworkRequestGuard {
+  return (request) => {
+    const upper = request.method.toUpperCase();
+    if (upper === 'GET' || upper === 'HEAD') return true;
+    if (upper !== 'POST' || posts === undefined) return false;
+    try {
+      scope.assertTarget(request.url, 'POST');
+    } catch {
+      return false;
+    }
+    return posts.take(request);
+  };
+}
+
+/** Charges every hop to the probe and keeps one probe request in flight run-wide. */
+export function probeDispatchGate(
+  probe: ProbeId,
+  budget: ProbeBudget,
+  dispatcher: ProbeDispatcher,
+): NetworkDispatchGate {
+  return async (request) => {
+    const release = await dispatcher.acquire();
+    try {
+      budget.debit(
+        probe,
+        request.isNavigation ? (request.method === 'POST' ? 'submit' : 'navigation') : 'http',
+      );
+    } catch {
+      release();
+      return null;
+    }
+    return release;
+  };
+}
+
+/** The policed context options of a probe context limited to `origin`. */
 export function probeContextOptions(input: {
   readonly scope: ProbeScope;
   readonly probe: ProbeId;
+  /** The only origin the context may reach; defaults to every in-scope origin (tests). */
+  readonly origin?: string;
+  readonly budget?: ProbeBudget;
+  readonly dispatcher?: ProbeDispatcher;
+  readonly posts?: ProbePostGate;
   readonly signal: AbortSignal;
   readonly redactor: Redactor;
   readonly engineVersion?: string;
+  readonly resolveHost?: NetworkPolicyOptions['resolveHost'];
   /** Replaces the request guard (tests of a single layer). */
   readonly requestGuard?: NetworkRequestGuard;
 }): WithContextOptions {
   const { 'user-agent': userAgent, ...extra } = probeHeaders(input.probe, input.engineVersion);
+  const origins = input.origin === undefined ? input.scope.origins : [input.origin];
   return {
-    originSet: new OriginSet(input.scope.origins),
+    originSet: new OriginSet(origins.filter((origin) => input.scope.has(origin))),
     signal: input.signal,
     loopbackOnly: true,
-    requestGuard: input.requestGuard ?? probeRequestGuard(input.scope),
+    requestGuard: input.requestGuard ?? probeRequestGuard(input.scope, input.posts),
+    ...(input.budget === undefined
+      ? {}
+      : {
+          dispatchGate: probeDispatchGate(
+            input.probe,
+            input.budget,
+            input.dispatcher ?? createProbeDispatcher(),
+          ),
+        }),
+    followRedirects: false,
+    allowWebSockets: false,
+    disablePeerNetworking: true,
+    maxResponseBytes: PROBE_LIMITS.maxResponseBytes,
+    ...(input.resolveHost === undefined ? {} : { resolveHost: input.resolveHost }),
     extraHTTPHeaders: extra,
     ...(userAgent === undefined ? {} : { userAgent }),
     redact: (text) => input.redactor.redact(text),
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
 
 function isFatal(error: unknown): boolean {
   if (error instanceof ProbeRefusedError) return true;
@@ -122,24 +227,21 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-/** The checked target of the document redirect the policy stopped (for `url`, or any). */
-function stoppedRedirect(policy: NetworkPolicy, mark: number, url?: string): string | null {
+/** A document redirect the policy stopped for `url` (never followed). */
+interface StoppedRedirect {
+  readonly to: string;
+  readonly status: number | null;
+}
+
+function stoppedRedirect(policy: NetworkPolicy, mark: number, url: string): StoppedRedirect | null {
+  const wanted = withoutHash(url);
   for (const entry of policy.blocked.slice(mark)) {
     if (entry.resourceType !== 'document' || entry.reason !== 'redirect_not_replayable') continue;
     const full = policy.fullUrls(entry);
-    if (full?.redirectTo !== undefined && (url === undefined || full.url === url)) {
-      return full.redirectTo;
-    }
+    if (full?.redirectTo === undefined || withoutHash(full.url) !== wanted) continue;
+    return { to: full.redirectTo, status: full.status ?? null };
   }
   return null;
-}
-
-/** `origin + pathname`, the key a verified action is compared on. */
-function actionKey(url: string): string | null {
-  if (!URL.canParse(url)) return null;
-  const parsed = new URL(url);
-  const origin = canonicalProbeOrigin(parsed.href);
-  return origin === null ? null : `${origin}${parsed.pathname}`;
 }
 
 /** A context held open across calls until `release()`. */
@@ -164,6 +266,33 @@ function holdContext(pool: BrowserPool, options: WithContextOptions): Promise<He
   });
 }
 
+type PlaywrightCookie = Awaited<ReturnType<BrowserContext['cookies']>>[number];
+
+function snapshotCookie(cookie: PlaywrightCookie): ProbeSessionCookie {
+  return {
+    name: cookie.name,
+    value: cookie.value,
+    domain: cookie.domain,
+    path: cookie.path,
+    expires: cookie.expires,
+    httpOnly: cookie.httpOnly,
+    secure: cookie.secure,
+    sameSite: cookie.sameSite,
+  };
+}
+
+/** The storage state that restores a session snapshot with its cookie attributes. */
+export function sessionStorageState(cookies: readonly ProbeSessionCookie[]): StorageState {
+  return { cookies: cookies.map((cookie) => ({ ...cookie })), origins: [] };
+}
+
+function cookieKey(cookie: { name: string; domain: string; path: string }): string {
+  return `${cookie.name}\n${cookie.domain}\n${cookie.path}`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The probe browser
+
 export interface ProbeBrowserOptions {
   readonly pool: BrowserPool;
   readonly scope: ProbeScopeController;
@@ -173,9 +302,11 @@ export interface ProbeBrowserOptions {
   readonly surface: ProbeSurface;
   readonly loginSpec: LoginSpec | null;
   readonly credentials: TestCredentialSource | null;
+  /** Shared with the probe HTTP client so one probe request is in flight run-wide. */
+  readonly dispatcher?: ProbeDispatcher;
   readonly engineVersion?: string;
-  /** Replaces the request guard (tests of a single layer). */
-  readonly requestGuard?: NetworkRequestGuard;
+  /** Resolves `localhost` in probe contexts (injectable for tests). */
+  readonly resolveHost?: NetworkPolicyOptions['resolveHost'];
 }
 
 /** The probe browser of a run; `forProbe` hands out handles charged to one probe. */
@@ -189,21 +320,44 @@ export interface ProbeBrowserPool {
 interface VerifiedLogin {
   readonly handle: ProbeLoginAction;
   readonly pageUrl: string;
-  /** `origin + pathname` of the form action the surface captured; null when none was captured. */
-  readonly actionKey: string | null;
+  /** The full action (without fragment) the login form must post to. */
+  readonly action: string;
+}
+
+/** What the page says about the login form, read right before anything is typed. */
+interface LiveLoginForm {
+  readonly found: boolean;
+  readonly sameForm: boolean;
+  readonly method: string;
+  readonly action: string;
+  readonly target: string;
+  readonly submitterOk: boolean;
 }
 
 /** Creates the probe browser over the run's browser pool. */
 export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPool {
-  const { pool, scope, budget, redactor, sessions, loginSpec, surface } = options;
-  const contextOptions = (probe: ProbeId): WithContextOptions =>
+  const { pool, scope, budget, sessions, loginSpec, surface } = options;
+  const redactor: ProbeRedactor =
+    'add' in options.redactor
+      ? (options.redactor as ProbeRedactor)
+      : createProbeRedactor(options.redactor);
+  const dispatcher = options.dispatcher ?? createProbeDispatcher();
+  const contextOptions = (
+    probe: ProbeId,
+    origin: string,
+    posts: ProbePostGate,
+  ): WithContextOptions =>
     probeContextOptions({
       scope,
       probe,
+      origin,
+      budget,
+      dispatcher,
+      posts,
       signal: budget.signal,
       redactor,
       ...(options.engineVersion === undefined ? {} : { engineVersion: options.engineVersion }),
-      ...(options.requestGuard === undefined ? {} : { requestGuard: options.requestGuard }),
+      ...(options.resolveHost === undefined ? {} : { resolveHost: options.resolveHost }),
     });
   const target = (url: string): RedactedText =>
     redactProbeText(structuralUrl(url, redactor) ?? url, redactor, PROBE_LIMITS.exchangeUrlChars);
@@ -215,21 +369,24 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
     const pageUrl = new URL(loginSpec.path, loginSpec.baseUrl).href;
     const origin = canonicalProbeOrigin(pageUrl);
     if (origin === null || !scope.has(pageUrl)) return null;
-    const pageKey = actionKey(pageUrl);
+    const page = withoutHash(pageUrl);
     const form = surface.forms.find(
       (f) =>
         f.hasPassword &&
         f.method === 'POST' &&
-        actionKey(f.pageUrl) === pageKey &&
+        URL.canParse(f.pageUrl) &&
+        URL.canParse(f.action) &&
+        withoutHash(f.pageUrl) === page &&
         canonicalProbeOrigin(f.action) === origin,
     );
-    const key = form === undefined ? null : actionKey(form.action);
+    // Without a captured form the login page is expected to post to itself.
+    const action = withoutHash(form?.action ?? pageUrl);
     const handle = Object.freeze({
       id: randomUUID(),
       origin,
-      target: target(form?.action ?? pageUrl),
+      target: target(action),
     }) as ProbeLoginAction;
-    return { handle, pageUrl, actionKey: key };
+    return { handle, pageUrl, action };
   })();
 
   const logoutLinks = new WeakMap<ProbeLogoutAction, CapturedSessionLink>();
@@ -258,74 +415,181 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
     return page;
   };
 
+  const requireBudget = (probe: ProbeId): void => {
+    if (budget.signal.aborted) {
+      throw budget.signal.reason instanceof Error
+        ? budget.signal.reason
+        : new DOMException('The probe run was aborted', 'AbortError');
+    }
+    if (budget.remaining(probe) <= 0) {
+      throw new ProbeRefusedError('budget', `The request budget of ${probe} is spent`);
+    }
+  };
+
+  /** Every cookie the context holds joins the redactor before a response is recorded. */
+  const registerJar = async (context: BrowserContext): Promise<void> => {
+    for (const cookie of await context.cookies()) redactor.add(cookie.value);
+  };
+
   /**
-   * Navigates with every redirect hop checked by the scope and charged to the budget: the policy
-   * stops a redirected navigation at its first hop, and the target is then loaded afresh.
+   * One navigation, never following a redirect: the policy charges it at dispatch and stops a
+   * 3xx at its first hop; the stopped target is returned, not loaded.
    */
   const goto = async (
     page: Page,
     policy: NetworkPolicy,
     probe: ProbeId,
-    start: string,
-  ): Promise<Response | null> => {
-    let url = start;
-    for (let hop = 0; ; hop += 1) {
-      const checked = scope.assertTarget(url, 'GET');
-      budget.debit(probe, 'navigation');
-      const mark = policy.blocked.length;
-      const errorPage = watchErrorPage(page);
-      try {
-        return await page.goto(checked.href);
-      } catch (error) {
-        const next = stoppedRedirect(policy, mark, checked.href);
-        if (next === null || hop + 1 >= MAX_NAVIGATION_HOPS) throw error;
-        await Promise.race([errorPage.committed, delay(PROBE_LIMITS.browserActionMs)]);
-        url = next;
-      } finally {
-        errorPage.dispose();
+    url: string,
+  ): Promise<{ response: Response | null; redirect: StoppedRedirect | null }> => {
+    const checked = scope.assertTarget(url, 'GET');
+    requireBudget(probe);
+    const mark = policy.blocked.length;
+    const errorPage = watchErrorPage(page);
+    try {
+      return { response: await page.goto(checked.href), redirect: null };
+    } catch (error) {
+      const redirect = stoppedRedirect(policy, mark, checked.href);
+      if (redirect === null) {
+        requireBudget(probe);
+        throw error;
       }
+      await Promise.race([errorPage.committed, delay(PROBE_LIMITS.browserActionMs)]);
+      return { response: null, redirect };
+    } finally {
+      errorPage.dispose();
     }
   };
 
-  const assertInScope = async (page: Page): Promise<void> => {
-    const origin: unknown = await page.evaluate('location.origin').catch(() => null);
-    if (!scope.has(page.url()) || typeof origin !== 'string' || !scope.has(origin)) {
-      throw new Error('The page left the probe scope');
+  /** The committed page is exactly on `origin` (URL and the document's own origin). */
+  const onOrigin = async (page: Page, origin: string): Promise<boolean> => {
+    const documentOrigin: unknown = await page.evaluate('location.origin').catch(() => null);
+    return (
+      URL.canParse(page.url()) &&
+      canonicalProbeOrigin(page.url()) === origin &&
+      typeof documentOrigin === 'string' &&
+      canonicalProbeOrigin(documentOrigin) === origin
+    );
+  };
+
+  /**
+   * Reads the live login form: the username and password fields share one form, and the method,
+   * full action and target that the effective submitter (the configured submit control, or the
+   * form's default button for Enter) would use.
+   */
+  const readLoginForm = async (page: Page, spec: LoginSpec): Promise<LiveLoginForm> => {
+    const password = resolveLocator(page, spec.password).first();
+    const username = await resolveLocator(page, spec.username).first().elementHandle();
+    const submitter =
+      spec.submit === undefined
+        ? null
+        : await resolveLocator(page, spec.submit).first().elementHandle();
+    try {
+      return await password.evaluate(
+        (el, [user, submit]) => {
+          interface Control {
+            form?: FormLike | null;
+            type?: string;
+            hasAttribute(name: string): boolean;
+            formAction?: string;
+            formMethod?: string;
+            formTarget?: string;
+          }
+          interface FormLike {
+            method: string;
+            action: string;
+            target: string;
+            elements: ArrayLike<Control>;
+          }
+          const none = {
+            found: false,
+            sameForm: false,
+            method: '',
+            action: '',
+            target: '',
+            submitterOk: false,
+          };
+          const form = (el as unknown as Control).form ?? null;
+          if (form === null) return none;
+          const isSubmit = (c: Control): boolean => c.type === 'submit' || c.type === 'image';
+          let effective: Control | null = null;
+          let submitterOk = true;
+          if (submit !== null) {
+            const control = submit as unknown as Control;
+            submitterOk = control.form === form && isSubmit(control);
+            effective = control;
+          } else {
+            effective = Array.from(form.elements).find(isSubmit) ?? null;
+          }
+          const override = (name: string, value: string | undefined, fallback: string): string =>
+            effective !== null && effective.hasAttribute(name) && value !== undefined
+              ? value
+              : fallback;
+          return {
+            found: true,
+            sameForm: (user as unknown as Control | null)?.form === form,
+            method: override('formmethod', effective?.formMethod, form.method).toLowerCase(),
+            action: override('formaction', effective?.formAction, form.action),
+            target: override('formtarget', effective?.formTarget, form.target),
+            submitterOk,
+          };
+        },
+        [username, submitter] as const,
+      );
+    } finally {
+      await username.dispose();
+      await submitter?.dispose();
     }
   };
 
   /**
-   * Registers the action of the login form on the page as the POST target, when it is the
-   * verified login action (or, without a captured form, an action on the login page's origin).
+   * Verifies the page and the form before anything is typed (exact login origin, the verified
+   * form, POST, the full verified action, no other target, the effective submitter in the form),
+   * then registers that action for one POST navigation of this page.
    */
-  const registerLoginAction = async (page: Page, login: VerifiedLogin): Promise<boolean> => {
-    if (loginSpec === null) return false;
-    const action: unknown = await resolveLocator(page, loginSpec.password)
-      .first()
-      .evaluate((el) => {
-        const form = (el as { form?: { action?: unknown } | null }).form;
-        return form === null || form === undefined ? null : form.action;
-      });
-    if (typeof action !== 'string' || !scope.has(action)) return false;
-    if (canonicalProbeOrigin(action) !== login.handle.origin) return false;
-    if (login.actionKey !== null && actionKey(action) !== login.actionKey) return false;
-    scope.allowPost(action);
+  const prepareLoginForm = async (
+    page: Page,
+    login: VerifiedLogin,
+    spec: LoginSpec,
+    posts: ProbePostGate,
+  ): Promise<boolean> => {
+    if (!(await onOrigin(page, login.handle.origin))) return false;
+    const form = await readLoginForm(page, spec);
+    if (!form.found || !form.sameForm || !form.submitterOk) return false;
+    if (form.method !== 'post' || (form.target !== '' && form.target !== '_self')) return false;
+    if (!URL.canParse(form.action) || withoutHash(form.action) !== login.action) return false;
+    scope.allowPost(login.action);
+    posts.arm(page, login.action);
     return true;
   };
 
-  /** Submits the filled login form and waits until the submit settled. */
+  interface Submitted {
+    readonly response: Response | null;
+    readonly redirect: StoppedRedirect | null;
+    readonly durationMs: number;
+  }
+
+  /** Submits the verified, filled login form and waits for its response; never follows it. */
   const submitLogin = async (
     page: Page,
     policy: NetworkPolicy,
     probe: ProbeId,
+    login: VerifiedLogin,
     spec: LoginSpec,
-  ): Promise<{ response: Response | null; redirectTo: string | null; durationMs: number }> => {
-    await assertInScope(page);
-    budget.debit(probe, 'submit');
+    posts: ProbePostGate,
+  ): Promise<Submitted> => {
+    requireBudget(probe);
+    if (!(await onOrigin(page, login.handle.origin))) {
+      throw new Error('The login page left its origin');
+    }
     const mark = policy.blocked.length;
     const errorPage = watchErrorPage(page);
     const responded = page
-      .waitForResponse((r) => r.request().isNavigationRequest() && r.request().method() === 'POST')
+      .waitForResponse(
+        (r) =>
+          r.request().isNavigationRequest() &&
+          r.request().method() === 'POST' &&
+          withoutHash(r.url()) === login.action,
+      )
       .catch(() => null);
     const started = performance.now();
     try {
@@ -344,41 +608,85 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
       }
       return {
         response,
-        redirectTo: stoppedRedirect(policy, mark),
+        redirect: response === null ? stoppedRedirect(policy, mark, login.action) : null,
         durationMs: performance.now() - started,
       };
     } finally {
+      posts.disarm();
       errorPage.dispose();
     }
   };
 
-  const waitForLogin = async (page: Page, spec: LoginSpec): Promise<void> => {
-    if (spec.successVisible !== undefined) {
-      await resolveLocator(page, spec.successVisible).first().waitFor({ state: 'visible' });
-      return;
+  /**
+   * The login succeeded, decided without following anything: a stopped same-origin redirect that
+   * is not the login page (and matches `successUrl` when set) and changed the cookie jar, or a
+   * 2xx page that passes the success check (`successVisible`, else the password field is gone).
+   */
+  const loginSucceeded = async (
+    page: Page,
+    spec: LoginSpec,
+    login: VerifiedLogin,
+    submitted: Submitted,
+    jarChanged: boolean,
+  ): Promise<boolean> => {
+    if (submitted.redirect !== null) {
+      const { to } = submitted.redirect;
+      if (!URL.canParse(to) || canonicalProbeOrigin(to) !== login.handle.origin) return false;
+      const next = new URL(to);
+      if (withoutHash(to) === withoutHash(login.pageUrl)) return false;
+      if (
+        spec.successUrl !== undefined &&
+        !matchUrlPattern(spec.successUrl, `${next.pathname}${next.search}`)
+      ) {
+        return false;
+      }
+      return jarChanged;
     }
-    // Without an explicit check a successful login takes the password field away.
-    await resolveLocator(page, spec.password).first().waitFor({ state: 'hidden' });
+    const response = submitted.response;
+    if (response === null || response.status() < 200 || response.status() >= 300) return false;
+    if (!(await onOrigin(page, login.handle.origin))) return false;
+    try {
+      if (spec.successVisible !== undefined) {
+        await resolveLocator(page, spec.successVisible).first().waitFor({ state: 'visible' });
+      } else {
+        await resolveLocator(page, spec.password).first().waitFor({ state: 'hidden' });
+      }
+      return true;
+    } catch {
+      return false;
+    }
   };
 
+  /** The redacted exchange of a browser response; the body is read only up to the cap. */
   const exchangeOf = async (
+    context: BrowserContext,
     probe: ProbeId,
     method: ProbeMethod,
     url: string,
     response: Response | null,
-    redirectTo: string | null,
+    redirect: StoppedRedirect | null,
     durationMs: number,
     body?: string,
   ): Promise<ProbeExchange> => {
-    const headers = response === null ? {} : withoutSecretHeaders(await response.allHeaders());
-    const text = body ?? (response === null ? '' : await response.text().catch(() => ''));
+    const raw = response === null ? {} : await response.allHeaders();
+    for (const value of setCookieValues(raw['set-cookie'])) redactor.add(value);
+    await registerJar(context);
+    const headers = withoutSecretHeaders(raw);
+    let text = body ?? '';
+    if (body === undefined && response !== null) {
+      const declared = Number(headers['content-length']);
+      if (!(Number.isFinite(declared) && declared > PROBE_LIMITS.maxResponseBytes)) {
+        const bytes = await response.body().catch(() => Buffer.alloc(0));
+        text = bytes.subarray(0, PROBE_LIMITS.maxResponseBytes).toString('utf8');
+      }
+    }
     return createProbeExchange(
       {
         probe,
         method,
         url,
-        status: response?.status() ?? null,
-        headers: redirectTo === null ? headers : { ...headers, location: redirectTo },
+        status: response?.status() ?? redirect?.status ?? null,
+        headers: redirect === null ? headers : { ...headers, location: redirect.to },
         body: text,
         durationMs,
       },
@@ -396,25 +704,36 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
     const credentials = await loadCredentials();
     if (credentials === null) return { ok: false, reason: 'no_credentials' };
     const origin = verifiedLogin.handle.origin;
+    const posts = createProbePostGate();
     try {
-      const cookies = await pool.withContext(async (context, policy) => {
-        const page = await preparePage(context);
-        await goto(page, policy, probe, verifiedLogin.pageUrl);
-        await assertInScope(page);
-        if (!(await registerLoginAction(page, verifiedLogin))) {
-          throw new Error('The login form is not the verified login action');
-        }
-        await resolveLocator(page, loginSpec.username).first().fill(credentials.username);
-        await assertInScope(page);
-        await resolveLocator(page, loginSpec.password).first().fill(credentials.password);
-        const submitted = await submitLogin(page, policy, probe, loginSpec);
-        if (submitted.redirectTo !== null) await goto(page, policy, probe, submitted.redirectTo);
-        await waitForLogin(page, loginSpec);
-        const secrets = [credentials.username, credentials.password].filter((s) => s !== '');
-        return (await context.cookies(origin))
-          .filter((c) => !secrets.some((s) => c.value.includes(s) || c.name.includes(s)))
-          .map((c) => ({ name: c.name, value: c.value, path: c.path }));
-      }, contextOptions(probe));
+      const cookies = await pool.withContext(
+        async (context, policy) => {
+          const page = await preparePage(context);
+          const loaded = await goto(page, policy, probe, verifiedLogin.pageUrl);
+          if (loaded.redirect !== null) throw new Error('The login page redirected');
+          if (!(await prepareLoginForm(page, verifiedLogin, loginSpec, posts))) {
+            throw new Error('The login form is not the verified login action');
+          }
+          await resolveLocator(page, loginSpec.username).first().fill(credentials.username);
+          if (!(await onOrigin(page, origin))) throw new Error('The login page left its origin');
+          await resolveLocator(page, loginSpec.password).first().fill(credentials.password);
+          const before = new Map(
+            (await context.cookies(origin)).map((c) => [cookieKey(c), c.value] as const),
+          );
+          const submitted = await submitLogin(page, policy, probe, verifiedLogin, loginSpec, posts);
+          const after = await context.cookies(origin);
+          const jarChanged = after.some((c) => before.get(cookieKey(c)) !== c.value);
+          await registerJar(context);
+          if (!(await loginSucceeded(page, loginSpec, verifiedLogin, submitted, jarChanged))) {
+            throw new Error('The login did not succeed');
+          }
+          const secrets = [credentials.username, credentials.password].filter((s) => s !== '');
+          return after
+            .filter((c) => !secrets.some((s) => c.value.includes(s) || c.name.includes(s)))
+            .map(snapshotCookie);
+        },
+        contextOptions(probe, origin, posts),
+      );
       const session = sessions.issue(origin, cookies);
       const username = credentials.username.toLowerCase();
       return {
@@ -443,25 +762,15 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
     if (action.origin !== session.origin) {
       throw new ProbeRefusedError('session_origin', 'The logout action is on another origin');
     }
-    const host = new URL(session.origin).hostname;
-    const storageState = {
-      cookies: cookies.map((c) => ({
-        name: c.name,
-        value: c.value,
-        domain: host,
-        path: c.path === '' ? '/' : c.path,
-        expires: -1,
-        httpOnly: true,
-        secure: false,
-        sameSite: 'Lax' as const,
-      })),
-      origins: [],
-    };
+    const origin = session.origin;
+    const posts = createProbePostGate();
     return pool.withContext(
       async (context, policy): Promise<ProbeLogoutResult> => {
         const page = await preparePage(context);
-        await goto(page, policy, probe, link.pageUrl);
-        await assertInScope(page);
+        const loaded = await goto(page, policy, probe, link.pageUrl);
+        if (loaded.redirect !== null || !(await onOrigin(page, origin))) {
+          return { ok: false, reason: 'no_logout' };
+        }
         const selector = link.via === 'link' ? 'a[href]' : 'form';
         const candidates = await page.locator(selector).evaluateAll((els) =>
           els.map((el) => {
@@ -476,21 +785,30 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
         const index = candidates.findIndex(
           (c) =>
             c.href !== '' &&
-            canonicalProbeOrigin(c.href) === session.origin &&
+            URL.canParse(c.href) &&
+            canonicalProbeOrigin(c.href) === origin &&
             (c.href === link.url || redactor.redact(c.href) === link.url),
         );
         const found = candidates[index];
         if (found === undefined) return { ok: false, reason: 'no_logout' };
         const method: ProbeMethod = link.via === 'form' && found.method === 'POST' ? 'POST' : 'GET';
-        // The verified logout action is the only POST target this submit may reach.
-        if (method === 'POST') scope.allowPost(found.href);
-        const actionUrl = scope.assertTarget(found.href, method);
-        budget.debit(probe, link.via === 'form' ? 'submit' : 'navigation');
+        const actionUrl = withoutHash(found.href);
+        if (method === 'POST') {
+          // The verified logout action is the only POST this page may send, once.
+          scope.allowPost(actionUrl);
+          posts.arm(page, actionUrl);
+        }
+        scope.assertTarget(actionUrl, method);
+        requireBudget(probe);
+        const before = await context.cookies(origin);
         const mark = policy.blocked.length;
         const errorPage = watchErrorPage(page);
         const responded = page
           .waitForResponse(
-            (r) => r.request().isNavigationRequest() && r.request().method() === method,
+            (r) =>
+              r.request().isNavigationRequest() &&
+              r.request().method() === method &&
+              withoutHash(r.url()) === actionUrl,
           )
           .catch(() => null);
         const started = performance.now();
@@ -500,7 +818,7 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
             await element.click();
           } else {
             await element.evaluate((form) => {
-              (form as { requestSubmit(): void }).requestSubmit();
+              (form as unknown as { requestSubmit(): void }).requestSubmit();
             });
           }
           const response = await Promise.race([
@@ -508,24 +826,42 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
             errorPage.committed.then(() => null),
             delay(PROBE_LIMITS.browserActionMs).then(() => null),
           ]);
+          const redirect = response === null ? stoppedRedirect(policy, mark, actionUrl) : null;
+          const status = response?.status() ?? redirect?.status ?? null;
+          // Accepted: a response to this exact action, not an error, and the app ended the
+          // session (its cookies changed) or sent the browser elsewhere on its own origin.
+          const after = new Map(
+            (await context.cookies(origin)).map((c) => [cookieKey(c), c.value] as const),
+          );
+          const cookiesChanged = before.some((c) => after.get(cookieKey(c)) !== c.value);
+          const movedOn =
+            redirect !== null &&
+            URL.canParse(redirect.to) &&
+            canonicalProbeOrigin(redirect.to) === origin &&
+            withoutHash(redirect.to) !== actionUrl;
+          if (status === null || status < 200 || status >= 400 || !(cookiesChanged || movedOn)) {
+            return { ok: false, reason: 'no_logout' };
+          }
           const exchange = await exchangeOf(
+            context,
             probe,
             method,
-            actionUrl.href,
+            actionUrl,
             response,
-            stoppedRedirect(policy, mark),
+            redirect,
             performance.now() - started,
           );
           return { ok: true, exchange };
         } finally {
+          posts.disarm();
           errorPage.dispose();
         }
       },
-      { ...contextOptions(probe), storageState },
+      { ...contextOptions(probe, origin, posts), storageState: sessionStorageState(cookies) },
     );
   };
 
-  let synthetic: Promise<{ held: HeldContext; page: Page }> | null = null;
+  let synthetic: Promise<{ held: HeldContext; page: Page; posts: ProbePostGate }> | null = null;
 
   const attemptSyntheticLogin = async (nonce: string): Promise<ProbeLoginAttempt> => {
     const probe: ProbeId = 'rate_limit';
@@ -533,27 +869,34 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
       throw new ProbeRefusedError('unknown_action', 'There is no verified login action');
     }
     if (!/^[0-9a-f]{1,32}$/.test(nonce)) throw new RangeError('The nonce is not lower-case hex');
-    synthetic ??= holdContext(pool, contextOptions(probe)).then(async (held) => ({
-      held,
-      page: await preparePage(held.context),
-    }));
-    const { held, page } = await synthetic;
+    if (synthetic === null) {
+      const posts = createProbePostGate();
+      synthetic = holdContext(pool, contextOptions(probe, verifiedLogin.handle.origin, posts)).then(
+        async (held) => ({ held, page: await preparePage(held.context), posts }),
+      );
+    }
+    const { held, page, posts } = await synthetic;
     const password = resolveLocator(page, loginSpec.password).first();
-    const onForm = scope.has(page.url()) && (await password.isVisible().catch(() => false));
-    if (!onForm) await goto(page, held.policy, probe, verifiedLogin.pageUrl);
-    await assertInScope(page);
-    if (!(await registerLoginAction(page, verifiedLogin))) {
+    const onForm =
+      (await onOrigin(page, verifiedLogin.handle.origin)) &&
+      (await password.isVisible().catch(() => false));
+    if (!onForm) {
+      const loaded = await goto(page, held.policy, probe, verifiedLogin.pageUrl);
+      if (loaded.redirect !== null) throw new Error('The login page redirected');
+    }
+    if (!(await prepareLoginForm(page, verifiedLogin, loginSpec, posts))) {
       throw new ProbeRefusedError('unknown_action', 'The login form is not the verified action');
     }
+    const secret = randomBytes(12).toString('hex');
+    // Registered before anything is typed: an error page that echoes it stays clean.
+    redactor.add(secret);
     await resolveLocator(page, loginSpec.username)
       .first()
       .fill(`verdict-probe-${nonce}@example.invalid`);
-    await password.fill(randomBytes(12).toString('hex'));
-    const submitted = await submitLogin(page, held.policy, probe, loginSpec);
-    const headers =
-      submitted.response === null
-        ? {}
-        : withoutSecretHeaders(await submitted.response.allHeaders());
+    await password.fill(secret);
+    const submitted = await submitLogin(page, held.policy, probe, verifiedLogin, loginSpec, posts);
+    const raw = submitted.response === null ? {} : await submitted.response.allHeaders();
+    const headers = withoutSecretHeaders(raw);
     const text =
       submitted.response === null
         ? ''
@@ -564,18 +907,19 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
               .catch(() => '')
           ).slice(0, ATTEMPT_TEXT_CHARS);
     const exchange = await exchangeOf(
+      held.context,
       probe,
       'POST',
-      submitted.response?.url() ?? verifiedLogin.pageUrl,
+      verifiedLogin.action,
       submitted.response,
-      submitted.redirectTo,
+      submitted.redirect,
       submitted.durationMs,
       text,
     );
     return {
-      status: submitted.response?.status() ?? null,
+      status: submitted.response?.status() ?? submitted.redirect?.status ?? null,
       headers:
-        submitted.redirectTo === null ? headers : { ...headers, location: submitted.redirectTo },
+        submitted.redirect === null ? headers : { ...headers, location: submitted.redirect.to },
       text: () => text,
       durationMs: submitted.durationMs,
       exchange,
@@ -603,21 +947,29 @@ export function createProbeBrowser(options: ProbeBrowserOptions): ProbeBrowserPo
   };
 }
 
+// ---------------------------------------------------------------------------------------------
+// The factory
+
 export interface ProbeClientDependencies extends ProbeNetworkOptions {
   /** The run's browser pool; null disables the browser probes. */
   readonly pool: BrowserPool | null;
   readonly engineVersion?: string;
+  /** Resolves `localhost` in probe browser contexts (injectable for tests). */
+  readonly resolveBrowserHost?: NetworkPolicyOptions['resolveHost'];
 }
 
 /** The `ProbeClientFactory` of a run: the probe HTTP client and, with a pool, the probe browser. */
 export function createProbeClientFactory(deps: ProbeClientDependencies): ProbeClientFactory {
   return ({ scope, budget, redactor, surface, loginSpec, credentials }): ProbeClients => {
-    const sessions = createProbeSessionVault();
+    const probeRedactor = createProbeRedactor(redactor);
+    const sessions = createProbeSessionVault(probeRedactor);
+    const dispatcher = createProbeDispatcher();
     const http = createProbeHttp({
       scope,
       budget,
-      redactor,
+      redactor: probeRedactor,
       sessions,
+      dispatcher,
       ...(deps.engineVersion === undefined ? {} : { engineVersion: deps.engineVersion }),
       ...(deps.resolveHost === undefined ? {} : { resolveHost: deps.resolveHost }),
       ...(deps.createConnector === undefined ? {} : { createConnector: deps.createConnector }),
@@ -629,12 +981,16 @@ export function createProbeClientFactory(deps: ProbeClientDependencies): ProbeCl
             pool: deps.pool,
             scope,
             budget,
-            redactor,
+            redactor: probeRedactor,
             sessions,
             surface,
             loginSpec,
             credentials,
+            dispatcher,
             ...(deps.engineVersion === undefined ? {} : { engineVersion: deps.engineVersion }),
+            ...(deps.resolveBrowserHost === undefined
+              ? {}
+              : { resolveHost: deps.resolveBrowserHost }),
           });
     return {
       forProbe<P extends ProbeId>(probe: P): ProbeHandles<P> {
