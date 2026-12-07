@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { rateLimitCheck } from '../../../src/probes/checks/rate-limit.js';
 import { RATE_LIMIT_ATTEMPTS } from '../../../src/probes/limits.js';
-import { harness, html, LOGIN_SPEC, ORIGIN, surfaceOf } from './fakes.js';
+import { harness, html, LOGIN_SPEC, ORIGIN, redirectTo, surfaceOf } from './fakes.js';
 
 const surface = surfaceOf({ loginSpec: LOGIN_SPEC });
 
@@ -76,6 +76,57 @@ describe('login rate-limit probe', () => {
     expect(await rateLimitCheck.run(short.context)).toEqual({
       status: 'incomplete',
       reason: 'budget',
+      candidates: [],
+    });
+  });
+});
+
+describe('login rate-limit probe: inconclusive attempts', () => {
+  it('does not report a login endpoint that answers 5xx; the probe is incomplete', async () => {
+    const run = harness('rate_limit', {
+      surface,
+      app: () => html('x'),
+      browser: { attempt: () => html('Internal Server Error', 500) },
+    });
+    expect(await rateLimitCheck.run(run.context)).toEqual({
+      status: 'incomplete',
+      candidates: [],
+    });
+    expect(run.attempts.count).toBe(1);
+  });
+
+  it('stops at the first attempt that is not a recognisable rejection', async () => {
+    const run = harness('rate_limit', {
+      surface,
+      app: () => html('x'),
+      browser: {
+        attempt: (index) => (index === 4 ? html('Welcome back', 200) : html('Invalid', 401)),
+      },
+    });
+    const outcome = await rateLimitCheck.run(run.context);
+    expect(outcome).toEqual({ status: 'incomplete', candidates: [] });
+    expect(run.attempts.count).toBe(4);
+  });
+
+  it('counts a rejection message or a redirect back to the login page', async () => {
+    for (const reply of [html('Incorrect email or password', 200), redirectTo('/login?error=1')]) {
+      const run = harness('rate_limit', {
+        surface,
+        app: () => html('x'),
+        browser: { attempt: () => reply },
+      });
+      expect((await rateLimitCheck.run(run.context)).candidates).toHaveLength(1);
+    }
+  });
+
+  it('treats a redirect elsewhere as inconclusive', async () => {
+    const run = harness('rate_limit', {
+      surface,
+      app: () => html('x'),
+      browser: { attempt: () => redirectTo('/dashboard') },
+    });
+    expect(await rateLimitCheck.run(run.context)).toEqual({
+      status: 'incomplete',
       candidates: [],
     });
   });
