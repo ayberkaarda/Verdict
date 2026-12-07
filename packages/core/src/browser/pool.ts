@@ -4,7 +4,9 @@ import { chromium, type Browser, type BrowserContext } from 'playwright';
 import {
   createPolicedContext,
   type BlockedRequest,
+  type NetworkDispatchGate,
   type NetworkPolicy,
+  type NetworkPolicyOptions,
   type NetworkRequestGuard,
   type OriginSet,
 } from '../network/index.js';
@@ -74,6 +76,18 @@ export interface WithContextOptions {
   readonly extraHTTPHeaders?: Readonly<Record<string, string>>;
   /** The context's user agent (probe contexts). */
   readonly userAgent?: string;
+  /** Probe contexts: admits, charges and serialises every hop (`null` aborts it). */
+  readonly dispatchGate?: NetworkDispatchGate;
+  /** Probe contexts: `false` stops every redirect at its first hop. */
+  readonly followRedirects?: boolean;
+  /** Probe contexts: `false` closes every WebSocket. */
+  readonly allowWebSockets?: boolean;
+  /** Probe contexts: remove WebRTC and WebTransport from every document. */
+  readonly disablePeerNetworking?: boolean;
+  /** Probe contexts: bodies the policy fetches itself are refused beyond this size. */
+  readonly maxResponseBytes?: number;
+  /** Probe contexts: resolves `localhost` (injectable for tests). */
+  readonly resolveHost?: NetworkPolicyOptions['resolveHost'];
 }
 
 export interface BrowserPool {
@@ -145,6 +159,17 @@ class Pool implements BrowserPool {
           ...(this.#hostPins === undefined ? {} : { hostPins: this.#hostPins }),
           ...(opts.loopbackOnly === undefined ? {} : { loopbackOnly: opts.loopbackOnly }),
           ...(opts.requestGuard === undefined ? {} : { requestGuard: opts.requestGuard }),
+          ...(opts.dispatchGate === undefined ? {} : { dispatchGate: opts.dispatchGate }),
+          ...(opts.followRedirects === undefined ? {} : { followRedirects: opts.followRedirects }),
+          ...(opts.allowWebSockets === undefined ? {} : { allowWebSockets: opts.allowWebSockets }),
+          ...(opts.disablePeerNetworking === undefined
+            ? {}
+            : { disablePeerNetworking: opts.disablePeerNetworking }),
+          ...(opts.maxResponseBytes === undefined
+            ? {}
+            : { maxResponseBytes: opts.maxResponseBytes }),
+          ...(opts.resolveHost === undefined ? {} : { resolveHost: opts.resolveHost }),
+          ...(opts.signal === undefined ? {} : { signal: opts.signal }),
         },
         {
           ...CONTEXT_DEFAULTS,
