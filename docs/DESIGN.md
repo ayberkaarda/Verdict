@@ -243,3 +243,129 @@ Mockups: `docs/images/design/p4-standard-mode.png`, `p4-visual-baseline.png`, `p
 - Theme switching is out of scope (dark only). All colours go through tokens, so a light theme later is a second `@theme` block under a selector.
 - Icons: 1.75–2.4 px stroke line icons at 13–20 px (Lucide-like). Lucide React covers every icon used. Keep `aria-hidden` on decorative icons and `aria-label` on icon-only buttons.
 - Minimum window: layouts flex-wrap (side columns drop below main content). A practical Tauri `minWidth` is 1024. Below 760 px the rail turns horizontal.
+
+## Phase 5
+
+Mockups: `docs/images/design/p5-security-findings.png`, `p5-dependency-audit-consent.png`, `p5-health-panel.png`. Sample data continues northwind-shop: run #44, Standard, finished, overall 75, security 0.33.
+
+### Rule ids and severities
+
+- SAST: `secrets.private-key`, `secrets.provider-token`, `secrets.high-entropy-literal`, `code.eval-non-literal` (covers `eval` and `new Function`), `sql.string-concat`, `exec.child-process-non-literal`, `xss.dangerously-set-inner-html`, `cors.wildcard-with-credentials`.
+- Headers (from crawl responses), one rule per header: `headers.missing-csp` (medium), and at low severity `headers.missing-x-content-type-options`, `headers.missing-frame-protection` (satisfied by `X-Frame-Options` or CSP `frame-ancestors`), `headers.missing-referrer-policy` and `headers.missing-hsts` (checked on `https:` origins only; on `http:` the header list shows `not checked on http`).
+- Dependency advisories: `deps.advisory:<id>` (for example `deps.advisory:GHSA-7fh5-64p2-3v2j`), with the package as target. Advisories are deterministic and count toward the security sub-score like scanner findings.
+- Rule ids are shown in mono 11 px exactly as stored; the UI never rewrites them.
+
+### Verification states
+
+One module maps each state to a chip (22 px high, radius 4, 11/600, 12 px glyph at 2.2 stroke), next to `statusStyle.ts`:
+
+| State | Chip | Glyph | Counts toward security |
+|---|---|---|---|
+| Deterministic | bg-3 fill, text-2 | check in a rounded square | yes |
+| LLM-verified | bg-3 fill, text, label `LLM-verified 0.91` (verified confidence) | check in a circle | yes, when verified confidence ≥ 0.8 |
+| Unverified | `warn` at 12 % fill, `warn` text, `warn` at 40 % border | question mark in a circle | no |
+| Rejected | transparent, text-3, line-2 border, label `Rejected 0.12` | slashed circle | no |
+
+Severity uses the existing SeverityLabel: critical and high = failed colour + cross, medium = flaky colour + triangle, low = text-2 + dash. A rejected finding's title drops to text-2. Never colour alone: every chip carries glyph and word.
+
+### RunView › Security section
+
+- **Run section tabs** (finished run): Overview / Tests / Findings / Security / Log, 38 px high, active tab = text + 600 weight + `inset 0 -2px 0 accent`. Counts are text-3, tabular.
+- **SecuritySummaryStrip**: one panel, cells `repeat(auto-fit, minmax(128px, 1fr))`, padding 12×16, dividers in `line`. Cells: Security sub-score (24/28 value, `penalty 0.67` in mono text-2, 4 px band-coloured bar); `N counted in the score` (`deterministic or verified ≥ 0.8`); `N unverified, not counted` (value in warn, reason such as `model calls used up (20 of 20)`); `N rejected by verification` (`kept for review`); `214 files scanned, 7 rule families` (`plus 31 crawl responses · 1:12`); dependency audit (`Not run` / `N advisories` / `Failed`, with `not counted, score unaffected` when not run).
+- **Layout**: content padding 20×24, gap 16. Below 1180 px the detail panel stacks under the list.
+  - Main split: list `minmax(0,1fr)`, detail panel 500 px (sticky, top 16).
+- **SecurityFindingList** (Panel): header `Security findings  8` and a right slot (`SAST · dependency audit no consent`).
+  - Toolbar: severity FilterChips (All / Critical / High / Medium / Low with counts), a 1 px line-2 divider, verification chips (Any state / Counted / Unverified / Rejected), and a search input `Rule, file or URL` (30 px).
+  - Chips are 28 px with radius 6; pressed = bg-3 + line-2 border + `aria-pressed`.
+  - Column grid `92px minmax(0,1fr) 48px 128px 52px`, gap 14, header row on bg-2 (label style 11/600, 0.04em).
+  - Each row is one `<button>` with `aria-pressed`, padding 9×16, a hairline divider and two lines: title (body, ellipsis), then mono 11 px `rule  <icon> target`.
+    - The target is shown as path (ellipsis) plus `:line:col` (never cut), with a code icon for files and a globe icon for URLs.
+  - Confidence: mono 12, right-aligned, text-2 when below 0.80.
+  - Score: `−0.40` mono for counted rows, `—` text-3 otherwise, with `aria-label` `lowers security by 0.40` or `not counted`.
+  - Selected row: bg-3 + `inset 2px 0 0 accent`.
+  - Footer note: `Findings under 0.8 confidence are checked by the analyzer model with 30 lines of context on each side, while model calls remain. Each rule and target counts once.`
+- **SecurityFindingDetail** (Panel, 500 px), sections divided by hairlines, padding 14×18:
+  1. Header: SeverityChip (status at 14 %), mono rule tag, mono source tag (`SAST` or `crawl response`), title 16/22 600, target in mono 12 with ghost `Copy path` / `Copy URL` (switches to `Copied` with a check for 1.4 s).
+  2. Verification: state chip plus meta (`rule match, no model call`; `analyzer · <model> · 61 lines of context`; `needs verification: below 0.80`). Two 6 px meters: `Scanner confidence` (fill #5C6673) and `Verified confidence` (accent for verified, #5C6673 for rejected; `not needed` / `not run` when absent). Both have a 1 px text-2 tick at 0.80. Below them, the verdict sentence in text-2.
+  3. Evidence:
+     - **Code** (`lines 45–51`): bg-0 block, 44 px line-number gutter, mono 12/20, no wrapping (scrolls). The flagged line has a severity tint at 10 % and `inset 2px 0 0 <severity>`.
+     - **Response headers**: the request line, then one row per checked header with `present` (passed colour), `missing` (severity colour on the flagged row, text-3 otherwise) or `not checked on http`.
+     - Secrets are masked (`sk_live_51H••••Qx3f`), with a lock note: `The value is masked here, in stored findings and in exports.`
+  4. Recommendation: body text plus an optional mono fix block.
+  5. Footer on bg-0: `Security score  −0.20  high weight, counted once for this rule and target`, or `±0.00  not counted until verified` / `not counted: rejected by verification`.
+- **DependencyAuditBlock** (Panel): title, state chip, body. Not-run states use a 36 px icon tile, a title (600), body in text-2 (max 72ch), the line `Not counted. A skipped audit never lowers the score.` (dash glyph, text-3) and an optional secondary sm button that opens the consent dialog. The six states:
+
+| State | Chip | Title | Body | Action |
+|---|---|---|---|---|
+| Ran | `N advisories` (warn tint, triangle) | — | Meta row: `pnpm audit --json` · `to https://registry.npmjs.org` · `1,284 packages from pnpm-lock.yaml` · `0:09`; advisory table `92px minmax(0,1fr) 120px 52px` (Severity / Advisory · rule · package · path / Fixed in / Score); footnote `Advisories are deterministic and count like scanner findings, under rule deps.advisory:<id> with the package as target.` | — |
+| No consent | `Not run` | `Not run: dependency audit is off for this project` | `Auditing sends your dependency names and versions to the package registry, so Verdict asks first. Nothing was sent.` | `Enable dependency audit…` |
+| Registry changed | `Not run` | `Not run: the registry changed since you allowed the audit` | `Consent is tied to one registry origin. The project now resolves a different one, so Verdict did not run the audit and will ask again.` plus a bg-2 grid: `Consent for` / `Project now uses <origin> from .npmrc` | `Review the new registry…` |
+| Quick mode | `Not run` | `Not run: Quick mode has no scanner` | `Dependency audit runs with the scanner in Standard and Deep runs.` | — |
+| Attach run | `Not run` | `Not run: needs a trusted workspace` | `The audit runs pnpm audit --json in the project folder. Attached runs never execute project commands.` | — |
+| Failed | `Did not complete` | `Did not complete: the registry did not answer within 30 s` | `pnpm audit --json exited with code 1 (ETIMEDOUT <registry>). No result was used.` | — |
+
+Icon tiles: package icon on bg-3 / text-2 (no consent), warn triangle on `warn` 14 % (registry changed, failed), dash on bg-3 / text-3 (Quick, attach). The package manager name follows the project (`npm audit --json` for npm).
+
+### Dependency audit consent dialog
+
+- **Shell and title**: the Dialog shell is 600 px wide with a 40 px warn icon tile (package glyph; a triangle for the changed variant). Title 18/24, lead 14/22 in text-2. No acknowledgement checkbox. Footer on bg-0 holds only the buttons, right-aligned: secondary decline, then primary allow, whose label names the registry host.
+- **Opens from**: the Settings › Projects `Dependency audit` switch when it is turned on, the audit block's action, and (changed variant) when the registry resolved before an audit differs from the stored origin. It never opens for Quick runs, attach runs or untrusted workspaces.
+- **First ask**:
+  - Title `Allow dependency audit for <project>?`
+  - Lead `Standard and Deep runs can check your dependencies for known advisories. pnpm asks the package registry, so your dependency list leaves this machine.`
+  - Origin box (bg-0, line-2 border, mono 14): `https://registry.npmjs.org`, with the resolution source on the right (`pnpm default · no .npmrc override` or `from .npmrc`).
+  - Buttons: `Not now` / `Allow audit via registry.npmjs.org`.
+- **Registry changed** (non-blocking; the run continues and its audit is reported as not run):
+  - Title `The package registry changed`
+  - Lead `Your consent covers one registry origin. Before this run's audit Verdict resolved a different one, so it skipped the audit and is asking again. The rest of the run carries on.`
+  - Comparison grid: `You allowed` (mono text-2 origin, date) above `Now resolved` (mono 14 origin, then `from .npmrc line 1 · registry=…`).
+  - Buttons: `Keep audit off` / `Allow audit via <new host>`.
+- **What is sent** (bg-2 section `What pnpm sends on each audit`, chevron list, 14/22):
+  - `Names and versions of the 1,284 packages in pnpm-lock.yaml`, with a ghost `Preview list` / `Hide list` toggle (`aria-expanded`) that reveals a two-column mono list of the first 8 packages and `and 1,276 more, with dev and production dependencies alike`.
+  - `The registry credentials configured in .npmrc, if any. The package manager sends them with the request.`
+- **Notes** (13/20, text-3, 16 px icons):
+  - shield: `Source code, environment variables, test results and findings stay on this machine.`
+  - lock: `Stored for <project> and this exact registry origin. Verdict resolves the registry before every audit; if it changes, the audit is skipped and you are asked again. Turn it off any time in Settings › Projects.`
+  - clock: `Runs only in Standard and Deep runs of a trusted workspace, as the fixed command pnpm audit --json. Without consent the audit is reported as not run and never lowers the score.`
+- **Settings › Projects row**:
+  - Project name with a `Trusted` chip and the package manager version.
+  - `Dependency audit` with a `role="switch"` 36×20 switch (on = accent track, on-accent knob).
+  - A status line: `On · allowed for <origin>` (passed, check), `Consent no longer matches · asked again before the next audit` (warn, triangle) or `Off · nothing is sent` (text-3, dash).
+  - Then `Registry now`, `Resolved` (`before each audit from .npmrc and pnpm config`) and `Command`.
+  - Turning the switch off revokes the consent at once; turning it on opens the dialog.
+
+### Health panel with security
+
+- **Rows**: four SubScoreRows in this order: Functional, Stability, Accessibility, Security (322 px column, 4 px bar, band colours as before). The security bar uses the same bands (≥85 / 60–84 / <60).
+- **Security notes when scored**: `Penalty 0.67 from 5 counted findings` (text-2), `Not counted: 2 unverified, 1 rejected` (text-3), and, when the audit did not run, `Dependency audit not run · no consent` (dash, text-3).
+- **Not scored** (value `n/a` in text-3, no bar, never 100):
+
+| Case | Value | Notes |
+|---|---|---|
+| Scan in progress | `scanning` | accent 55 % progress bar; `Scanning · 142 of 214 files` with the pulsing dot; `Joins the score when the scan completes` |
+| Quick mode | `n/a` | `Not part of Quick mode` |
+| Scanner did not complete | `n/a` | warn triangle + `Scanner did not complete: <reason>` (for example `its 1:30 share of the budget ran out at 171 of 214 files`, or the error); `The 4 findings it reported are listed, not scored` |
+
+- **ScoreBreakdown disclosure**: ghost button `How this score is built` (chevron rotates 90°, `aria-expanded`), revealed with the Presence enter.
+  - With security scored, a bg-2 card `Security penalty` lists `1 critical × 0.40 0.40`, `1 high × 0.20`, `1 medium × 0.05`, `2 low × 0.01`, then `Security = 1 − penalty   1 − 0.67 = 0.33` and `Each rule and target counts once. Unverified and rejected findings, and a skipped dependency audit, add nothing. The penalty is capped at 1.`
+  - When security is n/a, one sentence states why and that the other weights are divided by 0.80.
+    - Quick: `Quick mode has no scanner, so security is n/a and adds nothing. Its 0.20 weight is dropped and the other three are divided by 0.80.`
+    - Incomplete: `A partial scan could miss findings, so it is not scored. Security is n/a and overall uses the other three, divided by 0.80. The next complete scan scores again.`
+- **WeightsBar**: label `Weights in overall` with `overall 0.75` in mono on the right. Four segments, `flex-grow` = base weight (0.40 / 0.25 / 0.15 / 0.20), each a 10 px track filled to its sub-score in its band colour, labelled with the name and effective weight in mono. An n/a segment keeps its width as a dashed line-2 outline labelled `n/a`, and the others show re-normalised weights (0.50 / 0.31 / 0.19).
+
+### Motion used in Phase 5
+
+All values come from the motion tokens above.
+
+| Element | Tokens |
+|---|---|
+| Buttons, chips, rows | press `--motion-press-scale` over `--duration-press`, `--ease-out`; hover colour over `--duration-hover` |
+| Finding detail and audit block swaps | ViewTransition (`--duration-view-enter`, `--motion-rise`, `--motion-blur`), keyed by finding id or audit state |
+| Consent dialog | Presence enter/exit (`--duration-enter` / `--duration-exit`, `--motion-enter-scale`) with the scrim fading in step |
+| Package preview, score breakdown | Presence enter |
+| Disclosure chevron and switch knob | transform over `--duration-state` with `--ease-out` |
+| Filter chips and switch track | colour over `--duration-state` |
+| Sub-score and weight bars | `scaleX` from 0 over 480 ms `--ease-out` on first show |
+| Scanning dot | `animate-pulse-soft` |
+
+Reduced motion keeps colour changes. Press becomes opacity 0.85, swaps and Presence become opacity-only, bars appear at rest, and the pulse is off.
