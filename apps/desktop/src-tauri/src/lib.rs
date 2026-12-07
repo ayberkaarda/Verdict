@@ -8,6 +8,7 @@ pub mod allowlist;
 pub mod caller;
 pub mod engine_call;
 pub mod ndjson;
+pub mod probe_confirm;
 pub mod process;
 pub mod redact;
 pub mod rpc;
@@ -23,12 +24,15 @@ use std::sync::Arc;
 use serde_json::Value;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewWindowBuilder};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::sync::oneshot;
 
 use crate::allowlist::Allowlist;
 use crate::caller::{AllowedOrigins, MAIN_LABEL};
 use crate::engine_call::{Caller, Dispatcher, EngineCallError, ErrorCode, FolderPicker};
+use crate::probe_confirm::{
+    AUTHORISE, CANCEL, ConfirmationGate, ProbeConfirmer, ProbePrompt, TITLE,
+};
 use crate::rpc::Notification;
 use crate::shell_local::PickFolderParams;
 use crate::supervisor::{
@@ -92,7 +96,7 @@ pub fn permission_response(kind: &PermissionKind) -> PermissionResponse {
     PermissionResponse::Deny
 }
 
-type ShellDispatcher = Dispatcher<Arc<Supervisor>, DialogPicker>;
+type ShellDispatcher = Dispatcher<Arc<Supervisor>, DialogPicker, DialogConfirmer>;
 
 /// The renderer's only command.
 #[tauri::command]
@@ -161,6 +165,39 @@ impl FolderPicker for DialogPicker {
     }
 }
 
+/// The native probe confirmation (SPEC §4.3): a modal message dialog owned by the main window,
+/// drawn by the OS outside the webview, so the renderer can neither click nor alter it. Only its
+/// "Authorise" button confirms; Cancel, Escape or closing it does not.
+struct DialogConfirmer(AppHandle);
+
+impl ProbeConfirmer for DialogConfirmer {
+    async fn confirm(&self, prompt: ProbePrompt) -> Result<bool, EngineCallError> {
+        let (sender, receiver) = oneshot::channel();
+        let mut dialog = self
+            .0
+            .dialog()
+            .message(prompt.message())
+            .title(TITLE)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                AUTHORISE.to_owned(),
+                CANCEL.to_owned(),
+            ));
+        if let Some(window) = self.0.get_webview_window(MAIN_LABEL) {
+            dialog = dialog.parent(&window);
+        }
+        dialog.show(move |authorised| {
+            let _ = sender.send(authorised);
+        });
+        receiver.await.map_err(|_| {
+            EngineCallError::new(
+                ErrorCode::ShellError,
+                "the probe confirmation closed unexpectedly",
+            )
+        })
+    }
+}
+
 fn allowed_origins(app: &AppHandle) -> AllowedOrigins {
     match &app.config().build.dev_url {
         Some(dev_url) if tauri::is_dev() => AllowedOrigins::dev_server(dev_url),
@@ -209,6 +246,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         origins: origins.clone(),
         forwarder: supervisor.clone(),
         picker: DialogPicker(handle.clone()),
+        confirmer: DialogConfirmer(handle.clone()),
+        confirmations: ConfirmationGate::default(),
     });
 
     let window_config = app
