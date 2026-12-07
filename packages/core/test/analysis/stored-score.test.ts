@@ -158,4 +158,34 @@ describe('computeStoredRunScore', () => {
     expect(storedScoreInput(seeded.db, seeded.run2)?.security).toBeUndefined();
     expect(computeStoredRunScore(seeded.db, seeded.run2)).toEqual(quick);
   });
+
+  it('keeps a historical Standard run stored without a breakdown on the three weights', async () => {
+    seeded = await seedHistory();
+    const quick = computeStoredRunScore(seeded.db, seeded.run2);
+    expect(quick?.breakdown?.baseWeights.security).toBeNull();
+    const legacy: Record<string, unknown> = { ...quick };
+    delete legacy['breakdown'];
+    seeded.db.sqlite
+      .prepare("update runs set mode = 'standard', score_json = ? where id = ?")
+      .run(JSON.stringify(legacy), seeded.run2);
+    expect(storedScoreInput(seeded.db, seeded.run2)?.security).toBeUndefined();
+    expect(computeStoredRunScore(seeded.db, seeded.run2)).toEqual(quick);
+  });
+
+  it('stores the counted security entries the reload reproduces', async () => {
+    seeded = await seedHistory();
+    insertSecurity(seeded, 'f1', { ruleId: 'a', target: 'src/a.ts', severity: 'critical' });
+    insertSecurity(seeded, 'f2', { ruleId: 'a', target: 'src/a.ts', severity: 'critical' });
+    seeded.db.sqlite
+      .prepare("update runs set mode = 'standard', scanner_json = ? where id = ?")
+      .run(JSON.stringify(SCANNER), seeded.run2);
+    const score = computeStoredRunScore(seeded.db, seeded.run2);
+    expect(score?.breakdown?.security).toEqual({
+      completed: true,
+      penalty: 0.4,
+      counted: [{ ruleId: 'a', target: 'src/a.ts', severity: 'critical', penalty: 0.4 }],
+      partial: false,
+      unverifiedHigh: 0,
+    });
+  });
 });

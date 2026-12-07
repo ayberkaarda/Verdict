@@ -18,6 +18,16 @@ import {
   type ScoreSecurityInput,
 } from './scorer.js';
 
+/** The stored score equals the computed one; a score stored without a breakdown (older runs) is
+ * compared on its sub-scores and notes only. */
+function sameSubScores(computed: HealthScore, stored: unknown): boolean {
+  if (typeof stored !== 'object' || stored === null || Array.isArray(stored)) return false;
+  if ('breakdown' in stored) return isDeepStrictEqual(computed, stored);
+  const plain: Record<string, unknown> = { ...computed };
+  delete plain['breakdown'];
+  return isDeepStrictEqual(plain, stored);
+}
+
 /** Rebuilds the scorer input of a stored run; `null` for an unknown run. */
 export function storedScoreInput(db: DatabaseService, runId: string): ScoreInput | null {
   const runRow = db.db.select().from(runs).where(eq(runs.id, runId)).get();
@@ -68,7 +78,7 @@ export function storedScoreInput(db: DatabaseService, runId: string): ScoreInput
     security = undefined;
   } else if (run.scanner !== undefined && run.scanner !== null) {
     security = securityScoreInput(stored, run.scanner);
-  } else if (run.score !== null && isDeepStrictEqual(computeHealthScore(base), run.score)) {
+  } else if (run.score !== null && sameSubScores(computeHealthScore(base), run.score)) {
     // Compatibility: a Standard or Deep run stored before the scanner existed has a score the
     // three-weight formula reproduces exactly; it keeps that behaviour.
     security = undefined;
