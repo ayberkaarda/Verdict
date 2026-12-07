@@ -137,3 +137,54 @@ describe('scanner fields in history', () => {
     expect(JSON.stringify(items)).not.toContain('GHSA-1');
   });
 });
+
+describe('probe findings in history', () => {
+  it('returns the probe summary and shows probe evidence under an origin grant', async () => {
+    const probes = {
+      status: 'completed' as const,
+      origins: [{ origin: ORIGIN, status: 'managed' as const }],
+      probes: [
+        { id: 'open_redirect' as const, status: 'completed' as const, requests: 2, findings: 1 },
+      ],
+      requests: 2,
+    };
+    seeded.db.sqlite
+      .prepare('update runs set scanner_json = ? where id = ?')
+      .run(JSON.stringify({ ...SCANNER, probes }), seeded.run2);
+    seeded.db.sqlite
+      .prepare(
+        `insert into findings (id, run_id, source, severity, confidence, category, title,
+          observations_json, hypothesis, recommendation, reproduction_steps_json, patch_status,
+          files_json, critic_json, group_key, rule_id, target, verification)
+         values ('f-probe', ?, 'probe', 'high', 1, 'security', 'Open CORS',
+          '[{"text":"Origin echoed","evidenceIds":["ev-probe"]}]', 'h', 'r', '[]', 'none', '[]',
+          '{}', 'g-probe', 'probe.cors', ?, 'deterministic')`,
+      )
+      .run(seeded.run2, `${ORIGIN}/api`);
+    seeded.db.sqlite
+      .prepare(
+        `insert into evidence (id, run_id, owner_kind, owner_id, kind, path_or_json)
+         values ('ev-probe', ?, 'finding', 'f-probe', 'http_response', '{}')`,
+      )
+      .run(seeded.run2);
+    const detail = await handlers['engine.runs.get']({ runId: seeded.run2 });
+    expect(detail?.scanner?.probes).toEqual(probes);
+
+    seeded.db.sqlite
+      .prepare('update runs set target_json = ?, origins_json = ? where id = ?')
+      .run(
+        JSON.stringify({ kind: 'attach', url: `${ORIGIN}/` }),
+        JSON.stringify([ORIGIN]),
+        seeded.run2,
+      );
+    const scope = new GrantScope({
+      db: seeded.db,
+      history: handlers,
+      grants: () => ({ roots: [], origins: [ORIGIN] }),
+    });
+    const probe = (await scope.findings(seeded.run2))?.find((f) => f.id === 'f-probe');
+    expect(probe?.ruleId).toBe('probe.cors');
+    expect(probe?.observations.flatMap((o) => o.evidenceIds)).toEqual(['ev-probe']);
+    expect(probe?.title).not.toContain('CORS');
+  });
+});
