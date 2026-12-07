@@ -23,6 +23,9 @@ import { AppLauncher, type HealthCheck } from '../process/app-launcher.js';
 import { createProcessTable } from '../process/process-table.js';
 import type { OutputLine } from '../process/ring-buffer.js';
 import type { ProcessTable } from '../process/types.js';
+import { createProbeClientFactory } from '../probes/browser.js';
+import { runProbes } from '../probes/index.js';
+import { createProbeScope } from '../probes/scope.js';
 import { planLaunch } from '../project/launch-planner.js';
 import { analyzeProject } from '../project/project-analyzer.js';
 import type { LaunchPlan } from '../project/types.js';
@@ -30,8 +33,10 @@ import { runDependencyAudit } from '../scanner/audit/index.js';
 import { runSast } from '../scanner/sast/index.js';
 import type { AuditConsentCheck, AuditSpawn, ScannerStage } from '../scanner/types.js';
 import type { Redactor } from '../security/redactor.js';
+import { ENGINE_VERSION } from '../version.js';
 import { playwrightBrowserStage, type BrowserPool, type BrowserStage } from './browser-stage.js';
 import type { LlmStage } from './llm-stage.js';
+import type { ProbeStageFactory } from './probe-run.js';
 import { lookupHost, readDotEnvSecrets } from './run-helpers.js';
 
 export interface DiscoveryInput {
@@ -168,6 +173,11 @@ export interface RunStages {
    * (no SCANNING phase, no security sub-score), exactly as before Phase 5.
    */
   readonly scanner?: ScannerStage;
+  /**
+   * Active security probes (SPEC §9.7). Without it, Deep runs do not probe (no PROBING phase, no
+   * probe summary), exactly as before Phase 6.
+   */
+  readonly probes?: ProbeStageFactory;
 }
 
 /** What the dependency audit of the default stages is bound to (SPEC §4.4, §11.3). */
@@ -199,7 +209,16 @@ export interface DefaultStagesOptions {
   readonly auth?: AuthStage;
   /** The dependency audit's consents and spawn; the SAST walk is always wired. */
   readonly scanner?: ScannerStageOptions;
+  /** Replaces the probe stage (tests); default: the real scope, clients and runner. */
+  readonly probes?: ProbeStageFactory;
 }
+
+/** The PROBING stage over the probe scope, the policed probe clients and `runProbes`. */
+export const createProbeStage: ProbeStageFactory = ({ pool }) => ({
+  createScope: createProbeScope,
+  createClients: createProbeClientFactory({ pool, engineVersion: ENGINE_VERSION }),
+  run: (input) => runProbes(input),
+});
 
 /** No project may be audited: the audit reports why it would not run and spawns nothing. */
 const NO_AUDIT_CONSENTS: AuditConsentCheck = {
@@ -243,6 +262,7 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
       ...(options.env === undefined ? {} : { env: options.env }),
       ...(options.platform === undefined ? {} : { platform: options.platform }),
     }),
+    probes: options.probes ?? createProbeStage,
 
     async discover({ paths }) {
       const previous = cachedFingerprint(db, paths.root);
