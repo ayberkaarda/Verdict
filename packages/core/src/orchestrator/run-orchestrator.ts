@@ -613,6 +613,8 @@ class RunExecution {
   private readonly diagnosis: string[] = [];
   private score: HealthScore | null = null;
   private launchPlan: LaunchPlan | null = null;
+  /** Where the crawl started; the logged-in crawl for the probes starts there too. */
+  private entryUrl: string | undefined;
   /** Loopback attach host names pinned to their verified address for the browser. */
   private hostPins: Readonly<Record<string, string>> | undefined;
   /** The LLM part of the run; undefined for LLM-free runs. */
@@ -643,6 +645,8 @@ class RunExecution {
   /** Requested and final URLs of crawled pages: where generated `goto` steps may go. */
   private readonly pageUrls: string[] = [];
   private frameworks: readonly string[] = [];
+  /** Non-loopback upstreams of planned services' dev-server proxies, by service name. */
+  private proxyUpstreams: Readonly<Record<string, readonly string[]>> = {};
   /** Regression memory: kept specs, revisions, fingerprints and pending heals (SPEC §6). */
   private readonly specStore: SpecStore;
   /** Kept specs of the project, for the generator and validator (SPEC §3.4). */
@@ -900,6 +904,7 @@ class RunExecution {
       // The OriginSet is final: attached and reused origins are asked about now, while the tests
       // run, so the answer can arrive before PROBING.
       this.probeOriginsFinal();
+      this.entryUrl = entryUrl;
       this.work.throwIfAborted();
       await this.crawlAndRun(entryUrl);
       await this.checkVisual();
@@ -920,6 +925,7 @@ class RunExecution {
     const attached: string[] = [];
     const managed: string[] = [];
     const reused: string[] = [];
+    const proxied: { origin: string; upstreams: readonly string[] }[] = [];
     const attach = this.init.preflight.attach;
     if (attach !== undefined) {
       const origin = normaliseOrigin(attach.origin);
@@ -934,6 +940,8 @@ class RunExecution {
         continue;
       }
       if (!this.origins.has(origin) || attached.includes(origin)) continue;
+      const upstreams = this.proxyUpstreams[service.name];
+      if (upstreams !== undefined && upstreams.length > 0) proxied.push({ origin, upstreams });
       // Only a service this run launched from the trusted workspace is probed without asking.
       if (this.init.target.kind === 'managed' && service.status === 'up') {
         if (!managed.includes(origin)) managed.push(origin);
@@ -946,6 +954,7 @@ class RunExecution {
       managed,
       attached,
       reused,
+      proxied,
       hostPins: this.hostPins ?? {},
       // PROBING starts at the latest when only the scan and probe reserves are left.
       answerByMs: Math.max(
@@ -965,6 +974,20 @@ class RunExecution {
     const probes = this.probes;
     if (probes?.active !== true) return;
     this.work.throwIfAborted();
+    // Every decision is final before PROBING is announced: a managed listener the run no longer
+    // owns is asked about like a reused service, open questions get their grace, and whatever is
+    // still open is withdrawn. An answer after the phase event is not accepted.
+    const app = this.app;
+    await probes.prepare({
+      appStarted,
+      ...(app?.ownsListener === undefined
+        ? {}
+        : {
+            ownsListener: (origin: string) => app.ownsListener?.(origin) ?? Promise.resolve(false),
+          }),
+    });
+    this.work.throwIfAborted();
+    const started = this.init.now();
     this.enterPhase('probing');
     const auth = this.init.orchestrator.stages.auth;
     const baseUrl = this.execution?.baseUrl;
@@ -988,6 +1011,15 @@ class RunExecution {
         };
       }
     }
+    // Logout controls and links to the user's own records appear only after login: the app is
+    // crawled once more, logged in, for them (same limits, nothing filled in or submitted).
+    if (auth !== undefined && loginSpec !== null && hasCredentials && probes.hasEligible()) {
+      await this.captureAuthenticatedSurface(
+        auth,
+        loginSpec,
+        Math.min(this.budgets.crawlMs, Math.floor(this.budgets.probeMs / 3)),
+      );
+    }
     const surface: ProbeSurface = {
       origins: [...this.origins.list()],
       pages: [...this.surface.pages],
@@ -1001,7 +1033,10 @@ class RunExecution {
     await probes.probe({
       surface,
       appStarted,
-      phaseMs: Math.min(this.budgets.probeMs, this.remainingMs()),
+      phaseMs: Math.max(
+        0,
+        Math.min(this.budgets.probeMs - (this.init.now() - started), this.remainingMs()),
+      ),
       loginSpec,
       credentials,
       // The pool is closed only at teardown, after PROBING.
@@ -1043,20 +1078,72 @@ class RunExecution {
   }
 
   /** Keeps what the crawl captured of a page for the probes (already redacted). */
-  private captureProbeSurface(page: CrawledPage): void {
+  private captureProbeSurface(page: CrawledPage, authenticated = false): void {
     if (this.probes?.active !== true) return;
     const { surface } = this;
     if (surface.pages.length >= MAX_SURFACE_PAGES) return;
-    surface.pages.push({
-      url: page.url,
-      status: page.status,
-      title: page.title,
-      // The crawl runs without the tests' login.
-      authenticated: false,
-    });
+    surface.pages.push({ url: page.url, status: page.status, title: page.title, authenticated });
     surface.forms.push(...(page.forms ?? []));
     surface.queryLinks.push(...(page.queryLinks ?? []));
     surface.sessionLinks.push(...(page.sessionLinks ?? []));
+  }
+
+  /**
+   * Crawls the app logged in (the tests' login, or one made now), within `budgetMs`, and keeps
+   * only what the probes need of each page: its forms (input names, never values), query links
+   * and the session-ending links the crawl does not follow. The pages are not recorded or tested.
+   */
+  private async captureAuthenticatedSurface(
+    stage: AuthStage,
+    loginSpec: LoginSpec,
+    budgetMs: number,
+  ): Promise<void> {
+    const pool = this.pool;
+    const execution = this.execution;
+    const entryUrl = this.entryUrl;
+    if (pool === undefined || execution === undefined || entryUrl === undefined) return;
+    const signal = this.phaseSignal(budgetMs);
+    let state = this.auth.status === 'ok' ? this.auth.storageState : undefined;
+    if (state === undefined) {
+      const outcome = await this.login(stage, pool, loginSpec, signal, 'the security probes');
+      if (outcome.status !== 'ok') return;
+      state = outcome.storageState;
+    }
+    if (typeof state !== 'string') {
+      // The crawler takes a saved state only; session-only credentials leave nothing on disk.
+      this.log(
+        'info',
+        'the logged-in pages were not crawled for the security probes: the login state is kept in memory only',
+      );
+      return;
+    }
+    let pages = 0;
+    try {
+      await raceAbort(
+        this.init.orchestrator.stages.browser.crawl(pool, {
+          startUrl: entryUrl,
+          originSet: this.origins,
+          maxDepth: CRAWL_MAX_DEPTH,
+          maxPages: CRAWL_MAX_PAGES,
+          evidence: execution.evidence.scope('probe-surface'),
+          redactor: this.redactor,
+          signal,
+          storageState: state,
+          captureSurface: true,
+          onPage: (page) => {
+            pages += 1;
+            this.captureProbeSurface(redactDeep(page, this.redactor), true);
+          },
+        }),
+        signal,
+      );
+    } catch (error) {
+      if (this.work.aborted) throw error;
+      if (!signal.aborted) {
+        this.log('warn', `the logged-in crawl for the security probes failed: ${message(error)}`);
+      }
+    }
+    this.log('info', `${String(pages)} logged-in page(s) crawled for the security probes`);
   }
 
   // ---------------------------------------------------------------- scanning
@@ -1095,6 +1182,7 @@ class RunExecution {
       this.projectName = result.projectName;
       this.routes = result.routes;
       this.frameworks = result.frameworks ?? [];
+      this.proxyUpstreams = result.proxyUpstreams ?? {};
       if (result.cacheHit) this.cacheHits += 1;
       else this.cacheMisses += 1;
       this.init.store.updateProject(this.init.projectId, {
@@ -1748,6 +1836,7 @@ class RunExecution {
     pool: BrowserPool,
     loginSpec: LoginSpec,
     signal: AbortSignal,
+    purpose = 'the tests that require authentication',
   ): Promise<AuthState> {
     const credentials: TestCredentialSource = {
       load: () => this.loadCredentials(stage),
@@ -1773,7 +1862,7 @@ class RunExecution {
       result = { status: 'failed', message: message(error) };
     }
     if (result.status === 'ok') {
-      this.log('info', 'logged in once for the tests that require authentication');
+      this.log('info', `logged in once for ${purpose}`);
       return { status: 'ok', storageState: result.storageState };
     }
     if (result.status === 'skipped') return { status: 'skip', reason: NO_CREDENTIALS };
