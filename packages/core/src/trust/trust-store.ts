@@ -6,10 +6,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { LaunchPreview, WorkspaceTrustState, WorkspaceTrustStatus } from '@verdict/shared';
+import { DbSettingsStore } from '../ai/profiles/settings-store.js';
 import type { DatabaseService } from '../db/database.js';
 import { settings, workspaceTrust } from '../db/schema.js';
 import type { WorkspaceTrustCheck } from '../policy/command-policy.js';
 import { PathPolicy } from '../policy/path-policy.js';
+import { AuditConsentStore } from '../scanner/audit/consent.js';
 import { readWorkspaceSnapshot, type WorkspaceSnapshot } from './workspace-snapshot.js';
 
 export type WorkspaceTrustRecord = typeof workspaceTrust.$inferSelect;
@@ -157,6 +159,27 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
       ),
     };
     this.db.transaction((tx) => {
+      const previous = tx
+        .select()
+        .from(workspaceTrust)
+        .where(
+          and(
+            eq(workspaceTrust.canonicalPath, snapshot.canonicalPath),
+            isNull(workspaceTrust.revokedAt),
+          ),
+        )
+        .orderBy(desc(workspaceTrust.trustedAt))
+        .get();
+      // A stored audit consent belongs to the project that was trusted at this path: a re-grant
+      // whose scripts and lockfile both changed is most likely another project placed at the same
+      // path, and the consent does not carry over. (Revoking trust drops it as well.)
+      if (
+        previous !== undefined &&
+        previous.scriptsHash !== snapshot.scriptsHash &&
+        previous.lockfileHash !== snapshot.lockfileHash
+      ) {
+        new AuditConsentStore(new DbSettingsStore(this.db)).revoke(snapshot.canonicalPath);
+      }
       tx.update(workspaceTrust)
         .set({ revokedAt: now })
         .where(
@@ -189,16 +212,19 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
   /** Revokes every active grant for the folder. Returns whether one existed. */
   async revoke(root: string): Promise<boolean> {
     const paths = await PathPolicy.create(root);
-    const result = this.db.db
-      .update(workspaceTrust)
-      .set({ revokedAt: this.now() })
-      .where(and(eq(workspaceTrust.canonicalPath, paths.root), isNull(workspaceTrust.revokedAt)))
-      .run();
-    this.db.db
-      .delete(settings)
-      .where(eq(settings.key, SCRIPT_DIGESTS_PREFIX + paths.root))
-      .run();
-    return result.changes > 0;
+    return this.db.transaction((tx) => {
+      const result = tx
+        .update(workspaceTrust)
+        .set({ revokedAt: this.now() })
+        .where(and(eq(workspaceTrust.canonicalPath, paths.root), isNull(workspaceTrust.revokedAt)))
+        .run();
+      tx.delete(settings)
+        .where(eq(settings.key, SCRIPT_DIGESTS_PREFIX + paths.root))
+        .run();
+      // The settings store uses the same connection and participates in this transaction.
+      new AuditConsentStore(new DbSettingsStore(this.db)).revoke(paths.root);
+      return result.changes > 0;
+    });
   }
 
   /** CommandPolicy's check: trusted and unchanged since the grant. */
