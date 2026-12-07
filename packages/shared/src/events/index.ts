@@ -5,6 +5,7 @@ import {
   OpenApiApprovalRequestSchema,
   RunTargetSchema,
   ScannerSummarySchema,
+  ScoreBreakdownSchema,
   securityKeys,
   type ContractRunModeSchema,
 } from '../contract/methods.js';
@@ -61,6 +62,8 @@ export const HealthScoreSchema = z.object({
   a11y: Score,
   security: Score,
   notes: z.array(z.string()),
+  /** How the scorer arrived at its numbers; absent on scores stored before it was reported. */
+  breakdown: ScoreBreakdownSchema.optional(),
 });
 export type HealthScore = z.infer<typeof HealthScoreSchema>;
 

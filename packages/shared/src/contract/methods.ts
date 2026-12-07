@@ -269,6 +269,46 @@ const HistoryCount = z.int().nonnegative();
 const HistoryEpoch = z.int().nonnegative();
 const SubScore = z.number().min(0).max(1).nullable();
 
+const ScoreWeight = z.number().min(0).max(1).nullable();
+
+/** Weight per sub-score; `null` where the sub-score took no part in the overall score. */
+export const ScoreWeightsSchema = z.object({
+  functional: ScoreWeight,
+  stability: ScoreWeight,
+  a11y: ScoreWeight,
+  security: ScoreWeight,
+});
+
+/** One security finding the scorer charged: once per (ruleId, target), after filtering. */
+export const CountedSecurityFindingSchema = z.object({
+  ruleId: z.string(),
+  target: z.string(),
+  severity: ContractSeveritySchema,
+  penalty: z.number().min(0).max(1),
+});
+
+/** The security part of the breakdown, present when scanning was part of the run. */
+export const SecurityBreakdownSchema = z.object({
+  /** The scanner finished; otherwise nothing is counted and the sub-score is n/a. */
+  completed: z.boolean(),
+  /** The penalty applied, capped at 1: the security sub-score is `1 - penalty` when completed. */
+  penalty: z.number().min(0).max(1),
+  counted: z.array(CountedSecurityFindingSchema),
+  /** High or critical findings stayed unverified: the sub-score may be better than the truth. */
+  partial: z.boolean(),
+  /** Unique (ruleId, target) pairs of unverified high or critical security findings. */
+  unverifiedHigh: z.int().nonnegative(),
+});
+
+/** How the scorer arrived at its numbers; front ends display it and never recompute it. */
+export const ScoreBreakdownSchema = z.object({
+  /** The formula's weights before renormalisation (three weights without scanning, else four). */
+  baseWeights: ScoreWeightsSchema,
+  /** The weights actually used, renormalised over the available sub-scores; all `null` when n/a. */
+  weights: ScoreWeightsSchema,
+  security: SecurityBreakdownSchema.optional(),
+});
+
 /** The stored health score (SPEC §7); `null` sub-scores are n/a. */
 export const RunScoreSchema = z.object({
   overall: SubScore,
@@ -277,6 +317,8 @@ export const RunScoreSchema = z.object({
   a11y: SubScore,
   security: SubScore,
   notes: z.array(z.string()),
+  /** The scorer's breakdown; absent on scores stored before it was reported. */
+  breakdown: ScoreBreakdownSchema.optional(),
 });
 
 /** What a run tested, without local paths: an attach run names its URL. */

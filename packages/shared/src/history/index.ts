@@ -44,6 +44,10 @@ import type {
   RunScoreSchema,
   RunTargetInfoSchema,
   RunTestCountsSchema,
+  ScoreBreakdownSchema,
+  ScoreWeightsSchema,
+  CountedSecurityFindingSchema,
+  SecurityBreakdownSchema,
 } from '../contract/methods.js';
 import type {
   AuditNotRunReason,
@@ -102,6 +106,10 @@ export type HistoryEnumsAgree = [
 ];
 
 export type RunScore = z.infer<typeof RunScoreSchema>;
+export type ScoreBreakdown = z.infer<typeof ScoreBreakdownSchema>;
+export type ScoreWeights = z.infer<typeof ScoreWeightsSchema>;
+export type CountedSecurityFinding = z.infer<typeof CountedSecurityFindingSchema>;
+export type SecurityBreakdown = z.infer<typeof SecurityBreakdownSchema>;
 export type RunTargetInfo = z.infer<typeof RunTargetInfoSchema>;
 export type RunTestCounts = z.infer<typeof RunTestCountsSchema>;
 export type FindingCounts = z.infer<typeof FindingCountsSchema>;
