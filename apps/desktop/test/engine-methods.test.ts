@@ -40,6 +40,17 @@ describe('renderer engine calls', () => {
     );
   });
 
+  it('calls the dependency audit methods the consent dialog and Settings use', () => {
+    expect(calledMethods()).toEqual(
+      expect.arrayContaining([
+        'engine.audit.status',
+        'engine.audit.consent.grant',
+        'engine.audit.consent.revoke',
+        'engine.audit.consents.list',
+      ]),
+    );
+  });
+
   it('lets the renderer reach the dependency audit methods', () => {
     const renderer = new Set(
       allowlist.filter((entry) => entry.exposure === 'renderer').map((entry) => entry.name),

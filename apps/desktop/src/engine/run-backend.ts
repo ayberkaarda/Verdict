@@ -1,3 +1,4 @@
+import type { AuditConsentInfo, AuditStatus } from './audit-types';
 import { engineCall, engineCallUnchecked, onEngineEvent } from './client';
 import {
   type RunEventEnvelope,
@@ -39,6 +40,20 @@ export interface RunBackend {
     origin: string,
     operations: readonly string[] | null,
   ): Promise<boolean>;
+  /**
+   * The dependency audit of a project folder (SPEC §4.4, §11.3): package manager, lockfile, the
+   * registry it would contact and whether that exact origin is consented. Contacts nothing.
+   */
+  auditStatus(path: string): Promise<AuditStatus>;
+  /**
+   * Records consent for the registry origin the dialog showed. Returns the fresh status: not
+   * `consented` when the folder or its registry changed since the dialog was built.
+   */
+  grantAudit(shown: AuditStatus): Promise<AuditStatus>;
+  /** Forgets the folder's audit consent; resolves whether one was stored. */
+  revokeAudit(path: string): Promise<boolean>;
+  /** Every stored audit consent, for Settings. */
+  listAuditConsents(): Promise<AuditConsentInfo[]>;
   /** Subscribes to run events of every run; returns the unsubscribe function. */
   onRunEvent(handler: (envelope: RunEventEnvelope) => void): () => void;
 }
@@ -110,6 +125,25 @@ export function createEngineBackend(): RunBackend {
         operations: operations === null ? null : [...operations],
       });
       return accepted;
+    },
+    async auditStatus(path) {
+      return engineCall('engine.audit.status', { path });
+    },
+    async grantAudit(shown) {
+      if (shown.registry === null) {
+        throw new Error('No registry was resolved for this folder.');
+      }
+      return engineCall('engine.audit.consent.grant', {
+        path: shown.canonicalPath,
+        canonicalPath: shown.canonicalPath,
+        registryOrigin: shown.registry.origin,
+      });
+    },
+    async revokeAudit(path) {
+      return (await engineCall('engine.audit.consent.revoke', { path })).revoked;
+    },
+    async listAuditConsents() {
+      return (await engineCall('engine.audit.consents.list', {})).consents;
     },
     onRunEvent(handler) {
       let stopped = false;
