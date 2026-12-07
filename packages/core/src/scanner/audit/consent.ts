@@ -22,9 +22,29 @@ export class AuditConsentError extends Error {
   override readonly name = 'AuditConsentError';
 }
 
+/** Hosts that name "every interface" of a server, never one destination. */
+const BIND_ADDRESSES: ReadonlySet<string> = new Set(['0.0.0.0', '[::]']);
+
+/**
+ * The consent key of the exact destination `url`: `scheme://host:port` of that very host. Bind
+ * addresses (`0.0.0.0`, `[::]`), credentials and non-http(s) schemes give null, so a key never
+ * stands for a different host than the one the package manager is pointed at.
+ */
+export function destinationOrigin(url: URL): string | null {
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (url.username !== '' || url.password !== '') return null;
+  if (url.hostname === '' || BIND_ADDRESSES.has(url.hostname)) return null;
+  try {
+    const origin = normaliseOrigin(url);
+    return new URL(origin).hostname === url.hostname ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The canonical form of a registry origin a consent can name: a bare http(s) origin without
- * credentials, path, query or fragment.
+ * credentials, path, query or fragment, and not a bind address.
  */
 export function parseAuditRegistryOrigin(input: string): string {
   const text = input.trim();
@@ -36,19 +56,15 @@ export function parseAuditRegistryOrigin(input: string): string {
   if ((url.pathname !== '/' && url.pathname !== '') || url.search !== '' || url.hash !== '') {
     throw new AuditConsentError('Give the origin only (scheme://host[:port])');
   }
-  try {
-    return normaliseOrigin(url);
-  } catch (error) {
-    throw new AuditConsentError(error instanceof Error ? error.message : 'Invalid origin');
+  const origin = destinationOrigin(url);
+  if (origin === null) {
+    throw new AuditConsentError('Give one registry host (no credentials, no 0.0.0.0 or [::])');
   }
+  return origin;
 }
 
 function canonicalOrigin(origin: string): string | null {
-  try {
-    return normaliseOrigin(origin);
-  } catch {
-    return null;
-  }
+  return URL.canParse(origin) ? destinationOrigin(new URL(origin)) : null;
 }
 
 /** The consent dialog text (SPEC §11.3): who is contacted, with what, and what is ignored. */
