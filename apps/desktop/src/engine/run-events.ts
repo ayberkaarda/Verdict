@@ -22,6 +22,7 @@ import type {
   RunMode,
   RunPhase,
   ScannerSummary,
+  ScoreBreakdown,
   ServiceStatus,
   Severity,
   TestPriority,
@@ -101,7 +102,7 @@ export interface FindingSummary {
   verification?: FindingVerification | null | undefined;
 }
 
-/** Sub-scores in [0, 1], `null` meaning n/a (SPEC §7), with the scorer's notes (p0 cap). */
+/** Sub-scores in [0, 1], `null` meaning n/a (SPEC §7), with the scorer's notes and breakdown. */
 export interface HealthScore {
   overall: number | null;
   functional: number | null;
@@ -109,6 +110,8 @@ export interface HealthScore {
   a11y: number | null;
   security: number | null;
   notes: string[];
+  /** The scorer's breakdown (weights used, counted security findings); absent on older scores. */
+  breakdown?: ScoreBreakdown | undefined;
 }
 
 export type RunOutcome = 'completed' | 'cancelled' | 'failed';

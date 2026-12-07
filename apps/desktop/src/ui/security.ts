@@ -6,30 +6,26 @@ import type {
   ScannerSummary,
 } from '../engine/audit-types';
 import type { FindingInfo, Severity } from '../engine/history-types';
+import type { ScoreBreakdown, ScoreWeights } from '@verdict/shared';
 import type { FindingSummary, HealthScore, RunMode } from '../engine/run-events';
 import type { RunState } from '../engine/run-state';
-import { clock } from './format';
 import { modeInfo } from './modes';
 
 /**
- * The security side of a run (SPEC §6, §7; DESIGN.md "Phase 5"): which findings count toward the
- * security sub-score, the penalty they add, the dependency audit's state and the words the
- * screens use for them. Pure, so it is tested without a DOM.
+ * The security side of a run (SPEC §6, §7; DESIGN.md "Phase 5"): the rows of the security list,
+ * what the scorer's breakdown says each one did to the score, the dependency audit's state and
+ * the words the screens use for them. Nothing here recomputes the score: the scorer's breakdown
+ * is displayed as recorded. Pure, so it is tested without a DOM.
  */
 
-/** Verified confidence at or above this counts (SPEC §7). */
+/**
+ * The confidence bar SPEC §7 states for LLM-verified findings. Display only (the meter tick and
+ * the list's dimmed confidence): whether a finding counted comes from the scorer's breakdown.
+ */
 export const VERIFY_THRESHOLD = 0.8;
 
 /** Lines of context on each side that the analyzer model reads when it verifies a finding. */
 export const VERIFY_CONTEXT_LINES = 30;
-
-/** Penalty per counted finding (SPEC §7): security = 1 − min(1, Σ). */
-export const PENALTY: Readonly<Record<Severity, number>> = {
-  critical: 0.4,
-  high: 0.2,
-  medium: 0.05,
-  low: 0.01,
-};
 
 /** One code line of a finding's excerpt (renderer extra). */
 export interface CodeExcerpt {
@@ -52,16 +48,11 @@ export interface HeaderRow {
 
 /**
  * A stored security finding. The contract carries the finding itself; the optional fields are
- * renderer extras the preview fixture sends (the engine stores no source excerpt or header list
- * yet), and the detail panel words itself without them.
+ * evidence extras the preview fixture sends (the engine stores no source excerpt or header list
+ * yet), and the detail panel words itself without them. Verification is shown only from what the
+ * engine records: the stored confidence and the verifier's observation.
  */
 export type SecurityFindingInfo = FindingInfo & {
-  /** The scanner's own confidence before verification (stored `confidence` is the verified one). */
-  scannerConfidence?: number | undefined;
-  /** The model that verified it and how much context it read. */
-  verifiedBy?: { model: string; contextLines: number } | undefined;
-  /** The verifier's verdict sentence. */
-  rationale?: string | undefined;
   excerpt?: CodeExcerpt | undefined;
   responseHeaders?: { request: string; rows: readonly HeaderRow[] } | undefined;
   /** A suggested fix in code, shown under the recommendation. */
@@ -79,27 +70,42 @@ export const SOURCE_TAG: Readonly<Record<SecuritySource, string>> = {
   audit: 'dependency audit',
 };
 
+/**
+ * What a row did to the security sub-score, as the scorer's breakdown records it:
+ * - `charged`: the row carries its rule and target's penalty;
+ * - `covered`: its rule and target were charged once, on another row;
+ * - `not_counted`: the scorer charged nothing for it;
+ * - `unknown`: the run's score carries no breakdown (stored before it was recorded, or not yet
+ *   scored), so nothing is attributed.
+ */
+export type ScoreShare =
+  | { kind: 'charged'; penalty: number }
+  | { kind: 'covered' }
+  | { kind: 'not_counted' }
+  | { kind: 'unknown' };
+
+/** Where the run's stored findings stand: the list is complete only once `ready`. */
+export type FindingsLoad =
+  { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
+
 /** One row of the security list. */
 export interface SecurityRow {
   id: string;
   severity: Severity;
   title: string;
   ruleId: string;
+  /** The scorer's target (file path, URL or package), as stored. */
+  target: string;
   /** Path or URL, without the position. */
   path: string;
   /** `:48:7` for a file target, empty otherwise; never cut. */
   position: string;
   kind: TargetKind;
   source: SecuritySource;
-  /** The scanner's confidence, shown in the list. */
-  confidence: number;
-  /** The model's confidence, when a model verified or rejected it. */
-  verifiedConfidence: number | null;
+  /** The stored confidence (after verification, when a model verified it); null when unknown. */
+  confidence: number | null;
   verification: FindingVerification;
-  /** Lowers the security sub-score (deterministic, or LLM-verified at ≥ 0.80). */
-  counted: boolean;
-  /** What this row takes off the sub-score: 0 unless counted and first for its rule and target. */
-  impact: number;
+  share: ScoreShare;
   /** The stored finding, once loaded. */
   info?: SecurityFindingInfo | undefined;
 }
@@ -110,17 +116,6 @@ export function isSecurityFinding(finding: {
   source?: string | undefined;
 }): boolean {
   return finding.category === 'security';
-}
-
-/** Whether a finding counts toward the security sub-score (SPEC §7). */
-export function countsTowardScore(
-  verification: FindingVerification | null | undefined,
-  confidence: number,
-): boolean {
-  if (verification === 'deterministic') {
-    return true;
-  }
-  return verification === 'llm_confirmed' && confidence >= VERIFY_THRESHOLD;
 }
 
 const POSITION = /^(.*?)(:\d+(?::\d+)?)$/;
@@ -154,19 +149,24 @@ const SEVERITY_RANK: Readonly<Record<Severity, number>> = {
   low: 3,
 };
 
+type UnsharedRow = Omit<SecurityRow, 'share'>;
+
 /**
  * The run's security findings, most severe first, then in reported order. Stored findings win
  * (they carry verification, files and text); events fill in what the store has not returned yet.
- * Each rule and target counts once: only its first counted row carries the penalty.
+ * What each row did to the score comes from the scorer's breakdown in `score`: every counted rule
+ * and target is shown on the first listed row with that rule, target and severity whose
+ * verification is deterministic or LLM-confirmed, and further such rows are `covered`.
  */
 export function securityRows(
   events: readonly FindingSummary[],
   stored: readonly SecurityFindingInfo[] | undefined,
+  score: HealthScore | null = null,
 ): SecurityRow[] {
   const storedById = new Map((stored ?? []).map((finding) => [finding.id, finding]));
   const seen = new Set<string>();
-  const entries: { row: Omit<SecurityRow, 'impact'>; index: number }[] = [];
-  const add = (row: Omit<SecurityRow, 'impact'>) => {
+  const entries: { row: UnsharedRow; index: number }[] = [];
+  const add = (row: UnsharedRow) => {
     if (!seen.has(row.id)) {
       seen.add(row.id);
       entries.push({ row, index: entries.length });
@@ -186,14 +186,40 @@ export function securityRows(
   entries.sort(
     (a, b) => SEVERITY_RANK[a.row.severity] - SEVERITY_RANK[b.row.severity] || a.index - b.index,
   );
+  return attribute(
+    entries.map(({ row }) => row),
+    score?.breakdown,
+  );
+}
+
+function scoreKey(ruleId: string, target: string, severity: Severity): string {
+  return JSON.stringify([ruleId, target, severity]);
+}
+
+function attribute(
+  rows: readonly UnsharedRow[],
+  breakdown: ScoreBreakdown | undefined,
+): SecurityRow[] {
+  if (breakdown === undefined) {
+    return rows.map((row) => ({ ...row, share: { kind: 'unknown' } }));
+  }
+  const open = new Map<string, number>();
+  for (const entry of breakdown.security?.counted ?? []) {
+    open.set(scoreKey(entry.ruleId, entry.target, entry.severity), entry.penalty);
+  }
   const charged = new Set<string>();
-  return entries.map(({ row }) => {
-    const key = `${row.ruleId}\u0000${row.path}`;
-    const first = row.counted && !charged.has(key);
-    if (first) {
-      charged.add(key);
+  return rows.map((row) => {
+    const key = scoreKey(row.ruleId, row.target, row.severity);
+    const penalty = open.get(key);
+    const verified = row.verification === 'deterministic' || row.verification === 'llm_confirmed';
+    if (penalty === undefined || !verified) {
+      return { ...row, share: { kind: 'not_counted' } };
     }
-    return { ...row, impact: first ? PENALTY[row.severity] : 0 };
+    if (charged.has(key)) {
+      return { ...row, share: { kind: 'covered' } };
+    }
+    charged.add(key);
+    return { ...row, share: { kind: 'charged', penalty } };
   });
 }
 
@@ -202,72 +228,74 @@ function packageTarget(name: string, lockfile: string | undefined): string {
   return lockfile === undefined || lockfile === name ? name : `${name} · ${lockfile}`;
 }
 
-function rowOf(
-  info: SecurityFindingInfo,
-  event: FindingSummary | undefined,
-): Omit<SecurityRow, 'impact'> {
+function rowOf(info: SecurityFindingInfo, event: FindingSummary | undefined): UnsharedRow {
   const verification = info.verification ?? event?.verification ?? 'unverified';
   const ruleId = info.ruleId ?? event?.ruleId ?? 'unknown';
+  const target = info.target ?? event?.target ?? '';
   const display = info.files[0] ?? event?.location ?? info.target ?? info.pageUrl ?? '';
   const split = ruleId.startsWith('deps.')
     ? {
-        path: packageTarget(info.target ?? display, info.files[0]),
+        path: packageTarget(target === '' ? display : target, info.files[0]),
         position: '',
         kind: 'package' as const,
       }
-    : splitTarget(display === 'unknown' ? (info.target ?? '') : display);
-  const verified = verification === 'llm_confirmed' || verification === 'llm_rejected';
+    : splitTarget(display === 'unknown' ? target : display);
   return {
     id: info.id,
     severity: info.severity,
     title: info.title,
     ruleId,
+    target,
     ...split,
     source: sourceOf(ruleId, split.path),
-    confidence: verified ? (info.scannerConfidence ?? info.confidence) : info.confidence,
-    verifiedConfidence: verified ? info.confidence : null,
+    confidence: info.confidence,
     verification,
-    counted: countsTowardScore(verification, info.confidence),
     info,
   };
 }
 
-function rowFromEvent(event: FindingSummary): Omit<SecurityRow, 'impact'> {
+function rowFromEvent(event: FindingSummary): UnsharedRow {
   const verification = event.verification ?? 'unverified';
   const ruleId = event.ruleId ?? 'unknown';
-  const confidence = event.confidence ?? 1;
+  const target = event.target ?? '';
   const display =
-    event.location !== undefined && event.location !== 'unknown'
-      ? event.location
-      : (event.target ?? '');
+    event.location !== undefined && event.location !== 'unknown' ? event.location : target;
   const split = ruleId.startsWith('deps.')
-    ? { path: event.target ?? display, position: '', kind: 'package' as const }
+    ? { path: target === '' ? display : target, position: '', kind: 'package' as const }
     : splitTarget(display);
-  const verified = verification === 'llm_confirmed' || verification === 'llm_rejected';
   return {
     id: event.id,
     severity: event.severity,
     title: event.title,
     ruleId,
+    target,
     ...split,
     source: sourceOf(ruleId, split.path),
-    confidence,
-    verifiedConfidence: verified ? confidence : null,
+    confidence: event.confidence ?? null,
     verification,
-    counted: countsTowardScore(verification, confidence),
   };
 }
 
-/** The verification bucket a row falls in, for the filter chips. */
-export type StateFilter = 'any' | 'counted' | 'unverified' | 'rejected';
-export type SeverityFilter = 'all' | Severity;
-
-export function stateOf(row: SecurityRow): Exclude<StateFilter, 'any'> {
-  if (row.counted) {
-    return 'counted';
+/** Whether a row counted toward the score: true, false, or null when the run did not record it. */
+export function rowCounted(row: SecurityRow): boolean | null {
+  switch (row.share.kind) {
+    case 'charged':
+    case 'covered':
+      return true;
+    case 'not_counted':
+      return false;
+    case 'unknown':
+      return null;
   }
-  return row.verification === 'llm_rejected' ? 'rejected' : 'unverified';
 }
+
+/**
+ * The state filter. `open` (the default) lists every finding except the ones verification
+ * rejected; `rejected` is the opt-in for those. `counted` follows the scorer's breakdown;
+ * `unverified` and `rejected` follow the recorded verification state.
+ */
+export type StateFilter = 'open' | 'counted' | 'unverified' | 'rejected';
+export type SeverityFilter = 'all' | Severity;
 
 export function filterRows(
   rows: readonly SecurityRow[],
@@ -277,7 +305,7 @@ export function filterRows(
   return rows.filter(
     (row) =>
       (filter.severity === 'all' || row.severity === filter.severity) &&
-      (filter.state === 'any' || stateOf(row) === filter.state) &&
+      matchesState(row, filter.state) &&
       (query === '' ||
         row.ruleId.toLowerCase().includes(query) ||
         `${row.path}${row.position}`.toLowerCase().includes(query) ||
@@ -285,10 +313,34 @@ export function filterRows(
   );
 }
 
+function matchesState(row: SecurityRow, state: StateFilter): boolean {
+  switch (state) {
+    case 'open':
+      return row.verification !== 'llm_rejected';
+    case 'counted':
+      return rowCounted(row) === true;
+    case 'unverified':
+      return row.verification === 'unverified';
+    case 'rejected':
+      return row.verification === 'llm_rejected';
+  }
+}
+
+/** The row the detail shows: the picked one if the filters still list it, else the first listed. */
+export function resolveSelection(
+  shown: readonly SecurityRow[],
+  picked: string | null,
+): SecurityRow | null {
+  return shown.find((row) => row.id === picked) ?? shown[0] ?? null;
+}
+
 export interface SecurityCounts {
   total: number;
+  /** Every finding except the rejected ones (the default filter). */
+  open: number;
   severity: Record<Severity, number>;
-  counted: number;
+  /** Rows that counted, per the breakdown; null when the run recorded none. */
+  counted: number | null;
   unverified: number;
   rejected: number;
 }
@@ -296,51 +348,95 @@ export interface SecurityCounts {
 export function securityCounts(rows: readonly SecurityRow[]): SecurityCounts {
   const counts: SecurityCounts = {
     total: rows.length,
+    open: 0,
     severity: { critical: 0, high: 0, medium: 0, low: 0 },
     counted: 0,
     unverified: 0,
     rejected: 0,
   };
+  let unknown = false;
   for (const row of rows) {
     counts.severity[row.severity] += 1;
-    counts[stateOf(row)] += 1;
+    if (row.verification === 'llm_rejected') {
+      counts.rejected += 1;
+    } else {
+      counts.open += 1;
+    }
+    if (row.verification === 'unverified') {
+      counts.unverified += 1;
+    }
+    const counted = rowCounted(row);
+    if (counted === null) {
+      unknown = true;
+    } else if (counted && counts.counted !== null) {
+      counts.counted += 1;
+    }
+  }
+  if (unknown) {
+    counts.counted = null;
   }
   return counts;
 }
 
 export interface PenaltyLine {
   severity: Severity;
+  /** Counted rule-and-target pairs of this severity. */
   count: number;
+  /** The penalty the scorer charged each of them. */
   weight: number;
   total: number;
 }
 
-/** The penalty table of "How this score is built": counted rule-and-target pairs per severity. */
-export function penaltyBreakdown(rows: readonly SecurityRow[]): {
-  lines: PenaltyLine[];
-  penalty: number;
-  security: number;
-} {
-  const counts: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
-  for (const row of rows) {
-    if (row.impact > 0) {
-      counts[row.severity] += 1;
-    }
+/**
+ * The penalty table of "How this score is built", grouped from the scorer's counted entries;
+ * null when the score carries no security breakdown. `penalty` is the scorer's (capped) penalty.
+ */
+export function penaltyLines(
+  score: HealthScore | null,
+): { lines: PenaltyLine[]; penalty: number; pairs: number } | null {
+  const security = score?.breakdown?.security;
+  if (security === undefined) {
+    return null;
   }
-  const lines = (Object.keys(counts) as Severity[])
-    .filter((severity) => counts[severity] > 0)
-    .map((severity) => ({
+  const lines: PenaltyLine[] = [];
+  for (const severity of Object.keys(SEVERITY_RANK) as Severity[]) {
+    const entries = security.counted.filter((entry) => entry.severity === severity);
+    const first = entries[0];
+    if (first === undefined) {
+      continue;
+    }
+    lines.push({
       severity,
-      count: counts[severity],
-      weight: PENALTY[severity],
-      total: round2(counts[severity] * PENALTY[severity]),
-    }));
-  const penalty = Math.min(1, round2(lines.reduce((sum, line) => sum + line.total, 0)));
-  return { lines, penalty, security: round2(1 - penalty) };
+      count: entries.length,
+      weight: first.penalty,
+      total: entries.reduce((sum, entry) => sum + entry.penalty, 0),
+    });
+  }
+  return { lines, penalty: security.penalty, pairs: security.counted.length };
 }
 
-function round2(value: number): number {
-  return Math.round(value * 100) / 100;
+/** The scorer's penalty, or (without a breakdown) the complement of the stored sub-score. */
+export function securityPenalty(score: HealthScore | null): number | null {
+  const recorded = score?.breakdown?.security;
+  if (recorded?.completed === true) {
+    return recorded.penalty;
+  }
+  const value = score?.security ?? null;
+  return value === null ? null : 1 - value;
+}
+
+/**
+ * High or critical findings the scorer saw unverified (no model, no calls or no time left): the
+ * sub-score is marked partial. The count, or null when the breakdown does not mark it partial.
+ */
+export function partialSecurity(score: HealthScore | null): number | null {
+  const security = score?.breakdown?.security;
+  return security?.partial === true ? security.unverifiedHigh : null;
+}
+
+/** `2 findings could not be verified`. */
+export function partialText(count: number): string {
+  return `${String(count)} high or critical ${count === 1 ? 'finding' : 'findings'} could not be verified`;
 }
 
 /** `0.74`. */
@@ -351,6 +447,12 @@ export function fixed2(value: number): string {
 /** `−0.40` with a real minus sign, or `±0.00`. */
 export function impactText(impact: number): string {
   return impact > 0 ? `−${fixed2(impact)}` : '±0.00';
+}
+
+/** The verifier's recorded observation (`Verifier (vulnerable): …`), when a model verified it. */
+export function verifierObservation(info: SecurityFindingInfo | undefined): string | null {
+  const observation = info?.observations.find((entry) => entry.text.startsWith('Verifier ('));
+  return observation?.text ?? null;
 }
 
 // The scanner as a whole -------------------------------------------------------------------
@@ -380,8 +482,11 @@ export type SecurityState =
   | { kind: 'scanning'; progress: number | null; note: string }
   | { kind: 'na'; reason: string; warn: boolean; detail?: string | undefined };
 
-/** The Security row of the Health panel: scored, scanning, or n/a with the reason. */
-export function securityState(run: RunState, now: number, findings: number): SecurityState {
+/**
+ * The Security row of the Health panel: scored, scanning, or n/a with the reason. `findings` is
+ * the number of security findings the run reported, or null while they are not known.
+ */
+export function securityState(run: RunState, now: number, findings: number | null): SecurityState {
   const value = run.score?.security ?? null;
   if (value !== null) {
     return { kind: 'scored', value };
@@ -412,15 +517,21 @@ export function securityState(run: RunState, now: number, findings: number): Sec
   }
   if (scanner.status === 'incomplete') {
     const listed =
-      findings === 0
-        ? 'Nothing it reported is scored'
-        : `The ${String(findings)} ${findings === 1 ? 'finding' : 'findings'} it reported are listed, not scored`;
+      findings === null
+        ? undefined
+        : findings === 0
+          ? 'Nothing it reported is scored'
+          : `The ${String(findings)} ${findings === 1 ? 'finding' : 'findings'} it reported are listed, not scored`;
     return {
       kind: 'na',
-      reason: `Scanner did not complete: ${incompleteReason(run.mode, scanner)}`,
+      reason: `Scanner did not complete: ${incompleteReason(scanner)}`,
       warn: true,
       detail: listed,
     };
+  }
+  if (scanner.status === 'completed') {
+    // A completed scan whose score is n/a: the stored score predates it or was not recorded.
+    return { kind: 'na', reason: 'The stored score has no security sub-score', warn: false };
   }
   return {
     kind: 'na',
@@ -432,7 +543,8 @@ export function securityState(run: RunState, now: number, findings: number): Sec
   };
 }
 
-function incompleteReason(mode: RunMode, scanner: ScannerSummary): string {
+/** Why the scan did not complete, from the recorded summary only. */
+function incompleteReason(scanner: ScannerSummary): string {
   const files = scanner.sast.filesScanned;
   const after = `${files.toLocaleString('en-US')} ${files === 1 ? 'file' : 'files'}`;
   if (scanner.sast.limitHit !== undefined) {
@@ -441,13 +553,22 @@ function incompleteReason(mode: RunMode, scanner: ScannerSummary): string {
   if (scanner.reason === 'cancelled') {
     return `the run was cancelled after ${after}`;
   }
-  return `its ${clock(modeInfo(mode).scanMs)} share of the budget ran out after ${after}`;
+  if (scanner.reason === 'deadline') {
+    return `the run’s time ran out after ${after}`;
+  }
+  return `no reason was recorded (${after} scanned)`;
 }
 
-/** Why findings stayed unverified, for the summary strip. */
-export function unverifiedReason(run: RunState): string {
+/**
+ * Why findings stayed unverified, for the summary strip; null when the run recorded nothing to
+ * say why (a stored run keeps no model record).
+ */
+export function unverifiedReason(run: RunState): string | null {
   const llm = run.llm;
-  if (llm === null || llm.status === 'disabled') {
+  if (llm === null) {
+    return null;
+  }
+  if (llm.status === 'disabled') {
     return 'no analyzer model';
   }
   if (llm.status === 'unavailable') {
@@ -458,59 +579,63 @@ export function unverifiedReason(run: RunState): string {
   if (used >= limit) {
     return `model calls used up (${String(used)} of ${String(limit)})`;
   }
-  return 'the model was not sure';
+  return null;
 }
 
 // Weights -----------------------------------------------------------------------------------
 
 export interface WeightSegment {
-  key: 'functional' | 'stability' | 'a11y' | 'security';
+  key: keyof ScoreWeights;
   label: string;
-  /** Base weight; the segment's width. */
+  /** The scorer's base weight; the segment's width. */
   base: number;
   value: number | null;
-  /** Share of the overall score after n/a weights are dropped; null when n/a. */
+  /** The weight the scorer used after renormalisation; null when the sub-score took no part. */
   effective: number | null;
 }
 
+const WEIGHT_LABEL: Readonly<Record<keyof ScoreWeights, string>> = {
+  functional: 'Functional',
+  stability: 'Stability',
+  a11y: 'A11y',
+  security: 'Security',
+};
+
 /**
- * The weights behind the overall score (SPEC §7). Quick keeps three weights (0.5 / 0.3 / 0.2);
- * Standard and Deep use four (0.4 / 0.25 / 0.15 / 0.2). An n/a sub-score drops out and the others
- * are divided by what is left.
+ * The weights behind the overall score, exactly as the scorer reports them in its breakdown;
+ * null when the score carries none (nothing is reconstructed from the mode).
  */
-export function weightSegments(mode: RunMode, score: HealthScore | null): WeightSegment[] {
-  const quick = mode === 'quick';
-  const parts: Omit<WeightSegment, 'effective'>[] = [
-    {
-      key: 'functional',
-      label: 'Functional',
-      base: quick ? 0.5 : 0.4,
-      value: score?.functional ?? null,
-    },
-    {
-      key: 'stability',
-      label: 'Stability',
-      base: quick ? 0.3 : 0.25,
-      value: score?.stability ?? null,
-    },
-    { key: 'a11y', label: 'A11y', base: quick ? 0.2 : 0.15, value: score?.a11y ?? null },
-    {
-      key: 'security',
-      label: 'Security',
-      base: 0.2,
-      value: quick ? null : (score?.security ?? null),
-    },
-  ];
-  const present = parts
-    .filter((part) => part.value !== null && !(quick && part.key === 'security'))
-    .reduce((sum, part) => sum + part.base, 0);
-  return parts.map((part) => ({
-    ...part,
-    effective:
-      part.value === null || present === 0 || (quick && part.key === 'security')
-        ? null
-        : part.base / present,
-  }));
+export function weightSegments(score: HealthScore | null): WeightSegment[] | null {
+  const breakdown = score?.breakdown;
+  if (score === null || breakdown === undefined) {
+    return null;
+  }
+  const segments: WeightSegment[] = [];
+  for (const key of Object.keys(WEIGHT_LABEL) as (keyof ScoreWeights)[]) {
+    const base = breakdown.baseWeights[key];
+    if (base === null) {
+      continue;
+    }
+    segments.push({
+      key,
+      label: WEIGHT_LABEL[key],
+      base,
+      value: score[key],
+      effective: breakdown.weights[key],
+    });
+  }
+  return segments;
+}
+
+/** The sum of the base weights the scorer kept, i.e. what they were divided by; null when n/a. */
+export function keptWeight(score: HealthScore | null): number | null {
+  const segments = weightSegments(score);
+  if (segments === null || segments.every((segment) => segment.effective === null)) {
+    return null;
+  }
+  return segments
+    .filter((segment) => segment.effective !== null)
+    .reduce((sum, segment) => sum + segment.base, 0);
 }
 
 // Dependency audit --------------------------------------------------------------------------
@@ -553,21 +678,19 @@ const OTHER_REASON: Readonly<
       'Yarn Berry and bun are not audited. npm, pnpm and Yarn classic are. Nothing was sent.',
   },
   cancelled: {
-    title: 'Not run: the run was cancelled first',
-    body: () => 'The audit runs with the scanner. The run ended before it started.',
+    title: 'Not run: the run was cancelled',
+    body: () => 'The run was cancelled before the audit produced a result. No result was used.',
   },
   deadline: {
-    title: 'Not run: the run’s time ran out first',
-    body: () => 'The audit runs with the scanner. The run reached its deadline before it started.',
+    title: 'Not run: the run’s time ran out',
+    body: () =>
+      'The run reached its deadline before the audit produced a result. No result was used.',
+  },
+  timeout: {
+    title: 'Not run: the audit timed out',
+    body: (command) => `${command} produced no result within its time limit. No result was used.`,
   },
 };
-
-function hostOf(origin: string | undefined): string {
-  if (origin === undefined) {
-    return 'the registry';
-  }
-  return URL.canParse(origin) ? new URL(origin).host : origin;
-}
 
 /** The dependency audit block: one of six states, or a plainly worded other reason. */
 export function auditBlockState(
@@ -598,15 +721,15 @@ export function auditBlockState(
       command,
     };
   }
-  if (audit.status === 'failed' || audit.reason === 'timeout') {
+  if (audit.status === 'failed') {
     return {
       kind: 'failed',
       chip: 'Did not complete',
-      title:
-        audit.reason === 'timeout' || /ETIMEDOUT|timed out/i.test(audit.message ?? '')
-          ? `Did not complete: ${hostOf(audit.registryOrigin)} did not answer in time`
-          : 'Did not complete: the audit failed',
-      body: `${command} ${audit.message ?? 'did not finish'}. No result was used.`,
+      title: 'Did not complete: the audit failed',
+      body:
+        audit.message === undefined
+          ? `${command} failed without a recorded reason. No result was used.`
+          : `${command} ${audit.message}. No result was used.`,
       command,
     };
   }

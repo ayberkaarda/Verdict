@@ -5,9 +5,10 @@ import { ViewTransition } from '../motion/ViewTransition';
 import { scoreText } from '../ui/format';
 import {
   auditHealthNote,
-  penaltyBreakdown,
-  securityCounts,
-  securityRows,
+  isSecurityFinding,
+  partialSecurity,
+  penaltyLines,
+  securityPenalty,
   securityState,
 } from '../ui/security';
 import {
@@ -64,10 +65,16 @@ function SubScore({
   );
 }
 
-function countBySeverity(findings: readonly FindingSummary[]): Record<Severity, number> {
+function countBySeverity(
+  findings: readonly { id: string; severity: Severity }[],
+): Record<Severity, number> {
   const counts: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  const seen = new Set<string>();
   for (const finding of findings) {
-    counts[finding.severity] += 1;
+    if (!seen.has(finding.id)) {
+      seen.add(finding.id);
+      counts[finding.severity] += 1;
+    }
   }
   return counts;
 }
@@ -76,25 +83,32 @@ function countBySeverity(findings: readonly FindingSummary[]): Record<Severity, 
 export function HealthPanel({
   run,
   now,
+  stored,
   className,
 }: {
   run: RunState;
   /** Wall-clock now, for the scan's progress while it runs. */
   now?: number | undefined;
+  /**
+   * The run's stored findings: undefined while they load (or when they could not be read). A
+   * stored run reopened after a restart has no live findings, so its counts wait for these.
+   */
+  stored?: readonly { id: string; severity: Severity; category?: string | undefined }[] | undefined;
   className?: string;
 }) {
   const titleId = useId();
-  const rows = useMemo(() => securityRows(run.findings, undefined), [run.findings]);
-  const security = securityState(run, now ?? run.startedAt + run.lastEventMs, rows.length);
-  const tally = securityCounts(rows);
-  const breakdown = penaltyBreakdown(rows);
-  const scoredSecurity = run.score?.security ?? null;
-  // The stored sub-score is the truth; the table explains it from the findings the run reported.
-  const penalty =
-    scoredSecurity === null ? breakdown.penalty : Math.round((1 - scoredSecurity) * 100) / 100;
+  const merged = useMemo(() => [...run.findings, ...(stored ?? [])], [run.findings, stored]);
+  // The number of security findings is known live (events) or once the stored list arrived.
+  const known = run.status === 'running' || stored !== undefined;
+  const securityFindings = known
+    ? new Set(merged.filter(isSecurityFinding).map((finding) => finding.id)).size
+    : null;
+  const security = securityState(run, now ?? run.startedAt + run.lastEventMs, securityFindings);
   const score: HealthScore | null = run.score;
+  const table = penaltyLines(score);
+  const verification = run.summary?.scanner?.verification;
   const live = run.status === 'running';
-  const counts = countBySeverity(run.findings);
+  const counts = countBySeverity(merged);
   const latest = run.findings.at(-1);
   // The scorer explains a p0 cap in its notes; that note belongs under Functional.
   const notes = score?.notes ?? [];
@@ -140,10 +154,14 @@ export function HealthPanel({
           />
           <SecurityScoreRow
             state={security}
-            penalty={penalty}
-            counted={tally.counted}
-            unverified={tally.unverified}
-            rejected={tally.rejected}
+            penalty={securityPenalty(score)}
+            counted={table?.pairs ?? null}
+            notCounted={
+              verification === undefined
+                ? null
+                : { unverified: verification.unverified, rejected: verification.rejected }
+            }
+            partial={partialSecurity(score)}
             auditNote={auditHealthNote(run.summary?.scanner)}
           />
           {otherNotes.map((note) => (
@@ -155,13 +173,7 @@ export function HealthPanel({
         </div>
 
         <div className="mt-3">
-          <ScoreBreakdown
-            mode={run.mode}
-            score={score}
-            security={security}
-            lines={breakdown.lines}
-            penalty={penalty}
-          />
+          <ScoreBreakdown mode={run.mode} score={score} security={security} />
         </div>
 
         <div className="mt-4 border-t border-line pt-5">
@@ -175,10 +187,10 @@ export function HealthPanel({
                 <dt className="text-small text-text-2">{SEVERITY_LABEL[severity]}</dt>
                 <dd
                   className={`text-[22px] leading-7 font-semibold tabular-nums ${
-                    counts[severity] > 0 ? SEVERITY_TEXT[severity] : 'text-text-3'
+                    known && counts[severity] > 0 ? SEVERITY_TEXT[severity] : 'text-text-3'
                   }`}
                 >
-                  {String(counts[severity])}
+                  {known || counts[severity] > 0 ? String(counts[severity]) : '–'}
                 </dd>
               </div>
             ))}

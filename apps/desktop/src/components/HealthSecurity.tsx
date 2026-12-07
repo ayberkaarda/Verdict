@@ -2,7 +2,15 @@ import { useId, useState } from 'react';
 import type { HealthScore, RunMode } from '../engine/run-events';
 import { Presence } from '../motion/Presence';
 import { scoreText } from '../ui/format';
-import { type PenaltyLine, type SecurityState, fixed2, weightSegments } from '../ui/security';
+import {
+  type PenaltyLine,
+  type SecurityState,
+  fixed2,
+  keptWeight,
+  partialText,
+  penaltyLines,
+  weightSegments,
+} from '../ui/security';
 import { BAND_FILL, scoreBand } from '../ui/status-style';
 import { ChevronIcon, DashIcon, WarningIcon } from './icons';
 
@@ -11,24 +19,40 @@ export function SecurityScoreRow({
   state,
   penalty,
   counted,
-  unverified,
-  rejected,
+  notCounted,
+  partial,
   auditNote,
 }: {
   state: SecurityState;
-  penalty: number;
-  counted: number;
-  unverified: number;
-  rejected: number;
+  /** The scorer's penalty, or the stored sub-score's complement when no breakdown was recorded. */
+  penalty: number | null;
+  /** Counted rule-and-target pairs from the scorer's breakdown; null when not recorded. */
+  counted: number | null;
+  /** The scanner's recorded verification counts; null when not recorded. */
+  notCounted: { unverified: number; rejected: number } | null;
+  /** Unverified high or critical findings that mark the sub-score partial; null when it is not. */
+  partial: number | null;
   /** `Dependency audit not run · no consent`, or null when it ran. */
   auditNote: string | null;
 }) {
   const value = state.kind === 'scored' ? state.value : null;
   const band = scoreBand(value);
+  const unverified = notCounted?.unverified ?? 0;
+  const rejected = notCounted?.rejected ?? 0;
   return (
     <div className="py-2.5" data-testid="security-row" data-state={state.kind}>
       <div className="flex items-baseline justify-between">
-        <span className="text-text">Security</span>
+        <span className="flex items-center gap-2 text-text">
+          Security
+          {value !== null && partial !== null ? (
+            <span
+              className="inline-flex h-[18px] items-center rounded-chip bg-warn/14 px-1.5 text-[11px] font-semibold text-warn"
+              data-testid="security-partial"
+            >
+              Partial
+            </span>
+          ) : null}
+        </span>
         <span
           className={`tabular-nums ${value === null ? 'text-text-3' : 'font-semibold text-text'}`}
         >
@@ -43,10 +67,20 @@ export function SecurityScoreRow({
               style={{ transform: `scaleX(${String(state.value)})` }}
             />
           </div>
-          <p className="mt-1.5 text-small text-text-2">
-            Penalty {fixed2(penalty)} from {String(counted)} counted{' '}
-            {counted === 1 ? 'finding' : 'findings'}
-          </p>
+          {penalty === null ? null : (
+            <p className="mt-1.5 text-small text-text-2">
+              Penalty {fixed2(penalty)}
+              {counted === null
+                ? ''
+                : ` from ${String(counted)} counted ${counted === 1 ? 'finding' : 'findings'}`}
+            </p>
+          )}
+          {partial === null ? null : (
+            <p className="mt-0.5 flex items-start gap-1.5 text-small text-text-2">
+              <WarningIcon aria-hidden className="mt-px size-3.5 shrink-0 text-warn" />
+              {partialText(partial)}
+            </p>
+          )}
           {unverified + rejected === 0 ? null : (
             <p className="mt-0.5 text-small text-text-3">
               Not counted:{' '}
@@ -108,9 +142,15 @@ const PENALTY_WORD: Readonly<Record<PenaltyLine['severity'], string>> = {
   low: 'low',
 };
 
-/** Four segments weighted by base weight, each filled to its sub-score; n/a is a dashed outline. */
-export function WeightsBar({ mode, score }: { mode: RunMode; score: HealthScore | null }) {
-  const segments = weightSegments(mode, score);
+/**
+ * The scorer's weights, each segment as wide as its base weight and filled to its sub-score; a
+ * sub-score that took no part is a dashed outline. Shown only when the score records its weights.
+ */
+export function WeightsBar({ score }: { score: HealthScore | null }) {
+  const segments = weightSegments(score);
+  if (segments === null) {
+    return null;
+  }
   return (
     <div className="mt-4" data-testid="weights-bar">
       <div className="flex items-baseline justify-between">
@@ -168,18 +208,17 @@ export function ScoreBreakdown({
   mode,
   score,
   security,
-  lines,
-  penalty,
 }: {
   mode: RunMode;
   score: HealthScore | null;
   security: SecurityState;
-  lines: readonly PenaltyLine[];
-  penalty: number;
 }) {
+  const table = penaltyLines(score);
+  const penalty = table?.penalty ?? null;
   const [open, setOpen] = useState(false);
   const bodyId = useId();
   const scored = security.kind === 'scored';
+  const recorded = score?.breakdown !== undefined;
   return (
     <div className="border-t border-line pt-3">
       <button
@@ -197,14 +236,14 @@ export function ScoreBreakdown({
       </button>
       <Presence show={open}>
         <div id={bodyId} className="pt-2 pb-1">
-          {scored ? (
+          {scored && table !== null && penalty !== null ? (
             <div className="rounded-card bg-bg-2 px-3 py-3">
               <p className="text-label font-semibold tracking-[0.06em] text-text-3 uppercase">
                 Security penalty
               </p>
               <table className="mt-2 w-full text-small tabular-nums">
                 <tbody>
-                  {lines.map((line) => (
+                  {table.lines.map((line) => (
                     <tr key={line.severity}>
                       <td className="py-0.5 text-text-2">
                         {String(line.count)} {PENALTY_WORD[line.severity]}
@@ -230,22 +269,34 @@ export function ScoreBreakdown({
                 dependency audit, add nothing. The penalty is capped at 1.
               </p>
             </div>
+          ) : scored ? (
+            <p className="text-small text-text-2">
+              This run’s score was stored without its breakdown, so only the sub-score is shown:
+              security {fixed2(score?.security ?? 0)}, penalty {fixed2(1 - (score?.security ?? 0))}.
+            </p>
           ) : (
-            <p className="text-small text-text-2">{naSentence(mode, security)}</p>
+            <p className="text-small text-text-2">{naSentence(mode, security, score)}</p>
           )}
-          <WeightsBar mode={mode} score={score} />
+          {recorded ? null : (
+            <p className="mt-2 text-small text-text-3">
+              The weights used were not recorded with this score.
+            </p>
+          )}
+          <WeightsBar score={score} />
         </div>
       </Presence>
     </div>
   );
 }
 
-function naSentence(mode: RunMode, security: SecurityState): string {
+function naSentence(mode: RunMode, security: SecurityState, score: HealthScore | null): string {
+  const kept = keptWeight(score);
+  const divided = kept === null ? '' : ` Their weights are divided by their sum, ${fixed2(kept)}.`;
   if (mode === 'quick') {
-    return 'Quick mode has no scanner, so security is n/a and adds nothing. Quick scores with three weights: functional 0.50, stability 0.30 and accessibility 0.20.';
+    return `Quick mode has no scanner, so security is n/a and adds nothing.${divided}`;
   }
   if (security.kind === 'scanning') {
-    return 'Until the scan completes, overall uses the other three sub-scores. Their weights are divided by their sum, 0.80.';
+    return `Until the scan completes, overall uses the other sub-scores.${divided}`;
   }
-  return 'A partial scan could miss findings, so it is not scored. Security is n/a and overall uses the other three, divided by 0.80. The next complete scan scores again.';
+  return `A partial scan could miss findings, so it is not scored. Security is n/a and overall uses the other sub-scores.${divided} The next complete scan scores again.`;
 }
