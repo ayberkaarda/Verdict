@@ -1,10 +1,19 @@
-// Probe authorisation through the engine (SPEC §4.6): `probeOrigins` on `engine.run.start` must be
-// loopback origins (anything else refuses the run with `invalid_target`), and with
+// Probe authorisation through the engine (SPEC §4.3, §4.6): grants never arrive through a
+// renderer method. `engine.run.start` refuses `probeOrigins` and the renderer's answer can only
+// decline; `probeOrigins` on the engine-only `engine.run.startWithProbes` must be loopback
+// origins (anything else refuses the run with `invalid_target`), and with
 // `probeAuthorisation: 'answer'` a run carries the question on a `log` event and takes exactly one
-// `engine.run.probeAuthorisation.answer` for the exact run and origin. Unknown, malformed,
-// repeated or late answers are not accepted; the run's end settles an open question as declined.
+// answer (a decline, or the engine-only `engine.run.probeAuthorisation.confirm`) for the exact run
+// and origin. Unknown, malformed, repeated or late answers are not accepted; the run's end settles
+// an open question as declined. `probeDeclined` records an origin declined without asking.
 import { eq } from 'drizzle-orm';
-import type { ProbeAuthorisationRequest, RunEvent, RunSummary } from '@verdict/shared';
+import {
+  contract,
+  dispatchRequest,
+  type ProbeAuthorisationRequest,
+  type RunEvent,
+  type RunSummary,
+} from '@verdict/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { DatabaseService } from '../../src/db/database.js';
 import { runs } from '../../src/db/schema.js';
@@ -169,7 +178,7 @@ describe('engine probe authorisation', () => {
     'refuses a run whose probeOrigins include %s',
     async (origin) => {
       const { handlers } = setup({});
-      const result = await handlers['engine.run.start']({
+      const result = await handlers['engine.run.startWithProbes']({
         target,
         mode: 'deep',
         probeOrigins: [origin],
@@ -187,7 +196,7 @@ describe('engine probe authorisation', () => {
         return Promise.resolve(false);
       },
     });
-    const result = await handlers['engine.run.start']({
+    const result = await handlers['engine.run.startWithProbes']({
       target,
       mode: 'deep',
       probeOrigins: [`${ATTACHED}/`],
@@ -207,7 +216,13 @@ describe('engine probe authorisation', () => {
       const request = event.type === 'log' ? event.probeAuthorisation : undefined;
       if (request === undefined) return;
       const answer = (origin: string, authorise: boolean, id = runId) =>
-        handlers['engine.run.probeAuthorisation.answer']({ runId: id, origin, authorise });
+        authorise
+          ? handlers['engine.run.probeAuthorisation.confirm']({ runId: id, origin })
+          : handlers['engine.run.probeAuthorisation.answer']({
+              runId: id,
+              origin,
+              authorise: false,
+            });
       answers.push(
         answer(request.origin, true, '00000000-0000-4000-8000-000000000000'),
         answer('http://127.0.0.1:4000', true),
@@ -243,9 +258,9 @@ describe('engine probe authorisation', () => {
       origins: [{ origin: ATTACHED, status: 'not_answered' }],
     });
     if (question === undefined) return;
-    await expect(
-      handlers['engine.run.probeAuthorisation.answer']({ ...question, authorise: true }),
-    ).resolves.toEqual({ accepted: false });
+    await expect(handlers['engine.run.probeAuthorisation.confirm'](question)).resolves.toEqual({
+      accepted: false,
+    });
     const row = db.db.select().from(runs).where(eq(runs.id, question.runId)).get();
     expect(row?.status).toBe('completed');
   }, 20_000);
@@ -258,10 +273,9 @@ describe('engine probe authorisation', () => {
         question = event.probeAuthorisation.origin;
       }
       if (event.type === 'phase' && event.phase === 'probing' && event.status === 'started') {
-        late = handlers['engine.run.probeAuthorisation.answer']({
+        late = handlers['engine.run.probeAuthorisation.confirm']({
           runId,
           origin: question ?? ATTACHED,
-          authorise: true,
         });
       }
     });
@@ -283,10 +297,9 @@ describe('engine probe authorisation', () => {
       (event, runId) => {
         const request = event.type === 'log' ? event.probeAuthorisation : undefined;
         if (request === undefined) return;
-        accepted = handlers['engine.run.probeAuthorisation.answer']({
+        accepted = handlers['engine.run.probeAuthorisation.confirm']({
           runId,
           origin: `${request.origin}/`,
-          authorise: true,
         });
       },
       pinned,
@@ -304,7 +317,7 @@ describe('engine probe authorisation', () => {
   it('resolves a *.localhost pre-authorisation against the run pins', async () => {
     const pinned = 'http://app.localhost:3999';
     const { handlers, done, probes } = setup({}, () => undefined, pinned);
-    const result = await handlers['engine.run.start']({
+    const result = await handlers['engine.run.startWithProbes']({
       target: { kind: 'attach', url: `${pinned}/` },
       mode: 'deep',
       probeOrigins: [pinned],
@@ -327,5 +340,95 @@ describe('engine probe authorisation', () => {
     ).toBe(false);
     expect(probes.runs).toEqual([]);
     expect(summary.scanner?.probes?.reason).toBe('not_authorised');
+  });
+});
+
+describe('renderer methods never grant probes', () => {
+  const call = (handlers: ReturnType<typeof setup>['handlers'], method: string, params: unknown) =>
+    dispatchRequest(contract, handlers, { jsonrpc: '2.0', id: 1, method, params });
+
+  it('refuses probeOrigins on engine.run.start and starts nothing', async () => {
+    const { handlers } = setup({});
+    const reply = await call(handlers, 'engine.run.start', {
+      target,
+      mode: 'deep',
+      probeOrigins: [ATTACHED],
+    });
+    expect(reply).toMatchObject({ error: { message: 'Invalid params' } });
+    expect(db.db.select().from(runs).all()).toEqual([]);
+  });
+
+  it('takes only a decline through the renderer answer', async () => {
+    let reply: Promise<unknown> | undefined;
+    const { handlers, done, probes } = setup({ probeAuthorisation: 'answer' }, (event, runId) => {
+      const request = event.type === 'log' ? event.probeAuthorisation : undefined;
+      if (request === undefined) return;
+      reply = call(handlers, 'engine.run.probeAuthorisation.answer', {
+        runId,
+        origin: request.origin,
+        authorise: true,
+      });
+    });
+    await handlers['engine.run.start']({ target, mode: 'deep' });
+    const summary = await done;
+    await expect(reply).resolves.toMatchObject({ error: { message: 'Invalid params' } });
+    expect(probes.runs).toEqual([]);
+    expect(summary.scanner?.probes?.origins).toEqual([
+      { origin: ATTACHED, status: 'not_answered' },
+    ]);
+  }, 20_000);
+
+  it('keeps the grant methods out of the renderer exposure', () => {
+    expect(contract['engine.run.startWithProbes'].exposure).toBe('internal');
+    expect(contract['engine.run.probeAuthorisation.confirm'].exposure).toBe('internal');
+  });
+});
+
+describe('probeDeclined', () => {
+  it('records a declined origin without asking', async () => {
+    const events: RunEvent[] = [];
+    const { handlers, done, probes } = setup({ probeAuthorisation: 'answer' }, (event) =>
+      events.push(event),
+    );
+    const result = await handlers['engine.run.start']({
+      target,
+      mode: 'deep',
+      probeDeclined: [`${ATTACHED}/`],
+    });
+    expect(result.ok).toBe(true);
+    const summary = await done;
+    expect(
+      events.some((event) => event.type === 'log' && event.probeAuthorisation !== undefined),
+    ).toBe(false);
+    expect(probes.runs).toEqual([]);
+    expect(summary.scanner?.probes).toMatchObject({
+      status: 'not_run',
+      reason: 'not_authorised',
+      origins: [{ origin: ATTACHED, status: 'declined' }],
+    });
+  });
+
+  it('wins over a grant for the same origin', async () => {
+    const { handlers, done, probes } = setup({});
+    await handlers['engine.run.startWithProbes']({
+      target,
+      mode: 'deep',
+      probeOrigins: [ATTACHED],
+      probeDeclined: [ATTACHED],
+    });
+    const summary = await done;
+    expect(probes.runs).toEqual([]);
+    expect(summary.scanner?.probes?.origins).toEqual([{ origin: ATTACHED, status: 'declined' }]);
+  });
+
+  it('refuses a run whose declined origin is not loopback', async () => {
+    const { handlers } = setup({});
+    const result = await handlers['engine.run.start']({
+      target,
+      mode: 'deep',
+      probeDeclined: ['http://10.0.0.7:3000'],
+    });
+    expect(result).toMatchObject({ ok: false, code: 'invalid_target' });
+    expect(db.db.select().from(runs).all()).toEqual([]);
   });
 });
