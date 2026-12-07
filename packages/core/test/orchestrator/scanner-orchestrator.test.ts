@@ -9,7 +9,7 @@
 import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { RunEventSchema, type RunEvent, type RunSummary } from '@verdict/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -623,6 +623,16 @@ describe('RunOrchestrator: dependency audit spawn', () => {
     const { summary } = await run({ scanner: stage });
     expect(spawned).toHaveLength(1);
     expect(summary.scanner?.audit).toMatchObject({ status: 'failed', packageManager: 'pnpm' });
-    expect(spawned[0]?.args.slice(-2)).toEqual(['audit', '--json']);
+    const [call] = spawned;
+    if (call === undefined) return;
+    // The package manager found on PATH decides the launch form: a Windows `.cmd` shim runs
+    // through cmd.exe with one serialised, verbatim command line; an executable gets the tokens.
+    if (/^cmd\.exe$/i.test(basename(call.file))) {
+      expect(call.args.slice(0, 3)).toEqual(['/d', '/s', '/c']);
+      expect(call.args).toHaveLength(4);
+      expect(call.args[3]).toMatch(/^""[^"]+\\pnpm\.cmd" audit --json"$/i);
+    } else {
+      expect(call.args.slice(-2)).toEqual(['audit', '--json']);
+    }
   });
 });
