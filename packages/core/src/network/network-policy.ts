@@ -76,7 +76,33 @@ export interface NetworkPolicyOptions {
    * The browser pool pins its own resolver to the same addresses.
    */
   readonly hostPins?: Readonly<Record<string, string>>;
+  /**
+   * Abort every request whose host is not a loopback literal (127.0.0.0/8, [::1]), `localhost`
+   * or a name pinned to a loopback address in `hostPins` (probe contexts, SPEC §9.7).
+   */
+  readonly loopbackOnly?: boolean;
+  /**
+   * Called for every request before it is forwarded (after the origin checks): `false` aborts
+   * it and logs it as blocked. Probe contexts refuse every method but GET and HEAD, except a POST
+   * to a registered login or logout form action.
+   */
+  readonly requestGuard?: NetworkRequestGuard;
 }
+
+/** The parts of a browser request a {@link NetworkRequestGuard} decides on. */
+export interface GuardedRequest {
+  /** Upper-case HTTP method. */
+  readonly method: string;
+  /** The full request URL (not redacted; never logged by the guard). */
+  readonly url: string;
+  /** Playwright's resource type (`document`, `fetch`, `xhr`, `image`, ...). */
+  readonly resourceType: string;
+  /** A main-frame or sub-frame navigation request. */
+  readonly isNavigation: boolean;
+}
+
+/** Decides whether a browser request may be forwarded; `false` aborts it. */
+export type NetworkRequestGuard = (request: GuardedRequest) => boolean;
 
 export interface NetworkPolicy {
   /** The `blocked_requests` log, in order. */
