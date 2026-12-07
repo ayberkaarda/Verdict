@@ -134,6 +134,7 @@ export function createProgram(): Command {
               confirmLlmFallback: STDIO_LLM_FALLBACK,
               onLlmFallbackTimeout: warnNoFallbackAnswer(process.stderr),
               openApiApproval: 'answer',
+              probeAuthorisation: 'answer',
               onEvent: (event, seq, runId) => {
                 runs.onEvent(event, runId);
                 // Run events are JSON-RPC notifications; each frame is one write, so frames
@@ -207,6 +208,12 @@ export function createProgram(): Command {
       (value: string, previous: string[]) => [...previous, value],
       [] as string[],
     )
+    .option(
+      '--allow-probes <origin>',
+      'allow security probes against this loopback origin in a Deep run (repeat for each)',
+      (value: string, previous: string[]) => [...previous, value],
+      [] as string[],
+    )
     .option('--no-llm', 'run without the LLM: smoke tests only')
     .option(
       '--login-spec <path>',
@@ -244,6 +251,7 @@ export function createProgram(): Command {
           analyzer?: string;
           allowCloudProvider: string[];
           allowAuditRegistry: string[];
+          allowProbes: string[];
           llm: boolean;
           loginSpec?: string;
           failOn: string;
@@ -255,6 +263,19 @@ export function createProgram(): Command {
         const readline = interactive
           ? createInterface({ input: process.stdin, output: process.stderr })
           : undefined;
+        // Several origins can need approval at once. Readline takes one question at a time.
+        let pendingQuestion = Promise.resolve();
+        const ask =
+          readline === undefined
+            ? undefined
+            : (question: string) => {
+                const answer = pendingQuestion.then(() => readline.question(question));
+                pendingQuestion = answer.then(
+                  () => undefined,
+                  () => undefined,
+                );
+                return answer;
+              };
         // The first Ctrl+C cancels the run. Later ones must not end the process while it stops
         // what the run started: the handler stays installed until the engine reports the run
         // done (teardown finished or its deadline passed).
@@ -286,6 +307,7 @@ export function createProgram(): Command {
               analyzer: options.analyzer,
               allowCloudProvider: options.allowCloudProvider,
               allowAuditRegistry: options.allowAuditRegistry,
+              allowProbes: options.allowProbes,
               noLlm: !options.llm,
               loginSpec: options.loginSpec,
               failOn: options.failOn,
@@ -295,7 +317,7 @@ export function createProgram(): Command {
             {
               stdout: process.stdout,
               stderr: process.stderr,
-              ask: readline === undefined ? undefined : (question) => readline.question(question),
+              ask,
               signal: controller.signal,
             },
           );

@@ -46,6 +46,20 @@ describe('@verdict/cli', () => {
     expect(run.opts<{ allowAuditRegistry: string[] }>().allowAuditRegistry).toEqual(origins);
   });
 
+  it('documents and collects repeated probe origin flags for run', async () => {
+    const program = createProgram();
+    const run = program.commands.find((command) => command.name() === 'run');
+    if (run === undefined) throw new Error('missing run command');
+    expect(run.helpInformation()).toContain('--allow-probes <origin>');
+    const origins = ['http://LOCALHOST:3000/', 'https://[::1]:4100'];
+    run.action(() => undefined);
+    await program.parseAsync(
+      ['run', '.', ...origins.flatMap((origin) => ['--allow-probes', origin])],
+      { from: 'user' },
+    );
+    expect(run.opts<{ allowProbes: string[] }>().allowProbes).toEqual(origins);
+  });
+
   it('passes repeated MCP launch flags and stored consent to the scanner stage', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'verdict-mcp-options-'));
     const redirect = vi
@@ -95,9 +109,11 @@ describe('@verdict/cli', () => {
     }
   });
 
-  it('registers desktop stdio with OpenAPI answer mode', async () => {
+  it('registers desktop stdio with OpenAPI and probe answer modes', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'verdict-stdio-options-'));
-    const redirect = vi.spyOn(consoleGuard, 'redirectConsoleToStderr').mockImplementation(() => undefined);
+    const redirect = vi
+      .spyOn(consoleGuard, 'redirectConsoleToStderr')
+      .mockImplementation(() => undefined);
     const signals = ['SIGINT', 'SIGTERM'] as const;
     const savedListeners = new Set(signals.flatMap((signal) => process.listeners(signal)));
     try {
@@ -106,7 +122,10 @@ describe('@verdict/cli', () => {
       ).rejects.toThrow('stop stdio test');
       expect(createEngineHandlers).toHaveBeenCalledWith(
         expect.objectContaining({
-          runs: expect.objectContaining({ openApiApproval: 'answer' }) as unknown,
+          runs: expect.objectContaining({
+            openApiApproval: 'answer',
+            probeAuthorisation: 'answer',
+          }) as unknown,
         }),
       );
     } finally {
