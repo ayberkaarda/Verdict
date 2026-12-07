@@ -3,11 +3,20 @@ import { errorMessage, startRun, useBackend } from '../app/backend';
 import { useNav } from '../app/nav';
 import { type RoleView, plannerCalibration, useRoleViews } from '../app/provider-views';
 import { Button } from '../components/Button';
-import { FolderIcon, LinkIcon, PlayIcon, ShieldIcon } from '../components/icons';
+import {
+  CheckIcon,
+  DashIcon,
+  FolderIcon,
+  LinkIcon,
+  PlayIcon,
+  ShieldIcon,
+  WarningIcon,
+} from '../components/icons';
 import { Panel, SectionLabel, StatusChip } from '../components/primitives';
 import { ConnectionDot, LocalityBadge, TONE_TEXT } from '../components/ProviderBadges';
 import { ScoreRing } from '../components/ScoreRing';
 import { WorkspaceTrustDialog } from '../components/WorkspaceTrustDialog';
+import { useAuditConsent } from '../engine/audit-store';
 import type { RunMode, RunTarget, WorkspaceTrustStatus } from '../engine/run-events';
 import { countTests, elapsedMs, folderName } from '../engine/run-state';
 import { calibrationKey, useProviders } from '../engine/providers-store';
@@ -18,6 +27,8 @@ import { MODES, type ModeInfo, modeInfo } from '../ui/modes';
 import { ROLE_INFO, estimateLine, hostOf, modeEstimate, tokensPerSecText } from '../ui/providers';
 import { BAND_FILL, scoreBand } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
+import { useResource } from '../ui/use-resource';
+import { Presence } from '../motion/Presence';
 
 interface TrustPrompt {
   status: WorkspaceTrustStatus;
@@ -232,6 +243,11 @@ export function DashboardScreen() {
                 />
               ))}
             </div>
+            <Presence show={mode !== 'quick' && project !== undefined}>
+              {project === undefined ? null : (
+                <AuditOptIn path={project.path} name={project.name} />
+              )}
+            </Presence>
           </section>
 
           <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -332,6 +348,64 @@ export function DashboardScreen() {
           }, 0);
         }}
       />
+    </div>
+  );
+}
+
+/**
+ * The dependency audit of the selected project, beside the Standard and Deep cards: whether it is
+ * on, and the way to the consent dialog when it is not (DESIGN.md "Dependency audit consent").
+ */
+function AuditOptIn({ path, name }: { path: string; name: string }) {
+  const backend = useBackend();
+  const version = useAuditConsent((state) => state.version);
+  const ask = useAuditConsent((state) => state.ask);
+  const [status] = useResource(`audit:${path}:${String(version)}`, () => backend.auditStatus(path));
+  const info = status.data;
+  const open = () => {
+    void ask(backend, path, name);
+  };
+  let tone: 'passed' | 'warn' | 'muted' = 'muted';
+  let text = 'Checking the dependency audit…';
+  let action: string | null = null;
+  if (info !== undefined) {
+    if (!info.trusted) {
+      text = 'Dependency audit runs only in a trusted workspace';
+    } else if (!info.supported) {
+      text = `Dependency audit: ${info.packageManager ?? 'this package manager'} has no supported audit`;
+    } else if (info.consented && info.registry !== null) {
+      tone = 'passed';
+      text = `Dependency audit on · via ${hostOf(info.registry.origin)}`;
+    } else if (info.consent !== null) {
+      tone = 'warn';
+      text = 'Dependency audit: the registry changed since you allowed it';
+      action = 'Review…';
+    } else {
+      text = 'Dependency audit off · nothing is sent';
+      action = 'Enable dependency audit…';
+    }
+  } else if (status.status === 'error') {
+    text = 'The dependency audit status could not be read';
+  }
+  const Icon = tone === 'passed' ? CheckIcon : tone === 'warn' ? WarningIcon : DashIcon;
+  return (
+    <div
+      className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-card border border-line bg-bg-1 px-4 py-2.5"
+      data-testid="audit-opt-in"
+    >
+      <p className="flex min-w-0 items-center gap-2.5 text-text-2">
+        <span
+          className={`status-colour flex items-center gap-1.5 ${tone === 'passed' ? 'text-passed' : tone === 'warn' ? 'text-warn' : 'text-text-2'}`}
+        >
+          <Icon aria-hidden className="size-3.5 shrink-0" strokeWidth={2.2} />
+          {text}
+        </span>
+      </p>
+      {action === null ? null : (
+        <Button variant="secondary" size="sm" onClick={open} data-testid="audit-opt-in-open">
+          {action}
+        </Button>
+      )}
     </div>
   );
 }
