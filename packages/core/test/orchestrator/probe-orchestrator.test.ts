@@ -4,10 +4,13 @@
 // question is withdrawn shortly after PROBING starts; Quick and Standard runs have no PROBING
 // phase; probe findings own their exchanges as evidence; the probe summary is persisted inside
 // `runs.scanner_json`; a deadline during PROBING keeps the findings and marks probes incomplete.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import {
   ProbeSummarySchema,
   type ProbeAuthorisationRequest,
+  type ProbeId,
   type RunEvent,
   type RunSummary,
 } from '@verdict/shared';
@@ -22,8 +25,14 @@ import {
   type RunStages,
 } from '../../src/orchestrator/index.js';
 import type { ProbeStageFactory } from '../../src/orchestrator/probe-run.js';
-import type { StartedService } from '../../src/orchestrator/stages.js';
-import { createProbeExchange, probeCandidate } from '../../src/probes/limits.js';
+import {
+  findProxyUpstreams,
+  type AuthStage,
+  type StartedService,
+} from '../../src/orchestrator/stages.js';
+import { PathPolicy } from '../../src/policy/path-policy.js';
+import type { BrowserStage } from '../../src/orchestrator/browser-stage.js';
+import { createProbeExchange, PROBE_ORDER, probeCandidate } from '../../src/probes/limits.js';
 import type {
   ProbeRunInput,
   ProbeRunResult,
@@ -31,7 +40,7 @@ import type {
   ProbeScopeInput,
 } from '../../src/probes/types.js';
 import type { ScannerStage } from '../../src/scanner/types.js';
-import { createRedactor } from '../../src/security/redactor.js';
+import { createRedactor, type Redactor } from '../../src/security/redactor.js';
 import { WorkspaceTrustStore } from '../../src/trust/index.js';
 import {
   collect,
@@ -91,15 +100,31 @@ function fakeProbes(
   return { factory, scopes, runs };
 }
 
-/** A completed probe run with one reflected XSS finding on the first in-scope origin. */
-function found(input: ProbeRunInput, status: 'completed' | 'incomplete' = 'completed') {
+/**
+ * The orchestrator runs one check per stage call. The reflected XSS check finds one marker on the
+ * first in-scope origin; every other check completes with nothing.
+ */
+function found(
+  input: ProbeRunInput,
+  status: 'completed' | 'incomplete' = 'completed',
+  where: { readonly path?: string; readonly query?: string; readonly redactor?: Redactor } = {},
+): ProbeRunResult {
+  const id = input.probes?.[0] ?? 'reflected_xss';
+  if (id !== 'reflected_xss') {
+    return {
+      status: 'completed',
+      probes: [{ id, status: 'completed', candidates: [], requests: 0 }],
+      requests: 0,
+    };
+  }
   const origin = input.scope.origins[0] ?? MANAGED;
-  const redactor = createRedactor({});
+  const path = where.path ?? '/search';
+  const redactor = where.redactor ?? createRedactor({});
   const exchange = createProbeExchange(
     {
       probe: 'reflected_xss',
       method: 'GET',
-      url: `${origin}/search?q=marker`,
+      url: `${origin}${path}?${where.query ?? 'q=marker'}`,
       status: 200,
       headers: { 'content-type': 'text/html', 'set-cookie': 'sid=secret' },
       body: '<p><vrdct-0123456789ab></p>',
@@ -109,7 +134,7 @@ function found(input: ProbeRunInput, status: 'completed' | 'incomplete' = 'compl
   );
   const candidate = probeCandidate('reflected_xss', {
     origin,
-    target: `${origin}/search`,
+    target: `${origin}${path}`,
     title: 'Reflected XSS marker',
     hypothesis: 'The query value is written into the page unescaped.',
     recommendation: 'Escape the value.',
@@ -143,6 +168,32 @@ function found(input: ProbeRunInput, status: 'completed' | 'incomplete' = 'compl
         };
   return result;
 }
+
+/**
+ * Every check returns at once except `id`, which waits for the probe budget to end (then reports
+ * nothing more, completed) or, with `respectSignal` false, never returns. With `cancel`, it
+ * cancels the run first.
+ */
+function hangAt(
+  id: ProbeId,
+  respectSignal: boolean,
+  cancel = false,
+): (input: ProbeRunInput) => Promise<ProbeRunResult> {
+  return (input) => {
+    if (input.probes?.[0] !== id) return Promise.resolve(found(input));
+    if (cancel) current?.cancel(input.runId);
+    if (!respectSignal) return new Promise<ProbeRunResult>(() => undefined);
+    return new Promise<ProbeRunResult>((resolve) => {
+      const stop = (): void => {
+        resolve(found(input));
+      };
+      if (input.budget.signal.aborted) stop();
+      else input.budget.signal.addEventListener('abort', stop, { once: true });
+    });
+  };
+}
+
+const SECRET = 'Zx9#Qa7!Lp2@vK4$';
 
 /** SAST finds nothing and the audit has no consent: SCANNING completes at once. */
 const QUIET_SCANNER: ScannerStage = {
@@ -179,6 +230,11 @@ afterEach(() => {
 
 interface RunInput {
   readonly mode?: 'quick' | 'standard' | 'deep';
+  readonly browser?: BrowserStage;
+  readonly auth?: AuthStage;
+  readonly ownsListener?: (origin: string) => Promise<boolean>;
+  readonly proxyUpstreams?: Readonly<Record<string, readonly string[]>>;
+  readonly extraSecrets?: readonly string[];
   readonly probes?: FakeProbes;
   readonly attach?: boolean;
   readonly probeOrigins?: string[];
@@ -190,13 +246,29 @@ interface RunInput {
 
 async function run(input: RunInput = {}): Promise<{ summary: RunSummary; events: RunEvent[] }> {
   const origin = input.attach === true ? ATTACHED : MANAGED;
-  const { stage: browser } = fakeBrowser({ pages: [fakePage(`${origin}/`)] });
+  const browser = input.browser ?? fakeBrowser({ pages: [fakePage(`${origin}/`)] }).stage;
   const base = fakeStages(
     browser,
     input.services === undefined ? {} : { services: input.services },
   ).stages;
+  const ownsListener = input.ownsListener;
+  const proxyUpstreams = input.proxyUpstreams;
   const stages: RunStages = {
     ...base,
+    ...(ownsListener === undefined
+      ? {}
+      : {
+          createApp: (appInput) => ({ ...base.createApp(appInput), ownsListener }),
+        }),
+    ...(proxyUpstreams === undefined
+      ? {}
+      : {
+          discover: async (discoveryInput) => ({
+            ...(await base.discover(discoveryInput)),
+            proxyUpstreams,
+          }),
+        }),
+    ...(input.auth === undefined ? {} : { auth: input.auth }),
     scanner: QUIET_SCANNER,
     ...(input.probes === undefined ? {} : { probes: input.probes.factory }),
   };
@@ -205,6 +277,7 @@ async function run(input: RunInput = {}): Promise<{ summary: RunSummary; events:
     dataDir: data.dir,
     stages,
     workers: 1,
+    ...(input.extraSecrets === undefined ? {} : { extraSecrets: input.extraSecrets }),
     ...(input.totalMs === undefined ? {} : { totalMs: input.totalMs }),
     phaseBudgets: { reportMs: input.reportMs ?? 500 },
   });
@@ -286,8 +359,16 @@ describe('RunOrchestrator: PROBING', () => {
     expect(probeSummary).toMatchObject({
       status: 'completed',
       origins: [{ origin: MANAGED, status: 'managed' }],
-      probes: [{ id: 'reflected_xss', status: 'completed', requests: 2, findings: 1 }],
       requests: 2,
+    });
+    // One stage call per check, in run order; each check's findings are reported as it returns.
+    expect(probes.runs.map((input) => input.probes)).toEqual(PROBE_ORDER.map((id) => [id]));
+    expect(probeSummary?.probes.map((probe) => probe.id)).toEqual([...PROBE_ORDER]);
+    expect(probeSummary?.probes.find((probe) => probe.id === 'reflected_xss')).toEqual({
+      id: 'reflected_xss',
+      status: 'completed',
+      requests: 2,
+      findings: 1,
     });
     expect(storedProbes(summary.runId)).toEqual(probeSummary);
 
@@ -481,25 +562,19 @@ describe('RunOrchestrator: PROBING', () => {
   });
 
   it('a deadline in PROBING keeps the findings and marks the probes incomplete', async () => {
-    const probes = fakeProbes(
-      (input) =>
-        new Promise<ProbeRunResult>((resolve) => {
-          const stop = (): void => {
-            resolve(found(input, 'incomplete'));
-          };
-          if (input.budget.signal.aborted) stop();
-          else input.budget.signal.addEventListener('abort', stop, { once: true });
-        }),
-    );
+    const probes = fakeProbes(hangAt('open_redirect', true));
     const { summary, events } = await run({ probes, totalMs: 4_000, reportMs: 500 });
     // PROBING got only what was left of the run: its budget ends with the run's deadline.
     expect(phases(events)).toContain('probing:started');
     // Incomplete probes make the security sub-score partial.
     expect(JSON.stringify(summary.score)).toContain('"probesIncomplete":true');
-    expect(summary.scanner?.probes).toMatchObject({
-      status: 'incomplete',
+    expect(summary.scanner?.probes).toMatchObject({ status: 'incomplete', reason: 'deadline' });
+    const listed = summary.scanner?.probes?.probes ?? [];
+    expect(listed.find((probe) => probe.id === 'reflected_xss')?.findings).toBe(1);
+    expect(listed.find((probe) => probe.id === 'open_redirect')?.status).toBe('completed');
+    expect(listed.find((probe) => probe.id === 'rate_limit')).toMatchObject({
+      status: 'not_run',
       reason: 'deadline',
-      probes: [{ id: 'reflected_xss', status: 'incomplete', findings: 1 }],
     });
     expect(summary.findings?.some((finding) => finding.source === 'probe')).toBe(true);
     expect(storedProbes(summary.runId)).toEqual(summary.scanner?.probes);
@@ -507,24 +582,185 @@ describe('RunOrchestrator: PROBING', () => {
   }, 20_000);
 
   it('a cancel in PROBING keeps the findings and reports the probes cancelled', async () => {
-    const probes = fakeProbes(
-      (input) =>
-        new Promise<ProbeRunResult>((resolve) => {
-          input.budget.signal.addEventListener(
-            'abort',
-            () => {
-              resolve(found(input, 'incomplete'));
-            },
-            { once: true },
-          );
-          current?.cancel(input.runId);
-        }),
-    );
+    const probes = fakeProbes(hangAt('open_redirect', true, true));
     const { summary } = await run({ probes });
     expect(summary.status).toBe('cancelled');
     expect(summary.scanner?.probes).toMatchObject({ status: 'incomplete', reason: 'cancelled' });
     expect(summary.findings?.some((finding) => finding.source === 'probe')).toBe(true);
   }, 20_000);
+
+  it('keeps earlier findings when a later check ignores the deadline', async () => {
+    // The open-redirect check never returns: the run waits only the stop grace for it.
+    const probes = fakeProbes(hangAt('open_redirect', false));
+    const { summary } = await run({ probes, totalMs: 4_000, reportMs: 500 });
+    expect(summary.findings?.filter((finding) => finding.source === 'probe')).toHaveLength(1);
+    const listed = summary.scanner?.probes?.probes ?? [];
+    expect(listed.find((probe) => probe.id === 'reflected_xss')).toMatchObject({
+      status: 'completed',
+      findings: 1,
+    });
+    expect(listed.find((probe) => probe.id === 'open_redirect')).toMatchObject({
+      status: 'incomplete',
+      findings: 0,
+    });
+    expect(summary.scanner?.probes?.status).toBe('incomplete');
+    expect(ProbeSummarySchema.parse(summary.scanner?.probes)).toEqual(summary.scanner?.probes);
+  }, 20_000);
+
+  it('masks a percent-encoded secret in the target, group key, evidence and steps', async () => {
+    const encoded = encodeURIComponent(SECRET);
+    const probes = fakeProbes((input) =>
+      Promise.resolve(
+        found(input, 'completed', {
+          path: `/files/${encoded}`,
+          query: `token=${encoded}&q=marker`,
+          redactor: createRedactor({ dynamicSecrets: [SECRET] }),
+        }),
+      ),
+    );
+    const { summary } = await run({ probes, extraSecrets: [SECRET] });
+    const finding = summary.findings?.find((entry) => entry.source === 'probe');
+    if (finding === undefined) throw new Error('no probe finding');
+    const stored = db.db.select().from(findings).where(eq(findings.id, finding.id)).get();
+    const rows = db.db
+      .select()
+      .from(evidence)
+      .where(and(eq(evidence.ownerKind, 'finding'), eq(evidence.ownerId, finding.id)))
+      .all();
+    const published = JSON.stringify({ finding, stored, rows });
+    expect(published).not.toContain(SECRET);
+    expect(published).not.toContain(encoded);
+    expect(published.toLowerCase()).not.toContain(encoded.toLowerCase());
+    expect(finding.target).toMatch(/^http:\/\/localhost:3000\/files\/\[REDACTED:[0-9a-f]{16}\]$/);
+    expect(stored?.groupKey).toBe(`probe:probe.xss.reflected:${finding.target ?? ''}`);
+  });
+
+  it('asks before probing a managed service whose listener was replaced', async () => {
+    for (const owned of [true, false]) {
+      const probes = fakeProbes();
+      const asked: ProbeAuthorisationRequest[] = [];
+      const { summary } = await run({
+        probes,
+        ownsListener: () => Promise.resolve(owned),
+        prompts: {
+          authoriseProbes: (request) => {
+            asked.push(request);
+            return Promise.resolve(false);
+          },
+        },
+      });
+      if (owned) {
+        expect(asked).toEqual([]);
+        expect(summary.scanner?.probes?.origins).toEqual([{ origin: MANAGED, status: 'managed' }]);
+        expect(probes.runs).not.toEqual([]);
+      } else {
+        // Another process holds the port now: asked like a reused service, declined, not probed.
+        expect(asked.map((request) => [request.origin, request.kind])).toEqual([
+          [MANAGED, 'reused'],
+        ]);
+        expect(summary.scanner?.probes?.origins).toEqual([{ origin: MANAGED, status: 'declined' }]);
+        expect(probes.runs).toEqual([]);
+      }
+    }
+  });
+
+  it('asks before probing a managed service that proxies to a non-loopback upstream', async () => {
+    const probes = fakeProbes();
+    const asked: ProbeAuthorisationRequest[] = [];
+    const { summary, events } = await run({
+      probes,
+      proxyUpstreams: { web: ['https://api.staging.example'] },
+      prompts: {
+        authoriseProbes: (request) => {
+          asked.push(request);
+          return Promise.resolve(false);
+        },
+      },
+    });
+    expect(asked.map((request) => [request.origin, request.kind])).toEqual([[MANAGED, 'attached']]);
+    expect(summary.scanner?.probes).toMatchObject({
+      status: 'not_run',
+      reason: 'not_authorised',
+      origins: [{ origin: MANAGED, status: 'declined' }],
+    });
+    expect(probes.runs).toEqual([]);
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'log' &&
+          event.message.includes('forwards requests to https://api.staging.example'),
+      ),
+    ).toBe(true);
+  });
+
+  it('probes a proxied managed service when it is pre-authorised', async () => {
+    const probes = fakeProbes();
+    const { summary } = await run({
+      probes,
+      proxyUpstreams: { web: ['https://api.staging.example'] },
+      probeOrigins: [MANAGED],
+    });
+    expect(summary.scanner?.probes?.origins).toEqual([
+      { origin: MANAGED, status: 'pre_authorised' },
+    ]);
+    expect(probes.runs[0]?.scope.origins).toEqual([MANAGED]);
+  });
+
+  it('collects the logged-in surface for the probes when a login exists', async () => {
+    const probes = fakeProbes();
+    const crawls: (string | undefined)[] = [];
+    const { stage: base } = fakeBrowser({ pages: [fakePage(`${MANAGED}/`)] });
+    const browser: BrowserStage = {
+      ...base,
+      async crawl(pool, options) {
+        crawls.push(options.storageState);
+        if (options.storageState === undefined) return base.crawl(pool, options);
+        // Only a logged-in user sees the logout form and the links to their own orders.
+        const page = fakePage(`${MANAGED}/orders`, {
+          forms: [],
+          queryLinks: [
+            { url: `${MANAGED}/search?q=x`, pageUrl: `${MANAGED}/orders`, params: ['q'] },
+          ],
+          sessionLinks: [
+            {
+              url: `${MANAGED}/logout`,
+              pageUrl: `${MANAGED}/orders`,
+              via: 'form',
+              method: 'POST',
+              label: 'Sign out',
+            },
+          ],
+        });
+        options.onPage(page);
+        return { pages: [page], cancelled: false, skippedByLimit: 0, durationMs: 1 };
+      },
+    };
+    const statePath = join(data.dir, 'state.json');
+    const auth: AuthStage = {
+      credentials: {
+        load: () => Promise.resolve({ username: 'alice@example.test', password: 'fixture-pass' }),
+        persistence: 'keyring',
+      },
+      loginSpec: {
+        path: '/login',
+        username: { by: 'label', text: 'Email' },
+        password: { by: 'label', text: 'Password' },
+      },
+      bootstrap: () =>
+        Promise.resolve({ status: 'ok', storageState: statePath, origins: [MANAGED], cookies: 1 }),
+    };
+    const { summary } = await run({ probes, browser, auth });
+    expect(crawls).toEqual([undefined, statePath]);
+    const surface = probes.runs[0]?.surface;
+    expect(surface?.sessionLinks.map((link) => link.url)).toEqual([`${MANAGED}/logout`]);
+    expect(surface?.pages.find((page) => page.url === `${MANAGED}/orders`)?.authenticated).toBe(
+      true,
+    );
+    expect(surface?.hasCredentials).toBe(true);
+    // The logged-in pages are not recorded as run pages.
+    expect(summary.pages.map((page) => page.url)).toEqual([`${MANAGED}/`]);
+    expect(JSON.stringify(surface)).not.toContain('fixture-pass');
+  });
 
   it('a run stopped before PROBING reports the probes not run', async () => {
     const probes = fakeProbes();
@@ -563,5 +799,35 @@ describe('RunOrchestrator: PROBING', () => {
     });
     expect(probes.scopes).toEqual([]);
     expect(summary.scanner?.probes).toMatchObject({ status: 'not_run', reason: 'app_not_started' });
+  });
+});
+
+describe('findProxyUpstreams', () => {
+  it('finds non-loopback dev-server proxy upstreams and ignores loopback and comment links', async () => {
+    mkdirSync(join(project.root, 'web'), { recursive: true });
+    writeFileSync(
+      join(project.root, 'web', 'vite.config.ts'),
+      [
+        '// https://vitejs.dev/config/',
+        'export default defineConfig({',
+        "  server: { proxy: { '/api': { target: 'https://api.staging.example', changeOrigin: true },",
+        "    '/local': 'http://127.0.0.1:4000' } },",
+        '});',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(project.root, 'package.json'),
+      JSON.stringify({ name: 'demo', proxy: 'http://backend.internal:8080' }),
+    );
+    const paths = await PathPolicy.create(project.root);
+    const found = await findProxyUpstreams(paths, [
+      { name: 'web', cwd: 'web' },
+      { name: 'root', cwd: '.' },
+      { name: 'none', cwd: 'missing' },
+    ]);
+    expect(found).toEqual({
+      web: ['https://api.staging.example'],
+      root: ['http://backend.internal:8080'],
+    });
   });
 });
