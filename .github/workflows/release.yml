@@ -114,9 +114,13 @@ jobs:
         timeout-minutes: 20
         run: cargo build -p verdict-desktop --features e2e --target-dir target/e2e
 
+      # The packaged smoke's attach run uses the pinned headless Chromium from Playwright's cache.
+      - name: Install Playwright Chromium
+        run: pnpm --filter @verdict/core exec playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+
       - name: Packaged smoke
         if: runner.os == 'Windows'
-        timeout-minutes: 5
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
@@ -129,7 +133,7 @@ jobs:
 
       - name: Packaged smoke
         if: runner.os == 'Linux'
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           appimage=$(ls target/release/bundle/appimage/*.AppImage | head -n 1)
           chmod +x "$appimage"

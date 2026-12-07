@@ -193,6 +193,15 @@ jobs:
       - name: Build
         run: pnpm build
 
+      # The scenarios' runs use the pinned headless Chromium; the suite links it into the app's
+      # data folder instead of downloading it there.
+      - name: Install Playwright Chromium
+        run: pnpm --filter @verdict/core exec playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+
+      # The folder-picker preset exists only in the E2E build; its own tests run with the feature.
+      - name: E2E-only shell hooks
+        run: cargo test -p verdict-desktop --features e2e --target-dir target/e2e --lib -- e2e_hooks
+
       - name: Run E2E tests
         if: runner.os == 'Linux'
         run: xvfb-run -a pnpm test:e2e
@@ -251,10 +260,12 @@ jobs:
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
   # The desktop bundle of each OS (NSIS on Windows, AppImage on Linux), unsigned, kept as an
-  # Actions artifact. The packaged smoke installs or extracts it and starts the engine through
-  # the bundled Node with no `node` or `verdict` on PATH; on Windows the release-build check
-  # starts the installed app with a WebView2 debugging port requested through the environment
-  # and asserts that no port opens.
+  # Actions artifact. The packaged smoke installs or extracts it, resolves the sidecar from the
+  # install layout as the shell's supervisor does, and starts the engine through the bundled Node
+  # with no `node` or `verdict` on PATH: managed launch is refused with `node_missing` and an
+  # attach run against a loopback fixture (started with the host Node) completes. On Windows the
+  # release-build check starts the installed app with a WebView2 debugging port requested
+  # through the environment and asserts that no port opens.
   bundle:
     name: Bundle (${{ matrix.os }})
     needs: bundle-inputs
@@ -327,9 +338,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # The packaged smoke's attach run uses the pinned headless Chromium from Playwright's cache.
+      - name: Install Playwright Chromium
+        run: pnpm --filter @verdict/core exec playwright install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium
+
       - name: Packaged smoke
         if: runner.os == 'Windows'
-        timeout-minutes: 5
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
@@ -355,7 +370,7 @@ jobs:
 
       - name: Packaged smoke
         if: runner.os == 'Linux'
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: |
           appimage=$(ls target/release/bundle/appimage/*.AppImage | head -n 1)
           chmod +x "$appimage"
