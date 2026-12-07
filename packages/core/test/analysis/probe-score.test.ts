@@ -146,7 +146,8 @@ describe('probe scores after reload', () => {
       {
         status: 'incomplete' as const,
         reason: 'budget' as const,
-        origins: [],
+        // A probe phase that started had at least one managed or authorised origin.
+        origins: [{ origin: 'http://localhost:3000', status: 'managed' as const }],
         probes: [],
         requests: 0,
       },
