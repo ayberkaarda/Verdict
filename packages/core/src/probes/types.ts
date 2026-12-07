@@ -3,10 +3,11 @@
 // the request budget, the candidates the checks report and the input and result of one probe run.
 //
 // Secrets never reach a publishable field. Checks see responses through `text()` (a method, so a
-// diagnostic `JSON.stringify` of a response carries no body) and publish only redacted
-// `ProbeExchange` records. Credentials and session cookies stay inside the probe browser and
-// client: checks hold an opaque `ProbeSession` and an identity predicate, never a password,
-// a username or a cookie value.
+// diagnostic `JSON.stringify` of a response carries no body) and publish only branded values:
+// `ProbeExchange` (built by `createProbeExchange`) and `RedactedText` (built by the redactor
+// boundary). Credentials and session cookies stay inside the probe browser and client: checks
+// hold opaque, origin-bound `ProbeSession` and action handles and an identity predicate, never a
+// password, a username or a cookie value. Every handle a check gets is bound to its own probe.
 
 import type {
   LogLevel,
@@ -115,6 +116,18 @@ export interface ProbeSurface {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Brands
+
+declare const probeBrand: unique symbol;
+
+/**
+ * Text that went through the redactor and a length cap (`redactProbeText` in limits.ts): the only
+ * text a check may publish (observations, exchange fields, log lines). A raw response body is a
+ * plain `string` and is not assignable to it.
+ */
+export type RedactedText = string & { readonly [probeBrand]: 'redacted_text' };
+
+// ---------------------------------------------------------------------------------------------
 // Scope and refusals
 
 /** Why a probe request or an origin was refused. Every code is terminal for that request. */
@@ -133,6 +146,10 @@ export type ProbeRefusalCode =
   | 'method_not_allowed'
   /** A POST to anything but a registered login or logout form action. */
   | 'post_not_allowed'
+  /** A session used on a URL of another canonical origin (checked before cookies are attached). */
+  | 'session_origin'
+  /** A login or logout action handle this browser did not issue. */
+  | 'unknown_action'
   /** The shared request cap or the probe's own cap is spent. */
   | 'budget';
 
@@ -164,10 +181,10 @@ export interface ProbeScopeInput {
 /**
  * The origins probes may reach, always narrower than the run's OriginSet: in the set, loopback,
  * and managed or authorised. The first of the three enforcement layers (with SafeHttpClient and
- * NetworkPolicy).
+ * NetworkPolicy). Checks get this read-only view.
  */
 export interface ProbeScope {
-  /** In-scope origins, in run order; empty means PROBING does not run. */
+  /** In-scope origins (canonical), in run order; empty means PROBING does not run. */
   readonly origins: readonly string[];
   /** Every run origin and every authorised origin with its decision. */
   readonly decisions: readonly ProbeOriginDecision[];
@@ -180,12 +197,19 @@ export interface ProbeScope {
    * loopback, the method is allowed and a POST goes to a registered form action.
    */
   assertTarget(url: string | URL, method: ProbeMethod): URL;
-  /** Registers a login or logout form action (in scope) as the only POST targets. */
+}
+
+/**
+ * The scope as the probe browser holds it: only the browser adapter registers the login and
+ * logout form actions it verified, and it never hands this view to a check.
+ */
+export interface ProbeScopeController extends ProbeScope {
+  /** Registers a verified login or logout form action (in scope) as a POST target. */
   allowPost(actionUrl: string | URL): void;
 }
 
 /** Builds a scope; implemented by `probes/scope.ts`. */
-export type ProbeScopeFactory = (input: ProbeScopeInput) => ProbeScope;
+export type ProbeScopeFactory = (input: ProbeScopeInput) => ProbeScopeController;
 
 // ---------------------------------------------------------------------------------------------
 // Budget
@@ -195,7 +219,8 @@ export type ProbeDebitKind = 'http' | 'navigation' | 'submit';
 
 /**
  * The run's probe request budget: one shared cap (`PROBE_LIMITS.maxRequests`) over all probes
- * and origins, a cap per probe (`PROBE_CAPS`), and the PROBING time budget.
+ * and origins, a cap per probe (`PROBE_CAPS`), and the PROBING time budget. Held by the runner and
+ * the clients; checks see a {@link ProbeCheckBudget}.
  */
 export interface ProbeBudget {
   /** Requests charged so far, over all probes. */
@@ -212,37 +237,72 @@ export interface ProbeBudget {
   readonly signal: AbortSignal;
 }
 
+/** The budget as one check sees it: read-only, for its own probe. */
+export interface ProbeCheckBudget {
+  /** Requests charged to this probe so far. */
+  used(): number;
+  /** Requests this probe may still send. */
+  remaining(): number;
+  remainingMs(): number;
+  readonly signal: AbortSignal;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Exchanges
 
+/** Response headers an exchange may record; never `set-cookie`, `cookie` or `authorization`. */
+export type ProbeExchangeHeader =
+  | 'content-type'
+  | 'content-length'
+  | 'location'
+  | 'retry-after'
+  | 'ratelimit-limit'
+  | 'ratelimit-remaining'
+  | 'ratelimit-reset'
+  | 'x-ratelimit-limit'
+  | 'x-ratelimit-remaining'
+  | 'x-ratelimit-reset'
+  | 'www-authenticate'
+  | 'cache-control';
+
 /**
- * One probe request and its response, redacted and capped (about 2 KB): the only form in which
- * traffic leaves a check. Owned by a finding as `http_response` evidence (at most
- * `PROBE_LIMITS.maxExchangesPerFinding`). Request headers are not recorded (they may carry the
- * session cookie).
+ * One probe request and its response, redacted and capped (`PROBE_LIMITS.exchangeMaxBytes`): the
+ * only form in which traffic leaves a check. Built only by `createProbeExchange` (limits.ts),
+ * which the probe client and browser call; owned by a finding as `http_response` evidence (at
+ * most `PROBE_LIMITS.maxExchangesPerFinding`). Request headers are not recorded.
  */
 export interface ProbeExchange {
+  readonly [probeBrand]: 'probe_exchange';
   readonly kind: 'probe_exchange';
   readonly probe: ProbeId;
   readonly method: ProbeMethod;
   /** Request URL, redacted. */
-  readonly url: string;
+  readonly url: RedactedText;
   /** Response status; null when no response arrived (timeout, transport failure). */
   readonly status: number | null;
-  /**
-   * Selected response headers (content-type, location, retry-after, ...), lower-case names,
-   * redacted values. Never `set-cookie`.
-   */
-  readonly headers: Readonly<Record<string, string>>;
+  /** Allowlisted response headers, redacted values. */
+  readonly headers: Readonly<Partial<Record<ProbeExchangeHeader, RedactedText>>>;
   /** Start of the response body, redacted, at most `PROBE_LIMITS.evidenceBodyChars`. */
-  readonly bodyExcerpt: string;
+  readonly bodyExcerpt: RedactedText;
   readonly bodyTruncated: boolean;
   readonly durationMs: number;
 }
 
+/** What `createProbeExchange` takes: raw request and response data, redacted and capped there. */
+export interface ProbeExchangeInput {
+  readonly probe: ProbeId;
+  readonly method: ProbeMethod;
+  readonly url: string;
+  readonly status: number | null;
+  /** Lower-case names; anything outside {@link ProbeExchangeHeader} is dropped. */
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly durationMs: number;
+}
+
 /**
- * A probe response as a check reads it. Not publishable: build findings from `exchange` only.
- * `set-cookie` is never exposed.
+ * A probe response as a check reads it. Not publishable: `text()` is raw; findings carry
+ * `exchange` and text passed through `ProbeCheckContext.redact`.
  */
 export interface ProbeResponse {
   readonly status: number;
@@ -258,14 +318,17 @@ export interface ProbeResponse {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Sessions and policed handles
+// Sessions, actions and policed handles
 
 /**
- * An opaque probe login. The cookies it stands for are a snapshot taken at login and stay in the
- * probe browser and client; a check can only pass the handle back.
+ * An opaque probe login, bound to the canonical origin it logged in on. The cookies it stands
+ * for are a snapshot taken at login and stay in the probe browser and client; a check can only
+ * pass the handle back, and only for URLs on that origin.
  */
 export interface ProbeSession {
+  readonly [probeBrand]: 'probe_session';
   readonly id: string;
+  /** Canonical origin (`new URL(...).origin`). */
   readonly origin: string;
 }
 
@@ -277,24 +340,45 @@ export interface ProbeIdentity {
   mentions(text: string): boolean;
 }
 
-/** One HTTP request of a check: GET or HEAD only (POST goes through the browser). */
-export interface ProbeHttpRequest {
-  readonly probe: ProbeId;
-  readonly url: string;
+/** The login form the probe browser verified (login spec + surface) and registered for POST. */
+export interface ProbeLoginAction {
+  readonly [probeBrand]: 'probe_login_action';
+  readonly id: string;
+  readonly origin: string;
+  /** Structural target of the action (`origin + pathname`, masked). */
+  readonly target: RedactedText;
+}
+
+/** A logout link or form the probe browser verified from the surface (in scope, same origin). */
+export interface ProbeLogoutAction {
+  readonly [probeBrand]: 'probe_logout_action';
+  readonly id: string;
+  readonly origin: string;
+  /** Structural target of the action (`origin + pathname`, masked). */
+  readonly target: RedactedText;
+  readonly via: 'link' | 'form';
+  readonly method: 'GET' | 'POST';
+}
+
+/** Options of one GET or HEAD; redirects are never followed (a 3xx comes back as is). */
+export interface ProbeGetOptions {
   readonly method?: 'GET' | 'HEAD';
-  /** `manual` (default) returns a 3xx as is and never contacts its `Location`. */
-  readonly redirect?: 'manual' | 'follow';
-  /** Replays this session's cookie snapshot; anonymous when absent. */
+  /**
+   * Replays this session's cookie snapshot; anonymous when absent. The client throws
+   * `ProbeRefusedError('session_origin')` before attaching cookies when the URL's canonical origin
+   * is not `session.origin`.
+   */
   readonly session?: ProbeSession;
 }
 
 /**
- * The probe HTTP client. Every call runs `scope.assertTarget` and `budget.debit` first, sends the
- * probe headers (`PROBE_USER_AGENT_PREFIX`, `PROBE_HEADER`), and goes through a SafeHttpClient
- * limited to the scope's origins, loopback only, GET/HEAD, manual redirects.
+ * The probe HTTP client of one check, charged to that check's probe. Every call runs
+ * `scope.assertTarget` and `budget.debit` first, sends the probe headers
+ * (`PROBE_USER_AGENT_PREFIX`, `PROBE_HEADER`), and goes through a SafeHttpClient limited to the
+ * scope's origins, loopback only, GET/HEAD, manual redirects (the `Location` is never contacted).
  */
 export interface ProbeHttp {
-  request(request: ProbeHttpRequest): Promise<ProbeResponse>;
+  get(url: string, options?: ProbeGetOptions): Promise<ProbeResponse>;
 }
 
 export type ProbeLoginResult =
@@ -318,43 +402,62 @@ export interface ProbeLoginAttempt {
 }
 
 /**
- * The probe browser: a policed context limited to the scope's origins, loopback only, with a
- * request guard that aborts every method but GET and HEAD except a POST to a registered form
- * action. Every navigation and submit runs `scope.assertTarget` and `budget.debit` first.
+ * The probe browser of one check, charged to that check's probe: a policed context limited to
+ * the scope's origins, loopback only, with a request guard that aborts every method but GET and
+ * HEAD except a POST to an action the browser registered itself. Every navigation and submit runs
+ * `scope.assertTarget` and `budget.debit` first.
  */
 export interface ProbeBrowser {
+  /** The verified login form; null without a login spec or when it is out of scope. */
+  loginAction(): ProbeLoginAction | null;
+  /** The verified logout links and forms of the surface (in scope), in surface order. */
+  logoutActions(): readonly ProbeLogoutAction[];
+  /** Logs in with the configured test credentials through the login spec, in a probe context. */
+  login(): Promise<ProbeLoginResult>;
   /**
-   * Logs in with the configured test credentials through the login spec, in a dedicated probe
-   * context, and registers the login action for POST.
+   * Logs `session` out through `action` (clicks the link or submits the form). Throws
+   * `ProbeRefusedError('unknown_action')` for a handle this browser did not issue and
+   * `('session_origin')` when the action is on another origin than the session.
    */
-  login(probe: ProbeId): Promise<ProbeLoginResult>;
-  /** Logs `session` out by clicking the captured link or submitting the captured form. */
-  logout(
-    probe: ProbeId,
-    session: ProbeSession,
-    via: CapturedSessionLink,
-  ): Promise<ProbeLogoutResult>;
+  logout(session: ProbeSession, action: ProbeLogoutAction): Promise<ProbeLogoutResult>;
+}
+
+/** The rate-limit probe's browser: the only one that can send synthetic login attempts. */
+export interface ProbeRateLimitBrowser extends ProbeBrowser {
   /**
    * One login attempt of the synthetic user `verdict-probe-<nonce>@example.invalid` with a random
-   * password; never the configured account.
+   * password through the verified login action; never the configured account.
    */
-  attemptSyntheticLogin(probe: ProbeId, nonce: string): Promise<ProbeLoginAttempt>;
+  attemptSyntheticLogin(nonce: string): Promise<ProbeLoginAttempt>;
+}
+
+/** The browser handle a check of probe `P` gets. */
+export type ProbeBrowserFor<P extends ProbeId> = P extends 'rate_limit'
+  ? ProbeRateLimitBrowser
+  : ProbeBrowser;
+
+/** The handles of one check, bound to its probe id (it cannot charge another probe). */
+export interface ProbeHandles<P extends ProbeId> {
+  readonly http: ProbeHttp;
+  /** Null when no browser can be used (the browser probes are then `not_run`). */
+  readonly browser: ProbeBrowserFor<P> | null;
 }
 
 /** The handles one probe run uses; created after the scope is built. */
 export interface ProbeClients {
-  readonly http: ProbeHttp;
-  /** Null when no browser can be used (the browser probes are then `not_run`). */
-  readonly browser: ProbeBrowser | null;
+  /** Handles charged to `probe`; the runner calls it once per check. */
+  forProbe<P extends ProbeId>(probe: P): ProbeHandles<P>;
   /** Closes the probe browser contexts and the HTTP agent. */
   close(): Promise<void>;
 }
 
 /** Creates the probe handles; implemented by `probes/client.ts` and `probes/browser.ts`. */
 export type ProbeClientFactory = (input: {
-  readonly scope: ProbeScope;
+  readonly scope: ProbeScopeController;
   readonly budget: ProbeBudget;
   readonly redactor: Redactor;
+  /** The surface the login and logout actions are verified from. */
+  readonly surface: ProbeSurface;
   /** How the probe browser logs in; null disables the login probes. */
   readonly loginSpec: LoginSpec | null;
   /**
@@ -370,13 +473,12 @@ export type ProbeClientFactory = (input: {
 /** An observation of a candidate; `exchanges` are indexes into its `exchanges`. */
 export interface ProbeObservation {
   /** Redacted, at most 300 characters. */
-  readonly text: string;
+  readonly text: RedactedText;
   readonly exchanges: readonly number[];
 }
 
-interface ProbeCandidateBase<P extends ProbeId> {
-  readonly probe: P;
-  readonly ruleId: ProbeRuleIds[P];
+/** What a check supplies; rule, severity, verification and confidence come from the constructor. */
+export interface ProbeCandidateDraft {
   /** The in-scope origin probed. */
   readonly origin: string;
   /**
@@ -384,30 +486,39 @@ interface ProbeCandidateBase<P extends ProbeId> {
    * it is the score key; the finding's group key is `probe:<ruleId>:<target>`.
    */
   readonly target: string;
-  readonly severity: Severity;
+  /** Fixed wording of the check, never response data. */
   readonly title: string;
   readonly hypothesis: string;
   readonly recommendation: string;
   readonly observations: readonly ProbeObservation[];
-  /** Redacted exchanges that prove it, at most `PROBE_LIMITS.maxExchangesPerFinding`. */
+  /** Redacted exchanges that prove it, 1 to `PROBE_LIMITS.maxExchangesPerFinding`. */
   readonly exchanges: readonly ProbeExchange[];
 }
 
-/** A finding the check proved (counted by the security score). */
+interface ProbeCandidateBase<P extends ProbeId> extends ProbeCandidateDraft {
+  readonly [probeBrand]: 'probe_candidate';
+  readonly probe: P;
+  readonly ruleId: ProbeRuleIds[P];
+  readonly severity: Severity;
+}
+
+/**
+ * A finding the check proved (counted by the security score). Built by `probeCandidate` or
+ * `idorCandidate` (limits.ts) with the rule's confidence.
+ */
 export type DeterministicProbeCandidate<P extends ProbeId = ProbeId> = ProbeCandidateBase<P> & {
   readonly verification: 'deterministic';
-  /** At least `VERIFY_CONFIDENCE_THRESHOLD` (0.8). */
   readonly confidence: number;
 };
 
-/** A finding shown but not scored (IDOR without an ownership signal: confidence 0.6). */
-export type UnverifiedProbeCandidate<P extends ProbeId = ProbeId> = ProbeCandidateBase<P> & {
+/** An IDOR without an ownership signal: shown, not scored (`IDOR_UNVERIFIED_CONFIDENCE`). */
+export type UnverifiedProbeCandidate = ProbeCandidateBase<'idor'> & {
   readonly verification: 'unverified';
   readonly confidence: number;
 };
 
 export type ProbeCandidate<P extends ProbeId = ProbeId> =
-  DeterministicProbeCandidate<P> | UnverifiedProbeCandidate<P>;
+  DeterministicProbeCandidate<P> | (P extends 'idor' ? UnverifiedProbeCandidate : never);
 
 // ---------------------------------------------------------------------------------------------
 // Checks and the probe run
@@ -435,23 +546,25 @@ export type ProbeCheckOutcome =
       readonly candidates: readonly [];
     };
 
-/** What a check may use. */
-export interface ProbeCheckContext {
+/** What the check of probe `P` may use; every handle is bound to `P`. */
+export interface ProbeCheckContext<P extends ProbeId = ProbeId> {
+  readonly probe: P;
   readonly surface: ProbeSurface;
   readonly scope: ProbeScope;
   readonly http: ProbeHttp;
-  readonly browser: ProbeBrowser | null;
-  readonly budget: ProbeBudget;
-  readonly redactor: Redactor;
+  readonly browser: ProbeBrowserFor<P> | null;
+  readonly budget: ProbeCheckBudget;
   /** 12 lower-case hex characters, fresh per call. */
   nonce(): string;
-  log(level: LogLevel, text: string): void;
+  /** Redacts and caps text for an observation or a log line (default cap 300 characters). */
+  redact(text: string, maxChars?: number): RedactedText;
+  log(level: LogLevel, text: RedactedText): void;
 }
 
 /** One probe (`probes/checks/*.ts`). */
 export interface ProbeCheck<P extends ProbeId = ProbeId> {
   readonly id: P;
-  run(context: ProbeCheckContext): Promise<ProbeCheckOutcome>;
+  run(context: ProbeCheckContext<P>): Promise<ProbeCheckOutcome>;
 }
 
 /** The outcome of one probe in a run, with the requests charged to it. */
@@ -467,7 +580,7 @@ export interface ProbeRunInput {
   readonly redactor: Redactor;
   /** Probes to run, in `PROBE_ORDER`; defaults to all. */
   readonly probes?: readonly ProbeId[];
-  log(level: LogLevel, text: string): void;
+  log(level: LogLevel, text: RedactedText): void;
 }
 
 /**
@@ -502,7 +615,8 @@ export interface ProbeStage {
  * Asks the front end to authorise probes against one attached or reused loopback origin, once,
  * as soon as the OriginSet is final. `true` authorises it for this run only; anything else, an
  * abort or no answer before PROBING starts (plus `PROBE_LIMITS.answerGraceMs`) declines it.
- * Matches the shape of `RunPrompts.approveOpenApi`.
+ * Matches the shape of `RunPrompts.approveOpenApi`. Build the request with
+ * `buildProbeAuthorisationRequest` (limits.ts).
  */
 export type AuthoriseProbes = (
   request: ProbeAuthorisationRequest,
