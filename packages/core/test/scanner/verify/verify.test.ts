@@ -17,7 +17,7 @@ import {
   verificationCounts,
   verifyFinding,
 } from '../../../src/scanner/verify/index.js';
-import type { ScanCandidate } from '../../../src/scanner/types.js';
+import type { PlainScanCandidate, SecretScanCandidate } from '../../../src/scanner/types.js';
 import {
   replay,
   startMockServer,
@@ -48,20 +48,30 @@ const verdict = (v: string, confidence: number, extra: object = {}): MockHandler
     JSON.stringify({ verdict: v, confidence, rationale: 'The excerpt decides it.', ...extra }),
   );
 
-const candidate = (over: Partial<ScanCandidate> = {}): ScanCandidate => ({
-  kind: 'sast',
-  ruleId: 'injection.eval',
-  target: 'src/app.js',
-  severity: 'high',
-  confidence: 0.6,
-  verification: 'unverified',
-  title: 'eval of dynamic input',
-  hypothesis: 'eval receives a value that may be user controlled',
-  recommendation: 'Avoid eval.',
-  observations: [{ text: 'eval call', evidenceIds: ['source:src/app.js:50'] }],
-  locations: [{ path: 'src/app.js', line: 50, column: 3 }],
+const secretCandidate = (over: Partial<SecretScanCandidate> = {}): SecretScanCandidate => ({
+  ...candidate(),
+  kind: 'secret',
+  ruleId: 'secrets.generic-token',
+  secret: { identifier: 'TOKEN', length: 40, entropy: 4.5, charClasses: ['lower'], provider: null },
   ...over,
 });
+
+function candidate(over: Partial<PlainScanCandidate> = {}): PlainScanCandidate {
+  return {
+    kind: 'sast',
+    ruleId: 'injection.eval',
+    target: 'src/app.js',
+    severity: 'high',
+    confidence: 0.6,
+    verification: 'unverified',
+    title: 'eval of dynamic input',
+    hypothesis: 'eval receives a value that may be user controlled',
+    recommendation: 'Avoid eval.',
+    observations: [{ text: 'eval call', evidenceIds: ['source:src/app.js:50'] }],
+    locations: [{ path: 'src/app.js', line: 50, column: 3 }],
+    ...over,
+  };
+}
 
 const PROFILE = (origin: string): ProviderProfile => ({
   id: 'lmstudio',
@@ -170,8 +180,7 @@ describe('buildVerifyContext', () => {
     const result = await buildVerifyContext(
       paths,
       createRedactor({}),
-      candidate({
-        ruleId: 'secrets.generic-token',
+      secretCandidate({
         locations: [{ path: 'src/missing.js', line: 3, column: 1 }],
         secret: {
           identifier: 'API_KEY',
@@ -199,7 +208,8 @@ describe('buildVerifyContext', () => {
 });
 
 describe('verifyFinding against recorded provider answers', () => {
-  const input = (c: ScanCandidate = candidate()) => ({
+  const input = (c: PlainScanCandidate = candidate()) => ({
+    kind: 'code' as const,
     candidate: c,
     context: {
       text: '<untrusted_project_content>\n50| eval(x)\n</untrusted_project_content>',
@@ -240,6 +250,7 @@ describe('verifyFinding against recorded provider answers', () => {
     const { ctx } = setup(5, [verdict('uncertain', 0.4)]);
     const leaky = candidate({ title: `leak ${SECRET}`, hypothesis: `value ${SECRET}` });
     await verifyFinding(ctx, {
+      kind: 'code',
       candidate: leaky,
       context: {
         text: `<untrusted_project_content>\nkey ${SECRET}\n</untrusted_project_content>`,
@@ -253,25 +264,12 @@ describe('verifyFinding against recorded provider answers', () => {
 
   it('shows a secret candidate its metadata only, never passed lines', async () => {
     const { ctx } = setup(5, [verdict('uncertain', 0.4)]);
-    const secret = candidate({
-      ruleId: 'secrets.generic-token',
-      secret: {
-        identifier: 'TOKEN',
-        length: 40,
-        entropy: 4.5,
-        charClasses: ['lower'],
-        provider: null,
-      },
-    });
-    await verifyFinding(ctx, {
-      candidate: secret,
-      context: {
-        text: `<untrusted_project_content>
-12| const t = "RAWLINE"
-</untrusted_project_content>`,
-        truncated: false,
-      },
-    });
+    const leaked = {
+      kind: 'secret' as const,
+      candidate: secretCandidate(),
+      context: { text: '12| const t = "RAWLINE"', truncated: false },
+    };
+    await verifyFinding(ctx, leaked);
     const body = server.requests[0]?.body ?? '';
     expect(body).not.toContain('RAWLINE');
     expect(body).toContain('TOKEN');

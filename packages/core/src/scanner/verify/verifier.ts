@@ -11,9 +11,9 @@ import {
 } from '../../ai/planner.js';
 import { PromptRegistry } from '../../ai/prompts/registry.js';
 import type { ChatMessage } from '../../ai/provider.js';
-import type { ScanCandidate, VerifyContext, VerifyFindingInput, VerifyOutcome } from '../types.js';
+import type { ScanCandidate, VerifyFindingInput, VerifyOutcome } from '../types.js';
 import { applyVerification } from './apply.js';
-import { isSecretCandidate, secretMetadata } from './context.js';
+import { secretMetadata } from './context.js';
 import {
   LlmVerificationSchema,
   parseVerification,
@@ -71,11 +71,11 @@ export class Verifier {
    * throws for provider failures: they end in an `unverified` outcome.
    */
   async verify(ctx: LlmCallContext, input: VerifyFindingInput): Promise<VerifyOutcome> {
-    // A secret candidate is shown its metadata only, whatever context the caller passed.
-    const contextText = isSecretCandidate(input.candidate)
-      ? secretMetadata(input.candidate, ctx.redactor).text
-      : ((input as { readonly context?: VerifyContext }).context?.text ??
-        secretMetadata(input.candidate, ctx.redactor).text);
+    // A secret variant has no context field: it is shown its metadata only.
+    const contextText =
+      input.kind === 'secret'
+        ? secretMetadata(input.candidate, ctx.redactor).text
+        : input.context.text;
     const messages = this.messages(input.candidate, contextText, (t) => ctx.redactor.redact(t));
     const calls: LlmCallRecord[] = [];
     let retryOf: string | null = null;

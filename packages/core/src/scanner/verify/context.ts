@@ -4,7 +4,12 @@
 import { estimateTokens } from '../../ai/calibrator.js';
 import type { PathPolicy } from '../../policy/path-policy.js';
 import type { Redactor } from '../../security/redactor.js';
-import type { ScanCandidate, VerifyContext } from '../types.js';
+import {
+  isSecretCandidate,
+  type ScanCandidate,
+  type SecretScanCandidate,
+  type VerifyContext,
+} from '../types.js';
 
 /** Lines shown on each side of a candidate's first location. */
 export const VERIFY_CONTEXT_LINES = 30;
@@ -27,26 +32,20 @@ function wrap(body: string, truncated: boolean): VerifyContext {
   return { text: `${OPEN}\n${body}\n${CLOSE}`, truncated };
 }
 
-export function isSecretCandidate(candidate: ScanCandidate): boolean {
-  return candidate.secret !== undefined || candidate.ruleId.startsWith('secrets.');
-}
-
-export function secretMetadata(candidate: ScanCandidate, redactor: Redactor): VerifyContext {
+export function secretMetadata(candidate: SecretScanCandidate, redactor: Redactor): VerifyContext {
   const location = candidate.locations[0];
   const rows: string[] = ['Secret-like literal (the value is withheld).'];
   if (location !== undefined) {
     rows.push(`Position: ${redactor.redact(location.path)}:${String(location.line)}`);
   }
   const secret = candidate.secret;
-  if (secret !== undefined) {
-    rows.push(
-      `Assigned to: ${secret.identifier === null ? 'no identifier' : redactor.redact(secret.identifier)}`,
-      `Length: ${String(secret.length)} characters`,
-      `Entropy: ${secret.entropy.toFixed(2)} bits per character`,
-      `Character classes: ${secret.charClasses.length === 0 ? 'none' : secret.charClasses.join(', ')}`,
-      `Provider format: ${secret.provider === null ? 'none recognized' : redactor.redact(secret.provider)}`,
-    );
-  }
+  rows.push(
+    `Assigned to: ${secret.identifier === null ? 'no identifier' : redactor.redact(secret.identifier)}`,
+    `Length: ${String(secret.length)} characters`,
+    `Entropy: ${secret.entropy.toFixed(2)} bits per character`,
+    `Character classes: ${secret.charClasses.length === 0 ? 'none' : secret.charClasses.join(', ')}`,
+    `Provider format: ${secret.provider === null ? 'none recognized' : redactor.redact(secret.provider)}`,
+  );
   return wrap(escapeMarkup(rows.join('\n')), false);
 }
 
