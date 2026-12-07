@@ -111,7 +111,9 @@ export function scanSecurityHeaders(pages: readonly HeaderPageInput[]): HeaderSc
   for (const page of pages) {
     if (page.status === null || page.status < 200 || page.status > 299) continue;
     if (page.documentHeaders === undefined || page.documentHeaders === null) continue;
-    const url = parseUrl(page.url);
+    // The structural target, not the redacted URL: a value redacted as a whole (an `.env` entry
+    // equal to the origin) would otherwise make the page unparsable and skip it.
+    const url = parseUrl(page.documentTarget ?? page.url);
     if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) continue;
     checked.push({ url, href: page.url, headers: page.documentHeaders });
   }

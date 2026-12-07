@@ -234,6 +234,11 @@ export interface SecurityHeaderSnapshot {
 export interface HeaderPageInput {
   /** Final URL after redirects (redacted). */
   readonly url: string;
+  /**
+   * `origin + pathname` of the final URL with secret path segments masked one by one (see
+   * security/structural-key.ts); the header rules key findings on it. Absent: `url` is used.
+   */
+  readonly documentTarget?: string | null;
   /** Main-document HTTP status; only 2xx responses are checked. */
   readonly status: number | null;
   /** Absent or null when no headers were captured; such pages are skipped. */

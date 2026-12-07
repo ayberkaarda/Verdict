@@ -2621,6 +2621,7 @@ class RunExecution {
       url: crawled.url,
       status: crawled.status,
       documentHeaders: crawled.documentHeaders ?? null,
+      ...(crawled.documentTarget === undefined ? {} : { documentTarget: crawled.documentTarget }),
     });
     const byImpact = crawled.axe.byImpact;
     this.emit({

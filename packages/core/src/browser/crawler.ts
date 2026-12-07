@@ -6,6 +6,7 @@ import { CancelledError, errorMessage, sleep } from './abort.js';
 import { runAxe, SKIPPED_AXE, type AxeSummary } from './axe.js';
 import { captureScreenshot, type EvidenceWriter } from './evidence.js';
 import { navigate } from './navigate.js';
+import { structuralUrl } from '../security/structural-key.js';
 import { logUrl } from './redaction.js';
 import {
   observeContext,
@@ -72,6 +73,12 @@ export interface CrawledPage {
    * arrived, absent from producers that do not capture them.
    */
   readonly documentHeaders?: SecurityHeaderSnapshot | null;
+  /**
+   * `origin + pathname` of the final URL when it is on the app, each path segment holding a secret
+   * replaced by a keyed token (security/structural-key.ts): the header rules key findings on it.
+   * `null` off the app or without a response; absent from producers that do not set it.
+   */
+  readonly documentTarget?: string | null;
 }
 
 export interface CrawlResult {
@@ -248,6 +255,7 @@ async function visitPage(
           blocked: [...policy.blocked],
           durationMs: Date.now() - started,
           documentHeaders,
+          documentTarget: onApp ? structuralUrl(finalUrl, redactor) : null,
         };
         return { page: crawled, links, finalKey: onApp ? crawlKey(finalUrl, origin) : null };
       },
@@ -287,6 +295,7 @@ async function visitPage(
       blocked: [],
       durationMs: Date.now() - started,
       documentHeaders: null,
+      documentTarget: null,
     };
     opts.onPage(page);
     return { page, links: [], finalKey: null };
