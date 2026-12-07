@@ -21,7 +21,8 @@ export interface SecurityScoreFindingRow {
 function mapVerification(row: SecurityScoreFindingRow): SecurityVerification {
   if (row.verification === 'deterministic') return 'deterministic';
   if (row.verification === 'llm_confirmed') return { kind: 'llm', confidence: row.confidence };
-  // llm_rejected, unverified, null and absent are never counted.
+  if (row.verification === 'llm_rejected') return 'rejected';
+  // unverified, null and absent are never counted.
   return 'unverified';
 }
 

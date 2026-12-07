@@ -92,7 +92,7 @@ describe('securityScoreInput', () => {
     expect(score.security).toBe(1);
   });
 
-  it('maps verification: deterministic, llm_confirmed with confidence, everything else unverified', () => {
+  it('maps verification: deterministic, llm_confirmed with confidence, llm_rejected, everything else unverified', () => {
     const input = securityScoreInput(
       [
         row({ ruleId: 'd' }),
@@ -107,7 +107,7 @@ describe('securityScoreInput', () => {
     expect(input?.findings.map((f) => f.verification)).toEqual([
       'deterministic',
       { kind: 'llm', confidence: 0.85 },
-      'unverified',
+      'rejected',
       'unverified',
       'unverified',
       'unverified',
