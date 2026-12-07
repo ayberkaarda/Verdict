@@ -21,6 +21,7 @@ export const RunPhaseValues = [
   'analyzing',
   'adapting',
   'scanning',
+  'probing',
   'reporting',
   'done',
   'cancelled',
@@ -230,6 +231,66 @@ export type AuditNotRunReason = z.infer<typeof AuditNotRunReasonSchema>;
 export const AuditPackageManagerValues = ['npm', 'pnpm', 'yarn', 'bun'] as const;
 export const AuditPackageManagerSchema = z.enum(AuditPackageManagerValues);
 export type AuditPackageManager = z.infer<typeof AuditPackageManagerSchema>;
+
+/**
+ * The active security probes of a Deep run (SPEC §9.7), in the order PROBING runs them: the
+ * rate-limit probe goes last because it is the only one with a side effect on the app (failed
+ * logins of a synthetic user). A probe's status reuses {@link ScannerStatusValues}.
+ */
+export const ProbeIdValues = [
+  'verbose_errors',
+  'reflected_xss',
+  'open_redirect',
+  'idor',
+  'auth_bypass',
+  'rate_limit',
+] as const;
+export const ProbeIdSchema = z.enum(ProbeIdValues);
+export type ProbeId = z.infer<typeof ProbeIdSchema>;
+
+/**
+ * Why PROBING as a whole, or one probe, did not run or stopped early. Run level: `mode` (not a
+ * Deep run), `app_not_started`, `not_authorised` (no in-scope origin was managed or authorised),
+ * `non_loopback` (only non-loopback origins), `deadline`, `cancelled`, `budget`. Probe level: the
+ * surface had nothing to probe (`no_targets`), no test credentials (`no_credentials`), no login
+ * spec or page (`no_login_page`), the probe login failed (`login_failed`), no logout action was
+ * found (`no_logout`), or the shared request cap, the deadline or a cancel stopped it.
+ */
+export const ProbeNotRunReasonValues = [
+  'mode',
+  'app_not_started',
+  'not_authorised',
+  'non_loopback',
+  'no_targets',
+  'no_credentials',
+  'no_login_page',
+  'login_failed',
+  'no_logout',
+  'budget',
+  'deadline',
+  'cancelled',
+] as const;
+export const ProbeNotRunReasonSchema = z.enum(ProbeNotRunReasonValues);
+export type ProbeNotRunReason = z.infer<typeof ProbeNotRunReasonSchema>;
+
+/**
+ * How one origin of the run was decided for probing (SPEC §4.6). In scope: started by this run
+ * from a trusted workspace (`managed`), authorised before the run (`pre_authorised`), or during
+ * it (`answered`). Out of scope: the user said no (`declined`), no answer arrived before PROBING
+ * started (`not_answered`), the host is not loopback (`non_loopback`), or an authorised origin is
+ * not one of the run's verified origins (`not_in_origin_set`). Never stored beyond the run.
+ */
+export const ProbeOriginStatusValues = [
+  'managed',
+  'pre_authorised',
+  'answered',
+  'declined',
+  'not_answered',
+  'non_loopback',
+  'not_in_origin_set',
+] as const;
+export const ProbeOriginStatusSchema = z.enum(ProbeOriginStatusValues);
+export type ProbeOriginStatus = z.infer<typeof ProbeOriginStatusSchema>;
 
 /** `findings.patch_status`, set by the FindingCritic (SPEC §8.5). */
 export const PatchStatusValues = ['applies', 'does_not_apply', 'rejected', 'none'] as const;
