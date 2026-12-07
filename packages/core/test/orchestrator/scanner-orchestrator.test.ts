@@ -11,13 +11,14 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
-import type { RunEvent, RunSummary } from '@verdict/shared';
+import { RunEventSchema, type RunEvent, type RunSummary } from '@verdict/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DbSettingsStore } from '../../src/ai/profiles/index.js';
 import { computeStoredRunScore } from '../../src/analysis/index.js';
 import type { CrawledPage } from '../../src/browser/index.js';
 import type { DatabaseService } from '../../src/db/database.js';
 import { findings, runEvents, runs } from '../../src/db/schema.js';
+import { redactBySchema } from '../../src/orchestrator/run-helpers.js';
 import { RunOrchestrator, type RunStages } from '../../src/orchestrator/index.js';
 import { createScannerStage } from '../../src/orchestrator/stages.js';
 import { PathPolicy } from '../../src/policy/path-policy.js';
@@ -26,6 +27,7 @@ import {
   parseAuditRegistryOrigin,
   SessionAuditConsents,
 } from '../../src/scanner/audit/consent.js';
+import { scanSecurityHeaders } from '../../src/scanner/headers.js';
 import type {
   AuditSpawn,
   AuditStageInput,
@@ -36,6 +38,7 @@ import type {
   SecretScanCandidate,
   SecurityHeaderSnapshot,
 } from '../../src/scanner/types.js';
+import { createRedactor } from '../../src/security/redactor.js';
 import { WorkspaceTrustStore } from '../../src/trust/index.js';
 import {
   collect,
@@ -336,6 +339,114 @@ describe('RunOrchestrator: SCANNING', () => {
     expect(rows.some((row) => row.ruleId === 'secrets.high-entropy-literal')).toBe(true);
     expect(JSON.stringify(rows)).not.toContain(SECRET);
     expect(JSON.stringify(summary)).not.toContain(SECRET);
+  });
+
+  it('preserves scanner scoring keys when dotenv literals collide with rules, routes and paths', async () => {
+    const ruleId = EVAL.ruleId;
+    const paths = [
+      'config/keys/a.pem',
+      'config/keys/b.pem',
+      'src/private-a/index.js',
+      'src/private-b/index.js',
+      'src/private-a-suffix/index.js',
+    ] as const;
+    const headerCandidates = scanSecurityHeaders(SITE).candidates;
+    const scanner = fakeScanner(() =>
+      Promise.resolve({
+        status: 'completed',
+        filesScanned: paths.length,
+        filesSkipped: 0,
+        aborted: false,
+        candidates: [
+          // Feed known header candidates into the run to exercise event redaction of URLs.
+          ...headerCandidates,
+          ...paths.map((target): PlainScanCandidate => ({
+            ...EVAL,
+            target,
+            severity: 'low',
+            confidence: 1,
+            verification: 'deterministic',
+            title: `${ruleId} found at ${target}`,
+            locations: [{ path: target, line: 1, column: 1 }],
+          })),
+        ],
+      }),
+    );
+    const before = await run({ scanner: scanner.stage });
+    writeFileSync(
+      join(project.root, '.env'),
+      [
+        `A=${paths[0]}`,
+        `B=${paths[1]}`,
+        'C=private-a',
+        'D=private-b',
+        `APP_URL=${ORIGIN}`,
+        'CSP=headers.missing-csp',
+        `RULE=${ruleId}`,
+        'PHASE=scanning',
+      ].join('\n'),
+    );
+    const { summary, events } = await run({ scanner: scanner.stage });
+    expect(phases(events)).toContain('scanning:done');
+    expect(summary.score?.security).toBe(before.summary.score?.security);
+    expect(summary.score?.breakdown?.security?.penalty).toBe(
+      before.summary.score?.breakdown?.security?.penalty,
+    );
+    const rows = db.db.select().from(findings).where(eq(findings.runId, summary.runId)).all();
+    const targets = rows.filter((row) => row.ruleId === ruleId).map((row) => row.target);
+    // Every target holding a .env value is masked (whole path when the value spans segments,
+    // the segment otherwise, also when the value is only part of it), yet all stay distinct.
+    expect(new Set(targets).size).toBe(paths.length);
+    expect(
+      targets.filter((target) => /^\[REDACTED:[0-9a-f]{16}\]$/.test(target ?? '')),
+    ).toHaveLength(2);
+    expect(
+      targets.filter((target) => /^src\/\[REDACTED:[0-9a-f]{16}\]\/index\.js$/.test(target ?? '')),
+    ).toHaveLength(3);
+    for (const target of targets) {
+      for (const value of [paths[0], paths[1], 'private-a', 'private-b']) {
+        expect(target).not.toContain(value);
+      }
+    }
+    expect(rows.find((row) => row.ruleId === 'headers.missing-csp')?.target).toBe(`${ORIGIN}/`);
+    const listed = summary.findings?.filter((finding) => finding.ruleId === ruleId);
+    expect(new Set(listed?.map((finding) => finding.target))).toEqual(new Set(targets));
+    expect(computeStoredRunScore(db, summary.runId)).toEqual(summary.score);
+
+    const scannerEvent = events.find(
+      (event) => event.type === 'finding' && event.finding.ruleId === ruleId,
+    );
+    if (scannerEvent?.type !== 'finding') throw new Error('scanner finding missing');
+    expect(scannerEvent.finding.title).toContain('[REDACTED:dynamic]');
+    const other: RunEvent = {
+      ...scannerEvent,
+      finding: { ...scannerEvent.finding, source: 'llm' },
+    };
+    // The exemption is for scanner findings only: the same keys elsewhere are still redacted.
+    const redactor = createRedactor({
+      dynamicSecrets: [ruleId, scannerEvent.finding.target ?? ruleId],
+    });
+    expect(redactBySchema(RunEventSchema, other, redactor)).toMatchObject({
+      finding: { ruleId: '[REDACTED:dynamic]', target: '[REDACTED:dynamic]' },
+    });
+  });
+
+  it('keeps security n/a for a workspace scan with zero covered code files despite header findings', async () => {
+    const scanner = fakeScanner(() =>
+      Promise.resolve({
+        status: 'completed',
+        filesScanned: 0,
+        filesSkipped: 0,
+        aborted: false,
+        candidates: [],
+      }),
+    );
+    const { summary } = await run({ scanner: scanner.stage });
+    expect(summary.scanner).toMatchObject({ status: 'incomplete', sast: { status: 'incomplete' } });
+    expect(summary.findings?.some((finding) => finding.ruleId === 'headers.missing-csp')).toBe(
+      true,
+    );
+    expect(summary.score?.security).toBeNull();
   });
 
   it('still scans when the app did not start; the header rules are not run', async () => {
