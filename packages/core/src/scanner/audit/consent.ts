@@ -6,6 +6,7 @@
 import { z } from 'zod';
 import { AuditPackageManagerValues, type AuditPackageManager } from '@verdict/shared';
 import type { SettingsStore } from '../../ai/profiles/settings-store.js';
+import { withConsentHistory } from '../../consent-history/settings.js';
 import { normaliseOrigin } from '../../network/origin-set.js';
 import type { AuditConsentCheck, AuditConsentRecord } from '../types.js';
 
@@ -130,31 +131,51 @@ export class AuditConsentStore implements AuditConsentCheck {
   /** Records (or replaces) the folder's consent for exactly this origin. */
   grant(grant: AuditConsentGrant): AuditConsentRecord {
     const registryOrigin = parseAuditRegistryOrigin(grant.registryOrigin);
-    const existing = this.get(grant.projectPath);
-    if (
-      existing?.registryOrigin === registryOrigin &&
-      existing.packageManager === grant.packageManager
-    ) {
-      return existing;
-    }
-    const record: AuditConsentRecord = {
-      projectPath: grant.projectPath,
-      registryOrigin,
-      packageManager: grant.packageManager,
-      grantedAt: this.now(),
-    };
-    const others = this.list().filter((entry) => entry.projectPath !== grant.projectPath);
-    this.settings.write(AUDIT_CONSENTS_SETTINGS_KEY, [...others, record]);
-    return record;
+    return withConsentHistory(this.settings, (recordDecision) => {
+      const records = this.list();
+      const existing = records.find((record) => record.projectPath === grant.projectPath);
+      if (
+        existing?.registryOrigin === registryOrigin &&
+        existing.packageManager === grant.packageManager
+      ) {
+        return existing;
+      }
+      const record: AuditConsentRecord = {
+        projectPath: grant.projectPath,
+        registryOrigin,
+        packageManager: grant.packageManager,
+        grantedAt: this.now(),
+      };
+      const others = records.filter((entry) => entry.projectPath !== grant.projectPath);
+      this.settings.write(AUDIT_CONSENTS_SETTINGS_KEY, [...others, record]);
+      recordDecision({
+        kind: 'audit_consent',
+        decision: 'granted',
+        path: record.projectPath,
+        origin: registryOrigin,
+        at: record.grantedAt,
+      });
+      return record;
+    });
   }
 
   /** True if a consent was removed. */
   revoke(projectPath: string): boolean {
-    const records = this.list();
-    const remaining = records.filter((record) => record.projectPath !== projectPath);
-    if (remaining.length === records.length) return false;
-    this.settings.write(AUDIT_CONSENTS_SETTINGS_KEY, remaining);
-    return true;
+    return withConsentHistory(this.settings, (recordDecision) => {
+      const records = this.list();
+      const existing = records.find((record) => record.projectPath === projectPath);
+      if (existing === undefined) return false;
+      const remaining = records.filter((record) => record.projectPath !== projectPath);
+      this.settings.write(AUDIT_CONSENTS_SETTINGS_KEY, remaining);
+      recordDecision({
+        kind: 'audit_consent',
+        decision: 'revoked',
+        path: projectPath,
+        origin: existing.registryOrigin,
+        at: this.now(),
+      });
+      return true;
+    });
   }
 }
 
