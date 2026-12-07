@@ -1,6 +1,8 @@
-// SAST over the project folder (SPEC §4.7): a read-only walk through PathPolicy, parsing in a
-// worker. Placeholder until the implementation lands; the signatures are final.
-import type { SastInput, SastLimits, SastResult } from '../types.js';
+import { posix } from 'node:path';
+import type { DirectoryEntry, PathPolicy } from '../../policy/path-policy.js';
+import type { SastInput, SastLimits, SastResult, ScanCandidate } from '../types.js';
+import type { SourceFile } from './rules.js';
+import { createScannerWorker } from './worker-client.js';
 
 /** Default walk limits (SPEC §4.7). */
 export const SAST_LIMITS: SastLimits = Object.freeze({
@@ -26,6 +28,193 @@ export const SAST_LIMITS: SastLimits = Object.freeze({
   ]),
 });
 
-/** Walks the project folder and returns the SAST candidates. */
-export const runSast: (input: SastInput) => Promise<SastResult> = () =>
-  Promise.reject(new Error('not implemented'));
+const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts']);
+const CONFIG_EXTENSIONS = new Set(['.json', '.yml', '.yaml', '.toml', '.ini', '.properties']);
+const LOCKFILES = new Set([
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+  'deno.lock',
+  'composer.lock',
+]);
+const TEST_DIRS = new Set(['__tests__', 'test', 'tests', 'e2e', '__mocks__']);
+const BATCH_FILES = 24;
+const BATCH_BYTES = 2 * 1024 * 1024;
+
+function sourceKind(filename: string): SourceFile['kind'] | undefined {
+  if (filename === '.env.example' || filename === 'dockerfile') return 'config';
+  if (filename.startsWith('.env') || filename.endsWith('.min.js') || LOCKFILES.has(filename)) {
+    return undefined;
+  }
+  const extension = posix.extname(filename);
+  if (CODE_EXTENSIONS.has(extension)) return 'code';
+  if (CONFIG_EXTENSIONS.has(extension)) return 'config';
+  return extension === '.pem' || extension === '.key' ? 'key' : undefined;
+}
+
+type SourceEntry = Omit<SourceFile, 'content'>;
+
+async function readDirectory(paths: PathPolicy, directory: string): Promise<DirectoryEntry[]> {
+  try {
+    if (paths.relative(await paths.resolve(directory)) !== directory) return [];
+    const entries = await paths.readDir(directory);
+    if (paths.relative(await paths.resolve(directory)) !== directory) return [];
+    return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  } catch {
+    return [];
+  }
+}
+
+async function* eligibleFiles(
+  input: SastInput,
+  ignore: ReadonlySet<string>,
+  maxDepth: number,
+  directory = '',
+  depth = 0,
+  inTestDir = false,
+): AsyncGenerator<SourceEntry> {
+  // A function call, so the check after each await is not narrowed away.
+  const stopped = (): boolean => input.signal.aborted;
+  if (stopped()) return;
+  const entries = await readDirectory(input.paths, directory);
+  for (const entry of entries) {
+    if (stopped()) return;
+    const name = entry.name.toLowerCase();
+    const path = directory === '' ? entry.name : `${directory}/${entry.name}`;
+    if (entry.kind === 'directory' && depth < maxDepth && !ignore.has(name)) {
+      yield* eligibleFiles(
+        input,
+        ignore,
+        maxDepth,
+        path,
+        depth + 1,
+        inTestDir || TEST_DIRS.has(name),
+      );
+    } else if (entry.kind === 'file') {
+      const kind = sourceKind(name);
+      if (kind !== undefined) {
+        yield { path, kind, test: inTestDir || /\.(?:test|spec)\./.test(name) };
+      }
+    }
+  }
+}
+
+type ReadResult =
+  { readonly kind: 'skipped' | 'bytes' } | { readonly kind: 'read'; readonly data: Buffer };
+
+async function readSource(
+  { paths, signal }: SastInput,
+  path: string,
+  maxFileBytes: number,
+  remaining: number,
+): Promise<ReadResult> {
+  try {
+    const file = await paths.open(path);
+    try {
+      if (paths.relative(file.path) !== path || file.size > maxFileBytes) {
+        return { kind: 'skipped' };
+      }
+      if (file.size > remaining) return { kind: 'bytes' };
+      // The verified size bounds the read even if the file grows while the scanner holds it open.
+      const data = Buffer.alloc(file.size);
+      let offset = 0;
+      while (offset < data.length) {
+        signal.throwIfAborted();
+        const { bytesRead } = await file.handle.read(data, offset, data.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      return { kind: 'read', data: data.subarray(0, offset) };
+    } finally {
+      await file.handle.close();
+    }
+  } catch {
+    return { kind: 'skipped' };
+  }
+}
+
+/** Walks the project through PathPolicy and scans bounded batches in a cancellable worker. */
+export async function runSast(input: SastInput): Promise<SastResult> {
+  const { signal, limits = SAST_LIMITS } = input;
+  const candidates: ScanCandidate[] = [];
+  const secretValues = new Set<string>();
+  let filesScanned = 0;
+  let filesSkipped = 0;
+  let filesRead = 0;
+  let bytesRead = 0;
+  let batchBytes = 0;
+  let limitHit: SastResult['limitHit'];
+  let worker: ReturnType<typeof createScannerWorker> | undefined;
+  let workerFailed = false;
+  const batch: SourceFile[] = [];
+
+  const flush = async (): Promise<void> => {
+    if (batch.length === 0 || signal.aborted) return;
+    worker ??= createScannerWorker(signal);
+    const result = await worker.scan(batch);
+    candidates.push(...result.candidates);
+    for (const value of result.secretValues) secretValues.add(value);
+    filesScanned += result.filesScanned;
+    filesSkipped += result.filesSkipped;
+    batch.length = 0;
+    batchBytes = 0;
+  };
+
+  function reachedLimit(): SastResult['limitHit'] {
+    if (filesRead >= limits.maxFiles) return 'files';
+    if (bytesRead >= limits.maxTotalBytes) return 'bytes';
+    return undefined;
+  }
+
+  try {
+    const ignore = new Set(limits.ignoreDirs.map((name) => name.toLowerCase()));
+    for await (const entry of eligibleFiles(input, ignore, limits.maxDepth)) {
+      // A cap counts as hit only when another eligible file is left over, so a project with
+      // exactly `maxFiles` files (or bytes) still completes.
+      limitHit = reachedLimit();
+      if (limitHit !== undefined) {
+        filesSkipped += 1;
+        break;
+      }
+      const file = await readSource(
+        input,
+        entry.path,
+        limits.maxFileBytes,
+        limits.maxTotalBytes - bytesRead,
+      );
+      if (file.kind !== 'read') {
+        filesSkipped += 1;
+        if (file.kind === 'bytes') {
+          limitHit = 'bytes';
+          break;
+        }
+        continue;
+      }
+      filesRead += 1;
+      bytesRead += file.data.length;
+      batchBytes += file.data.length;
+      batch.push({ ...entry, content: file.data.toString('utf8') });
+      if (signal.aborted) break;
+      if (batch.length >= BATCH_FILES || batchBytes >= BATCH_BYTES) await flush();
+    }
+    await flush();
+  } catch {
+    workerFailed = !signal.aborted;
+  } finally {
+    await worker?.close();
+    // The caller redacts these before anything leaves the run, aborted or not.
+    input.registerSecrets([...secretValues]);
+  }
+  const aborted = signal.aborted;
+  return {
+    status: aborted || workerFailed || limitHit !== undefined ? 'incomplete' : 'completed',
+    filesScanned,
+    filesSkipped: filesSkipped + batch.length,
+    ...(limitHit === undefined ? {} : { limitHit }),
+    candidates,
+    aborted,
+  };
+}
