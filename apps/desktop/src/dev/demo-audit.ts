@@ -97,13 +97,9 @@ const FALLBACK: DemoProjectAudit = {
   packageCount: 310,
 };
 
-function folderName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-}
-
 export interface DemoAudit {
   status: (path: string) => AuditStatus;
-  grant: (shown: AuditStatus) => AuditStatus;
+  grant: (path: string, shown: AuditStatus) => AuditStatus;
   revoke: (path: string) => boolean;
   list: () => AuditConsentInfo[];
 }
@@ -179,7 +175,14 @@ export function createDemoAudit(options: {
           ? null
           : { registryOrigin: consent.registryOrigin, grantedAt: consent.grantedAt },
       consented: consent?.registryOrigin === project.registry.origin,
-      consentText: `Send the names and versions of the packages in ${lockfile} to ${project.registry.origin} when a Standard or Deep run audits ${folderName(path)}.`,
+      // Worded like the engine's consent text.
+      consentText:
+        `Verdict will run "${project.packageManager} audit --json" in this project. ${project.packageManager} sends ` +
+        `the names and versions of every dependency in ${lockfile} to ${project.registry.origin}. Scoped ` +
+        `registries (@scope:registry) are ignored: scoped packages are sent to ${project.registry.origin} ` +
+        `as well. The package manager also sends the registry credentials configured in .npmrc, if ` +
+        `any. The consent covers only ${project.registry.origin}; if the project's registry changes, Verdict ` +
+        `asks again.`,
       packageCount: project.packageCount,
       packageManagerVersion: project.version,
       ...(project.packageSample === undefined ? {} : { packageSample: project.packageSample }),
@@ -189,9 +192,11 @@ export function createDemoAudit(options: {
 
   return {
     status,
-    grant(shown) {
-      const fresh = status(shown.canonicalPath);
+    grant(path, shown) {
+      // Like the engine: the selected folder must still resolve to the canonical one shown.
+      const fresh = status(path);
       if (
+        fresh.canonicalPath !== shown.canonicalPath ||
         !fresh.trusted ||
         !fresh.supported ||
         fresh.registry === null ||

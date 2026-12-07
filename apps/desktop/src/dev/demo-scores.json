@@ -1,0 +1,6878 @@
+{
+  "entries": [
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.72,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7142,
+        "functional": 0.5,
+        "stability": 0.9474,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7172,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": false,
+          "findings": []
+        }
+      },
+      "score": {
+        "overall": 0.7208,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": null,
+        "notes": [
+          "Functional score is capped at 0.5 because a p0 test failed or timed out.",
+          "Security score is n/a because the security scanner did not complete."
+        ],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3125,
+            "a11y": 0.1875,
+            "security": null
+          },
+          "security": {
+            "completed": false,
+            "penalty": 0,
+            "counted": [],
+            "partial": false,
+            "unverifiedHigh": 0
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5907,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": 0.07,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.93,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.6427,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": 0.33,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.67,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5858,
+        "functional": 0.5,
+        "stability": 0.9474,
+        "a11y": 0.9,
+        "security": 0.07,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.93,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": false,
+          "findings": []
+        }
+      },
+      "score": {
+        "overall": 0.7148,
+        "functional": 0.5,
+        "stability": 0.9474,
+        "a11y": 0.9,
+        "security": null,
+        "notes": [
+          "Functional score is capped at 0.5 because a p0 test failed or timed out.",
+          "Security score is n/a because the security scanner did not complete."
+        ],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3125,
+            "a11y": 0.1875,
+            "security": null
+          },
+          "security": {
+            "completed": false,
+            "penalty": 0,
+            "counted": [],
+            "partial": false,
+            "unverifiedHigh": 0
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.6378,
+        "functional": 0.5,
+        "stability": 0.9474,
+        "a11y": 0.9,
+        "security": 0.33,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.67,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5884,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": 0.07,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.93,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": false,
+          "findings": []
+        }
+      },
+      "score": {
+        "overall": 0.718,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": null,
+        "notes": [
+          "Functional score is capped at 0.5 because a p0 test failed or timed out.",
+          "Security score is n/a because the security scanner did not complete."
+        ],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3125,
+            "a11y": 0.1875,
+            "security": null
+          },
+          "security": {
+            "completed": false,
+            "penalty": 0,
+            "counted": [],
+            "partial": false,
+            "unverifiedHigh": 0
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.6404,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": 0.33,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.67,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7221,
+        "functional": 0.5,
+        "stability": 0.9737,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.8431,
+        "functional": 0.9803,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": 0.33,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.67,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.9425,
+        "functional": 0.9408,
+        "stability": 0.9737,
+        "a11y": 0.9,
+        "security": null,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7221,
+        "functional": 0.5,
+        "stability": 0.9737,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.799,
+        "functional": 1,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": 0.07,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.93,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.98,
+        "functional": 1,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": null,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": null,
+        "functional": null,
+        "stability": 1,
+        "a11y": 1,
+        "security": null,
+        "notes": [
+          "Functional score is n/a because fewer than three tests were executed.",
+          "Overall score is n/a because the functional score is n/a."
+        ],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": null,
+            "stability": null,
+            "a11y": null,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          }
+        ]
+      },
+      "score": {
+        "overall": null,
+        "functional": null,
+        "stability": 1,
+        "a11y": 0.95,
+        "security": null,
+        "notes": [
+          "Functional score is n/a because fewer than three tests were executed.",
+          "Overall score is n/a because the functional score is n/a."
+        ],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": null,
+            "stability": null,
+            "a11y": null,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.99,
+        "functional": 1,
+        "stability": 1,
+        "a11y": 0.95,
+        "security": null,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.98,
+        "functional": 1,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": null,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7027,
+        "functional": 0.5,
+        "stability": 0.9091,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7069,
+        "functional": 0.5,
+        "stability": 0.9231,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.71,
+        "functional": 0.5,
+        "stability": 0.9333,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7113,
+        "functional": 0.5,
+        "stability": 0.9375,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7133,
+        "functional": 0.5,
+        "stability": 0.9444,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.715,
+        "functional": 0.5,
+        "stability": 0.95,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7164,
+        "functional": 0.5,
+        "stability": 0.9545,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7175,
+        "functional": 0.5,
+        "stability": 0.9583,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7185,
+        "functional": 0.5,
+        "stability": 0.9615,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.7193,
+        "functional": 0.5,
+        "stability": 0.9643,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ]
+      },
+      "score": {
+        "overall": 0.72,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": null,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          },
+          "weights": {
+            "functional": 0.5,
+            "stability": 0.3,
+            "a11y": 0.2,
+            "security": null
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1163,7 +1163,11 @@ export function createDemoHistoryBackend(
           startedAt: run.startedAt,
           finishedAt: detail.summary.finishedAt,
           partial: run.partial,
-          score: run.score === null ? null : { ...run.score },
+          // As stored: the score's JSON, without absent optional fields.
+          score:
+            run.score === null
+              ? null
+              : (JSON.parse(JSON.stringify(run.score)) as RunExport['run']['score']),
           metrics: detail.metrics,
         },
         pages: detail.pages.map((page) => ({

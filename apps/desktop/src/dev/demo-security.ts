@@ -105,16 +105,19 @@ export const DEMO_SECURITY_FINDINGS: readonly SecurityFindingInfo[] = [
     id: 'sec-sql-search',
     severity: 'high',
     confidence: 0.91,
-    scannerConfidence: 0.74,
     title: 'SQL query built by string concatenation',
     ruleId: 'sql.string-concat',
     target: 'apps/api/src/orders/search.ts',
     files: ['apps/api/src/orders/search.ts:48:7'],
     verification: 'llm_confirmed',
-    verifiedBy: { model: 'claude-sonnet-4-5', contextLines: 61 },
-    rationale:
-      'Confirmed. status comes from req.query through buildFilter() on line 46, is joined into the SQL text on line 48 and goes straight to db.query(). No validation sits on that path.',
-    observations: [{ text: 'line 48', evidenceIds: ['source:apps/api/src/orders/search.ts:48'] }],
+    // As the engine records it: the verifier's rationale is an observation of the finding.
+    observations: [
+      { text: 'line 48', evidenceIds: ['source:apps/api/src/orders/search.ts:48'] },
+      {
+        text: 'Verifier (vulnerable): status comes from req.query through buildFilter() on line 46, is joined into the SQL text on line 48 and goes straight to db.query(). No validation sits on that path.',
+        evidenceIds: ['source:apps/api/src/orders/search.ts:48'],
+      },
+    ],
     hypothesis: 'Request input is concatenated into SQL text.',
     recommendation:
       'Pass the value as a bound parameter so the driver escapes it. Keep the allowed statuses in a fixed list and reject anything else.',
@@ -216,16 +219,18 @@ export const DEMO_SECURITY_FINDINGS: readonly SecurityFindingInfo[] = [
     id: 'sec-eval-template',
     severity: 'medium',
     confidence: 0.12,
-    scannerConfidence: 0.58,
     title: 'new Function with a non-literal body',
     ruleId: 'code.eval-non-literal',
     target: 'apps/web/src/lib/template.ts',
     files: ['apps/web/src/lib/template.ts:14:18'],
     verification: 'llm_rejected',
-    verifiedBy: { model: 'claude-sonnet-4-5', contextLines: 52 },
-    rationale:
-      'Not exploitable. The body comes from TEMPLATES, a constant map keyed by a closed union, and no request data reaches it.',
-    observations: [{ text: 'line 14', evidenceIds: ['source:apps/web/src/lib/template.ts:14'] }],
+    observations: [
+      { text: 'line 14', evidenceIds: ['source:apps/web/src/lib/template.ts:14'] },
+      {
+        text: 'Verifier (not_vulnerable): the body comes from TEMPLATES, a constant map keyed by a closed union, and no request data reaches it.',
+        evidenceIds: ['source:apps/web/src/lib/template.ts:14'],
+      },
+    ],
     hypothesis: 'Code is compiled from a string at runtime.',
     recommendation:
       'Kept for review. If the templates ever come from outside the bundle, replace new Function with a template engine that does not evaluate code.',
@@ -421,25 +426,3 @@ export const QUICK_SCANNER: ScannerSummary = {
   verification: { confirmed: 0, rejected: 0, unverified: 0 },
   audit: { status: 'not_run', reason: 'quick_mode' },
 };
-
-const PENALTY = { critical: 0.4, high: 0.2, medium: 0.05, low: 0.01 } as const;
-
-/** The security sub-score of a completed demo scan (SPEC §7), or null when it is n/a. */
-export function demoSecurityScore(scanner: DemoScanner): number | null {
-  if (scanner.incomplete === true) {
-    return null;
-  }
-  const seen = new Set<string>();
-  let penalty = 0;
-  for (const finding of demoScanFindings(scanner)) {
-    const counted =
-      finding.verification === 'deterministic' ||
-      (finding.verification === 'llm_confirmed' && finding.confidence >= 0.8);
-    const key = `${finding.ruleId ?? ''}|${finding.target ?? ''}`;
-    if (counted && !seen.has(key)) {
-      seen.add(key);
-      penalty += PENALTY[finding.severity];
-    }
-  }
-  return Math.round((1 - Math.min(1, penalty)) * 10_000) / 10_000;
-}

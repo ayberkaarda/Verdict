@@ -191,8 +191,8 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
     auditStatus(path) {
       return Promise.resolve(audit.status(path));
     },
-    grantAudit(shown) {
-      return Promise.resolve(audit.grant(shown));
+    grantAudit(path, shown) {
+      return Promise.resolve(audit.grant(path, shown));
     },
     revokeAudit(path) {
       return Promise.resolve(audit.revoke(path));
