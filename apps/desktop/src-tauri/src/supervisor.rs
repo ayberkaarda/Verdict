@@ -45,8 +45,9 @@ const TRUNCATION_MARKER: &[u8] = b" [verdict-shell: line truncated]";
 /// The bundled Node runtime, next to the app executable (Tauri `externalBin`).
 pub const BUNDLED_NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 
-/// The CLI entry point inside the app's resource directory.
-pub const BUNDLED_CLI_ENTRY: [&str; 2] = ["engine", "main.js"];
+/// The CLI entry point inside the app's resource directory (`scripts/package/stage.mjs` stages
+/// the CLI package there with its production `node_modules`).
+pub const BUNDLED_CLI_ENTRY: [&str; 3] = ["engine", "dist", "main.js"];
 
 /// Restart policy.
 #[derive(Debug, Clone)]
@@ -166,7 +167,7 @@ impl SupervisorConfig {
         })
     }
 
-    /// Packaged app: `<exe_dir>/node <resource_dir>/engine/main.js engine --stdio --data-dir`.
+    /// Packaged app: `<exe_dir>/node <resource_dir>/engine/dist/main.js engine --stdio --data-dir`.
     /// Never falls back to anything on the host.
     ///
     /// # Errors

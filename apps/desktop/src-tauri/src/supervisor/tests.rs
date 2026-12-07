@@ -546,7 +546,11 @@ fn the_bundled_sidecar_is_resolved_from_the_install_and_never_falls_back() {
     let missing = SupervisorConfig::bundled(&paths).unwrap_err();
     assert_eq!(missing.what, "engine entry point");
 
-    let entry = paths.resource_dir.join("engine").join("main.js");
+    let entry = paths
+        .resource_dir
+        .join("engine")
+        .join("dist")
+        .join("main.js");
     std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
     std::fs::write(&entry, b"").unwrap();
     let config = SupervisorConfig::bundled(&paths).unwrap();
