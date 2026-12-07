@@ -60,7 +60,16 @@ export function RunViewScreen() {
   if (run === null) {
     return historyRunId === null ? <NoRun /> : <StoredRun runId={historyRunId} />;
   }
-  return <RunView key={run.runId} run={run} readOnly={historyRunId !== null} />;
+  // A run this window followed knows its own project folder; the consent goes to exactly it.
+  const projectFolder = run.target.kind === 'managed' ? run.target.projectPath : undefined;
+  return (
+    <RunView
+      key={run.runId}
+      run={run}
+      readOnly={historyRunId !== null}
+      projectFolder={projectFolder}
+    />
+  );
 }
 
 /** A run from History this window did not follow: shown from its stored record. */
@@ -74,7 +83,9 @@ function StoredRun({ runId }: { runId: string }) {
     [detail.data],
   );
   if (run !== null) {
-    return <RunView run={run} readOnly />;
+    // The stored record names the project but not its folder (the contract carries no local
+    // paths), and a name can match several checkouts: no consent action is offered here.
+    return <RunView run={run} readOnly projectFolder={undefined} />;
   }
   return (
     <div className="grid min-h-[70vh] place-items-center px-6 py-14">
@@ -170,7 +181,16 @@ const OUTCOME: Record<
   failed: { status: 'failed', label: 'Failed' },
 };
 
-function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
+function RunView({
+  run,
+  readOnly,
+  projectFolder,
+}: {
+  run: RunState;
+  readOnly: boolean;
+  /** The run's own project folder, when it is identified; the consent action needs it. */
+  projectFolder: string | undefined;
+}) {
   const backend = useBackend();
   const history = useHistoryBackend();
   const openTest = useNav((state) => state.openTest);
@@ -182,6 +202,7 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
     history.listFindings(run.runId),
   );
   const results = useMemo(() => resultsByTestId(stored.data ?? null), [stored.data]);
+  const readyFindings = storedFindings.status === 'ready' ? storedFindings.data : undefined;
   // Security findings have their own section once the run has finished; live, they list here.
   const securityIds = useMemo(
     () =>
@@ -211,16 +232,9 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   const setTab = useNav((state) => state.setRunTab);
   const live = run.status === 'running';
 
-  // The run's project folder, for the dependency-audit consent: the run's own path, or the
-  // recent project a stored run names.
-  const projectPath = useRunStore((state) => {
-    const named = run.target.projectPath;
-    if (named === undefined) {
-      return undefined;
-    }
-    const known = state.projects.find((entry) => entry.path === named || entry.name === named);
-    return known?.path ?? (/[\\/]/.test(named) ? named : undefined);
-  });
+  // The dependency-audit consent targets the run's own folder only, never a folder looked up by
+  // project name; without one the consent action is omitted.
+  const projectPath = projectFolder;
   const auditVersion = useAuditConsent((state) => state.version);
   const askConsent = useAuditConsent((state) => state.ask);
   const markAsked = useAuditConsent((state) => state.markAsked);
@@ -355,7 +369,8 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
         ? { status: 'flaky' as const, label: 'Partial' }
         : OUTCOME[run.status];
 
-  const securityCount = run.findings.filter(isSecurityFinding).length;
+  // Live findings are known as they arrive; a finished run's count waits for the stored list.
+  const securityCount = live || storedFindings.status === 'ready' ? securityIds.size : undefined;
   const tabs: RunTabItem[] = [
     { key: 'overview', label: 'Overview' },
     { key: 'tests', label: 'Tests', count: run.tests.length },
@@ -431,7 +446,7 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
               onOpen={open}
               className="h-[560px]"
             />
-            <HealthPanel run={run} now={now} />
+            <HealthPanel run={run} now={now} stored={readyFindings} />
           </div>
         </>
       ) : (
@@ -448,7 +463,12 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
             onOpen={open}
             className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
           />
-          <HealthPanel run={run} now={now} className="lg:col-span-2 xl:col-span-1" />
+          <HealthPanel
+            run={run}
+            now={now}
+            stored={readyFindings}
+            className="lg:col-span-2 xl:col-span-1"
+          />
         </div>
       )}
       {findings.length === 0 ? null : (
@@ -582,7 +602,12 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
             ) : tab === 'security' ? (
               <SecuritySection
                 run={run}
-                stored={storedFindings.data}
+                stored={storedFindings.status === 'ready' ? storedFindings.data : undefined}
+                load={
+                  storedFindings.status === 'error'
+                    ? { status: 'error', message: storedFindings.message }
+                    : { status: storedFindings.status }
+                }
                 auditStatus={auditStatus.data}
                 onConsent={askAudit}
               />
