@@ -87,25 +87,50 @@ interface StackPattern {
   readonly min?: number;
 }
 
+// Every pattern is linear in its input: bounded quantifiers over character classes that cannot
+// match the next literal, so a hostile body cannot make a match backtrack (the app under test
+// controls the bodies, and `RegExp.exec` blocks the engine).
 const STACK_PATTERNS: readonly StackPattern[] = [
-  { label: 'Node.js stack frames', pattern: /\bat \S+ \(.+:\d+:\d+\)/g, min: 2 },
+  {
+    label: 'Node.js stack frames',
+    pattern: /\bat [^\s()]{1,200} \([^\n()]{1,300}:\d{1,7}:\d{1,7}\)/g,
+    min: 2,
+  },
   { label: 'Python traceback', pattern: /Traceback \(most recent call last\)/g },
-  { label: 'Java stack frame', pattern: /\.java:\d+\)/g },
-  { label: '.NET stack frame', pattern: / at .+ in .+:line \d+/g },
+  { label: 'Java stack frame', pattern: /\.java:\d{1,7}\)/g },
+  {
+    label: '.NET stack frame',
+    pattern: / at [\w.`$<>[\],]{1,200}\([^\n()]{0,300}\) in [^\n]{1,300}?:line \d{1,7}/g,
+  },
   { label: 'node_modules path', pattern: /node_modules[\\/]/g },
   {
     label: 'absolute source path with line number',
     pattern:
-      /(?:\b[A-Za-z]:[\\/]|(?<![\w.:/])\/(?:home|Users|usr|var|opt|srv|app|src|workspace)\/)[^\s'"()<>]*\.(?:[cm]?js|tsx?|py|rb|php|java|cs|go):\d+/g,
+      /(?:\b[A-Za-z]:[\\/]|(?<![\w.:/])\/(?:home|Users|usr|var|opt|srv|app|src|workspace)\/)[^\s'"()<>:]{0,300}\.(?:[cm]?js|tsx?|py|rb|php|java|cs|go):\d{1,7}/g,
   },
 ];
 
-/** Bodies longer than this are searched only up to it. */
-const STACK_SEARCH_CHARS = 1024 * 1024;
+/** Characters of a body the heuristics inspect, and of one line of it. */
+export const INSPECT_LIMITS = { bodyChars: 64 * 1024, lineChars: 2 * 1024 } as const;
+
+/**
+ * The start of a body as the heuristics read it: at most `INSPECT_LIMITS.bodyChars`, every line
+ * cut to `INSPECT_LIMITS.lineChars`, so their cost stays bounded whatever the app returns.
+ */
+export function inspectable(body: string): string {
+  const head =
+    body.length > INSPECT_LIMITS.bodyChars ? body.slice(0, INSPECT_LIMITS.bodyChars) : body;
+  return head
+    .split('\n')
+    .map((line) =>
+      line.length > INSPECT_LIMITS.lineChars ? line.slice(0, INSPECT_LIMITS.lineChars) : line,
+    )
+    .join('\n');
+}
 
 /** The label of the first stack-trace pattern `body` matches, or null. */
 export function findStackTrace(body: string): string | null {
-  const text = body.length > STACK_SEARCH_CHARS ? body.slice(0, STACK_SEARCH_CHARS) : body;
+  const text = inspectable(body);
   for (const { label, pattern, min = 1 } of STACK_PATTERNS) {
     pattern.lastIndex = 0;
     let count = 0;
@@ -134,6 +159,41 @@ export function rateLimitSignal(attempt: {
 }): string | null {
   if (attempt.status === 429) return 'status 429';
   if (attempt.headers['retry-after'] !== undefined) return 'a retry-after header';
-  if (RATE_LIMIT_TEXT.test(attempt.text)) return 'a throttling message';
+  if (RATE_LIMIT_TEXT.test(inspectable(attempt.text))) return 'a throttling message';
   return null;
+}
+
+/** Page text that says a login was rejected. */
+export const LOGIN_REJECTED_TEXT =
+  /invalid|incorrect|wrong|failed|not (?:match|recogni[sz]ed|found|valid)|unknown (?:user|e-?mail|account)|does not exist|no account/i;
+
+/**
+ * Whether one synthetic login attempt was recognisably rejected as a failed authentication: 401
+ * or 403; 200, 400 or 422 with a rejection message; or a redirect back to the login route. A 5xx,
+ * a missing response or any other outcome is inconclusive.
+ */
+export function loginRejected(
+  attempt: {
+    readonly status: number | null;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly text: string;
+  },
+  loginUrl: string,
+): boolean {
+  const { status } = attempt;
+  if (status === 401 || status === 403) return true;
+  if (status === 200 || status === 400 || status === 422) {
+    return LOGIN_REJECTED_TEXT.test(inspectable(attempt.text));
+  }
+  if (status === null || status < 300 || status >= 400) return false;
+  const location = attempt.headers['location'];
+  if (location === undefined) return false;
+  const target = URL.parse(location, loginUrl);
+  const login = URL.parse(loginUrl);
+  if (target === null || login === null) return false;
+  const trim = (path: string): string => path.replace(/\/+$/, '') || '/';
+  return (
+    (target.origin === login.origin && trim(target.pathname) === trim(login.pathname)) ||
+    /log-?in|sign-?in/i.test(target.pathname)
+  );
 }

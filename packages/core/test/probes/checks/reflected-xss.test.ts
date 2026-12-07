@@ -57,3 +57,59 @@ describe('reflected XSS probe', () => {
     expect((await reflectedXssCheck.run(run.context)).candidates).toHaveLength(0);
   });
 });
+
+describe('probe coverage', () => {
+  it('is incomplete when every request failed in transport', async () => {
+    const run = harness('reflected_xss', {
+      surface,
+      app: () => html('x'),
+      transportFails: () => true,
+    });
+    expect(await reflectedXssCheck.run(run.context)).toEqual({
+      status: 'incomplete',
+      candidates: [],
+    });
+  });
+
+  it('is completed when only some requests failed', async () => {
+    const run = harness('reflected_xss', {
+      surface,
+      app: () => html('x'),
+      transportFails: (url) => url.pathname === '/find',
+    });
+    expect((await reflectedXssCheck.run(run.context)).status).toBe('completed');
+  });
+});
+
+describe('state-changing GETs', () => {
+  it('never mutates links or forms that name an action', async () => {
+    const run = harness('reflected_xss', {
+      surface: surfaceOf({
+        pages: [
+          crawlPage(`${ORIGIN}/`, {
+            queryLinks: [
+              queryLink(`${ORIGIN}/items?action=delete&id=5&next=/list`),
+              queryLink(`${ORIGIN}/cart/remove?item=3`),
+              queryLink(`${ORIGIN}/newsletter?email=a&unsubscribe=1`),
+              // A status filter is not an action: probed.
+              queryLink(`${ORIGIN}/orders?status=cancelled`),
+            ],
+            forms: [
+              {
+                pageUrl: `${ORIGIN}/`,
+                action: `${ORIGIN}/transfer`,
+                method: 'GET',
+                inputs: [{ name: 'amount', type: 'text' }],
+                hasPassword: false,
+              },
+            ],
+          }),
+        ],
+      }),
+      app: () => html('ok'),
+    });
+    expect((await reflectedXssCheck.run(run.context)).status).toBe('completed');
+    expect(run.requests).toHaveLength(1);
+    expect(run.requests[0]).toMatch(/^GET http:\/\/127\.0\.0\.1:3400\/orders\?status=/);
+  });
+});

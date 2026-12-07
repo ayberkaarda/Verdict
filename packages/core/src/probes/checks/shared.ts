@@ -14,6 +14,7 @@ import {
   type ProbeStopReason,
   type ProbeSurface,
 } from '../types.js';
+import { inspectable } from '../markers.js';
 
 /** Thrown inside a check to end it early with a stop reason. */
 export class ProbeStop extends Error {
@@ -37,14 +38,52 @@ export function stopReasonOf(error: unknown, signal: AbortSignal): ProbeStopReas
   return null;
 }
 
+/**
+ * The outcome of a probe login that did not succeed. Without credentials or a login page the probe
+ * cannot run (`not_run`); a login that was tried and failed leaves the probe's targets uncovered
+ * (`incomplete` without a stop reason, so the security score shows partial).
+ */
+export function loginNotDone<P extends ProbeId>(
+  context: ProbeCheckContext<P>,
+  reason: 'no_credentials' | 'no_login_page' | 'login_failed',
+): ProbeCheckOutcome {
+  if (reason !== 'login_failed') return notRun(reason);
+  context.log('warn', context.redact(`${context.probe}: the probe login failed; not covered`));
+  return { status: 'incomplete', candidates: [] };
+}
+
 /** A `not_run` outcome. */
 export function notRun(reason: ProbeCheckNotRunReason): ProbeCheckOutcome {
   return { status: 'not_run', reason, candidates: [] };
 }
 
+/** Responses and transport failures of the HTTP requests of one check run. */
+interface Coverage {
+  responses: number;
+  failures: number;
+}
+
+const coverage = new WeakMap<object, Coverage>();
+
+function coverageOf(context: object): Coverage {
+  let entry = coverage.get(context);
+  if (entry === undefined) {
+    entry = { responses: 0, failures: 0 };
+    coverage.set(context, entry);
+  }
+  return entry;
+}
+
+/** HTTP requests of this check run that failed in transport (no response) so far. */
+export function transportFailures(context: object): number {
+  return coverageOf(context).failures;
+}
+
 /**
  * Runs the body of a check: candidates pushed to `found` are kept when a budget, deadline or
- * cancel stop ends it early (`incomplete`); a `not_run` returned by the body is passed through.
+ * cancel stop ends it early (`incomplete` with the reason); a `not_run` returned by the body is
+ * passed through. A body that ran to the end although every HTTP request failed in transport did
+ * not cover its targets: `incomplete` without a stop reason.
  */
 export async function guarded<P extends ProbeId>(
   context: ProbeCheckContext<P>,
@@ -55,6 +94,14 @@ export async function guarded<P extends ProbeId>(
     if (context.budget.signal.aborted) throw new ProbeStop(abortReason(context.budget.signal));
     const early = await body(found);
     if (early !== undefined) return early;
+    const { responses, failures } = coverageOf(context);
+    if (failures > 0 && responses === 0) {
+      context.log(
+        'warn',
+        context.redact(`${context.probe}: every request failed; the probe covered no target`),
+      );
+      return { status: 'incomplete', candidates: found };
+    }
     return { status: 'completed', candidates: found };
   } catch (error) {
     const reason = stopReasonOf(error, context.budget.signal);
@@ -74,10 +121,14 @@ export async function tryGet<P extends ProbeId>(
 ): Promise<ProbeResponse | null> {
   if (context.budget.signal.aborted) throw new ProbeStop(abortReason(context.budget.signal));
   if (context.budget.remaining() <= 0) throw new ProbeStop('budget');
+  const counted = coverageOf(context);
   try {
-    return await context.http.get(url, options);
+    const response = await context.http.get(url, options);
+    counted.responses += 1;
+    return response;
   } catch (error) {
     if (stopReasonOf(error, context.budget.signal) !== null) throw error;
+    if (!(error instanceof ProbeRefusedError)) counted.failures += 1;
     const why =
       error instanceof ProbeRefusedError ? `refused (${error.code})` : 'failed (no response)';
     context.log('info', context.redact(`${context.probe}: request ${why}: ${url}`));
@@ -128,6 +179,37 @@ export interface ParamTarget {
 }
 
 /**
+ * Words that name an action rather than a resource. A GET whose path segment, parameter name or
+ * parameter value is one of them (or whose parameter is `action`, `op`, `do`, `cmd`) may change
+ * state, so the probes never replay or mutate it.
+ */
+const ACTION_WORD =
+  /^(?:delete|remove|destroy|cancel|revoke|approve|reject|pay|purchase|checkout|transfer|send|unsubscribe|subscribe|reset|disable|enable|archive|toggle|logout|signout|logoff|confirm|activate|deactivate|ban|block|unblock|refund|withdraw|void|clear|empty|drop|purge|wipe|kill|stop|restart|shutdown|execute|run|trigger|publish|unpublish|accept|decline|invite|follow|unfollow|like|unlike|vote|mark|move|copy|rename|update|edit|create|add|set|save|submit)(?:e?s|e?d|ing)?$/i;
+const ACTION_PARAM = /^(?:action|op|operation|do|cmd|command|method|verb|task)$/i;
+
+function hasActionWord(text: string): boolean {
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text);
+  } catch {
+    // Keep the raw text.
+  }
+  return decoded
+    .slice(0, 512)
+    .split(/[^A-Za-z]+/)
+    .some((token) => token !== '' && ACTION_WORD.test(token));
+}
+
+/** Whether a GET to `url` may change state (see `ACTION_WORD`); such URLs are never probed. */
+export function isStateChanging(url: URL, fieldNames: readonly string[] = []): boolean {
+  if (url.pathname.split('/').some((segment) => hasActionWord(segment))) return true;
+  for (const [name, value] of url.searchParams) {
+    if (ACTION_PARAM.test(name) || hasActionWord(name) || hasActionWord(value)) return true;
+  }
+  return fieldNames.some((name) => ACTION_PARAM.test(name) || hasActionWord(name));
+}
+
+/**
  * Every (URL, parameter) pair of the surface's same-origin query links and GET forms that are in
  * scope, links first, deduplicated by origin, pathname and parameter.
  */
@@ -145,7 +227,7 @@ export function paramTargets(
   };
   for (const link of surface.queryLinks) {
     const url = URL.parse(link.url);
-    if (url === null || !inScope(url)) continue;
+    if (url === null || !inScope(url) || isStateChanging(url, link.params)) continue;
     for (const param of link.params) add(url, param, true);
   }
   for (const form of surface.forms) {
@@ -154,6 +236,8 @@ export function paramTargets(
     if (action === null || !inScope(action)) continue;
     action.hash = '';
     const fields = form.inputs.filter((field) => !SKIPPED_INPUT_TYPES.has(field.type));
+    const names = form.inputs.map((field) => field.name);
+    if (isStateChanging(action, names)) continue;
     const base = new URL(action.href);
     base.search = '';
     for (const field of fields) base.searchParams.set(field.name, '');
@@ -183,11 +267,12 @@ export function isRedirect(status: number | null): boolean {
   return status !== null && status >= 300 && status < 400;
 }
 
-const PASSWORD_INPUT = /<input\b[^>]*\btype\s*=\s*["']?password\b/i;
+// Bounded quantifiers over classes that exclude the next literal: linear on hostile bodies.
+const PASSWORD_INPUT = /<input\b[^<>]{0,500}?\btype\s{0,5}=\s{0,5}["']?password\b/i;
 
 /** The page is a login form (it has a password input). */
 export function looksLikeLoginPage(text: string): boolean {
-  return PASSWORD_INPUT.test(text);
+  return PASSWORD_INPUT.test(inspectable(text));
 }
 
 /** The anonymous response refuses the page: 401, 403, any redirect, or a login form. */
@@ -197,12 +282,28 @@ export function refusesAnonymous(response: ProbeResponse): boolean {
   return isSuccess(response.status) && looksLikeLoginPage(response.text());
 }
 
+const LOGIN_PATH = /log-?in|sign-?in|auth/i;
+
+/**
+ * The anonymous response denies access in a recognisable way: 401, 403, or a redirect to the
+ * login route (`loginPath`, or a path naming login or sign-in).
+ */
+export function deniesAnonymous(response: ProbeResponse, loginPath: string | null): boolean {
+  if (response.status === 401 || response.status === 403) return true;
+  if (!isRedirect(response.status) || response.location === null) return false;
+  const target = URL.parse(response.location);
+  if (target === null) return false;
+  const path = target.pathname.replace(/\/+$/, '') || '/';
+  const login = loginPath === null ? null : loginPath.replace(/\/+$/, '') || '/';
+  return (login !== null && path === login) || LOGIN_PATH.test(path);
+}
+
 /** A served page with content (2xx, not a login form). */
 export function servesContent(response: ProbeResponse): boolean {
   return isSuccess(response.status) && !looksLikeLoginPage(response.text());
 }
 
-const TITLE = /<title[^>]*>([\s\S]*?)<\/title>/i;
+const TITLE = /<title\b[^<>]{0,200}>([^<]{0,300})<\/title>/i;
 
 /**
  * The shape of a response for "same kind of page" comparisons: sorted top-level JSON keys, or the
@@ -223,14 +324,63 @@ export function shapeOf(response: ProbeResponse): string {
       return `type:${type}`;
     }
   }
-  const title = TITLE.exec(text)?.[1]?.replace(/\s+/g, ' ').trim();
+  const title = TITLE.exec(inspectable(text))?.[1]?.replace(/\s+/g, ' ').trim();
   if (title !== undefined && title !== '') return `title:${title.replace(/\d+/g, '#')}`;
   return `type:${type}`;
 }
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+/** Field names that name a record's owner. */
+const OWNER_KEY =
+  /^(?:owner|owner_?id|owner_?email|user|user_?id|username|user_?email|email|customer|customer_?id|customer_?email|account|account_?id|created_?by|author)$/i;
+const OWNER_LABEL =
+  /\b(owner|user(?:name)?|customer|account|e-?mail|created by|author)\s{0,10}[:=]\s{0,10}([^\s<>"',;]{1,120})/gi;
+const OWNER_NESTED = /^(?:owner|user|customer|account|author|created_?by)$/i;
 
-/** Lower-case email-like strings of a text. */
-export function emailsIn(text: string): ReadonlySet<string> {
-  return new Set([...text.matchAll(EMAIL)].map((match) => match[0].toLowerCase()));
+function ownerValue(value: unknown): string | null {
+  if (typeof value === 'string') return value.trim() === '' ? null : value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
+}
+
+/**
+ * The owner fields of one record, by normalised field name: top-level (or one level nested under
+ * an owner-like key) JSON fields such as `owner`, `userId` or `email`, or labelled values such as
+ * `Owner: alice@example.test` in a page. Other text (a contact address in a footer) is ignored.
+ */
+export function ownerFields(response: ProbeResponse): ReadonlyMap<string, string> {
+  const fields = new Map<string, string>();
+  const type = (response.headers['content-type'] ?? '').toLowerCase();
+  const text = response.text();
+  if (type.includes('json')) {
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return fields;
+    }
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return fields;
+    for (const [key, field] of Object.entries(value as Record<string, unknown>)) {
+      const name = key.toLowerCase().replaceAll('_', '');
+      if (OWNER_KEY.test(key)) {
+        const found = ownerValue(field);
+        if (found !== null) fields.set(name, found);
+      }
+      if (OWNER_NESTED.test(key) && field !== null && typeof field === 'object') {
+        for (const [inner, nested] of Object.entries(field as Record<string, unknown>)) {
+          if (!OWNER_KEY.test(inner)) continue;
+          const found = ownerValue(nested);
+          if (found !== null)
+            fields.set(`${name}.${inner.toLowerCase().replaceAll('_', '')}`, found);
+        }
+      }
+    }
+    return fields;
+  }
+  const visible = inspectable(text).replace(/<[^<>]{0,2000}>/g, ' ');
+  for (const match of visible.matchAll(OWNER_LABEL)) {
+    const label = (match[1] ?? '').toLowerCase().replace(/[\s-]/g, '');
+    const found = match[2];
+    if (found !== undefined && !fields.has(label)) fields.set(label, found);
+  }
+  return fields;
 }
