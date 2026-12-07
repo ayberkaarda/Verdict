@@ -55,6 +55,11 @@ export const RunOptionsSchema = z.strictObject({
    * or malformed origin. Never stored.
    */
   probeOrigins: z.array(z.string().min(1).max(2048)).max(8).optional(),
+  /**
+   * Loopback origins the user declined probes for in this run (SPEC §4.6): recorded `declined`
+   * without asking; declining wins over `probeOrigins`. Same checks as `probeOrigins`.
+   */
+  probeDeclined: z.array(z.string().min(1).max(2048)).max(8).optional(),
 });
 export type RunOptions = z.infer<typeof RunOptionsSchema>;
 export type RunOptionsInput = z.input<typeof RunOptionsSchema>;

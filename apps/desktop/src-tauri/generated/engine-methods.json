@@ -174,5 +174,13 @@
   {
     "name": "shell.pickFolder",
     "exposure": "shell-local"
+  },
+  {
+    "name": "shell.probeAuthorisation.confirm",
+    "exposure": "shell-local"
+  },
+  {
+    "name": "shell.run.startWithProbes",
+    "exposure": "shell-local"
   }
 ]

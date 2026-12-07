@@ -44,10 +44,12 @@ describe('engine contract', () => {
       | 'engine.ping'
       | 'engine.shutdown'
       | 'engine.run.start'
+      | 'engine.run.startWithProbes'
       | 'engine.run.cancel'
       | 'engine.run.llmFallback.answer'
       | 'engine.run.openapiApproval.answer'
       | 'engine.run.probeAuthorisation.answer'
+      | 'engine.run.probeAuthorisation.confirm'
       | 'engine.openapi.approvals.list'
       | 'engine.openapi.approvals.set'
       | 'engine.openapi.approvals.clear'
@@ -86,6 +88,8 @@ describe('engine contract', () => {
       | 'engine.heals.approve'
       | 'engine.heals.reject'
       | 'shell.pickFolder'
+      | 'shell.probeAuthorisation.confirm'
+      | 'shell.run.startWithProbes'
     >();
     expectTypeOf(ping.name).toEqualTypeOf<'engine.ping'>();
     expectTypeOf(ping.exposure).toEqualTypeOf<'renderer'>();
@@ -439,20 +443,63 @@ describe('engine contract', () => {
     );
     const answer = contract['engine.run.probeAuthorisation.answer'];
     expect(answer.exposure).toBe('renderer');
-    const params = { runId: 'r1', origin: 'http://127.0.0.1:3000', authorise: true };
+    // The renderer can only decline; a grant goes through the shell's native confirmation.
+    const params = { runId: 'r1', origin: 'http://127.0.0.1:3000', authorise: false };
     expect(answer.params.parse(params)).toEqual(params);
+    expect(answer.params.safeParse({ ...params, authorise: true }).success).toBe(false);
     expect(answer.params.safeParse({ ...params, authorise: 'yes' }).success).toBe(false);
     expect(answer.params.safeParse({ ...params, extra: 1 }).success).toBe(false);
     expect(answer.result.parse({ accepted: false })).toEqual({ accepted: false });
-    const start = contract['engine.run.start'].params;
+    const confirm = contract['engine.run.probeAuthorisation.confirm'];
+    expect(confirm.exposure).toBe('internal');
+    const ref = { runId: 'r1', origin: params.origin };
+    expect(confirm.params.parse(ref)).toEqual(ref);
+    expect(confirm.params.safeParse(params).success).toBe(false);
+    const shellConfirm = contract['shell.probeAuthorisation.confirm'];
+    expect(shellConfirm.exposure).toBe('shell-local');
+    expect(shellConfirm.params.parse(ref)).toEqual(ref);
+    expect(shellConfirm.result.parse({ confirmed: false, accepted: false })).toEqual({
+      confirmed: false,
+      accepted: false,
+    });
+  });
+
+  it('takes probe grants only on the engine-only and shell-local starts', () => {
     const target = { kind: 'attach', url: 'http://127.0.0.1:3000' };
+    const origin = 'http://127.0.0.1:3000';
+    const start = contract['engine.run.start'];
+    expect(start.exposure).toBe('renderer');
+    expect(start.params.safeParse({ target, mode: 'deep', probeOrigins: [origin] }).success).toBe(
+      false,
+    );
     expect(
-      start.parse({ target, mode: 'deep', probeOrigins: ['http://127.0.0.1:3000'] }).probeOrigins,
-    ).toEqual(['http://127.0.0.1:3000']);
+      start.params.parse({ target, mode: 'deep', probeDeclined: [origin] }).probeDeclined,
+    ).toEqual([origin]);
     expect(
-      start.safeParse({ target, mode: 'deep', probeOrigins: Array(9).fill('http://127.0.0.1:1') })
+      start.params.safeParse({ target, mode: 'deep', probeDeclined: Array(9).fill(origin) })
         .success,
     ).toBe(false);
+    const granted = contract['engine.run.startWithProbes'];
+    expect(granted.exposure).toBe('internal');
+    expect(
+      granted.params.parse({ target, mode: 'deep', probeOrigins: [origin] }).probeOrigins,
+    ).toEqual([origin]);
+    expect(granted.params.safeParse({ target, mode: 'deep', probeOrigins: [] }).success).toBe(
+      false,
+    );
+    expect(
+      granted.params.safeParse({ target, mode: 'deep', probeOrigins: Array(9).fill(origin) })
+        .success,
+    ).toBe(false);
+    const shellStart = contract['shell.run.startWithProbes'];
+    expect(shellStart.exposure).toBe('shell-local');
+    expect(
+      shellStart.result.parse({ ok: false, code: 'not_confirmed', message: 'cancelled' }),
+    ).toEqual({
+      ok: false,
+      code: 'not_confirmed',
+      message: 'cancelled',
+    });
   });
 
   it('reports incomplete probes in the security breakdown and reads older breakdowns', () => {
@@ -584,6 +631,16 @@ describe('engine contract', () => {
     const generated = getEngineMethods(contract);
     expect(generated).toEqual(expect.arrayContaining(methods));
     expect(generated.map(({ name }) => name)).not.toContain('engine.shutdown');
+    // Probe grants stay off the renderer's allowlist; the shell sends them after its dialog.
+    for (const name of ['engine.run.startWithProbes', 'engine.run.probeAuthorisation.confirm']) {
+      expect(generated.map((entry) => entry.name)).not.toContain(name);
+    }
+    expect(generated).toEqual(
+      expect.arrayContaining([
+        { name: 'shell.probeAuthorisation.confirm', exposure: 'shell-local' },
+        { name: 'shell.run.startWithProbes', exposure: 'shell-local' },
+      ]),
+    );
     expect(readFileSync(manifest, 'utf8').replaceAll('\r\n', '\n')).toBe(
       JSON.stringify(generated, null, 2) + '\n',
     );

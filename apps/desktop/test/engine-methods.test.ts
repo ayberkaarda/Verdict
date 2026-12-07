@@ -69,6 +69,15 @@ describe('renderer engine calls', () => {
     expect(calledMethods()).toContain('engine.run.probeAuthorisation.answer');
   });
 
+  it('grants probes only through the shell confirmations', () => {
+    const called = calledMethods();
+    expect(called).toEqual(
+      expect.arrayContaining(['shell.probeAuthorisation.confirm', 'shell.run.startWithProbes']),
+    );
+    expect(called).not.toContain('engine.run.startWithProbes');
+    expect(called).not.toContain('engine.run.probeAuthorisation.confirm');
+  });
+
   it('lets the renderer answer a probe authorisation request', () => {
     expect(allowlist).toContainEqual(
       expect.objectContaining({

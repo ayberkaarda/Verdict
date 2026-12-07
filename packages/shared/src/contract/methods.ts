@@ -1291,6 +1291,48 @@ export function defineMethod<
   return Object.freeze({ name, params, result, exposure });
 }
 
+/**
+ * Probe origins a run is given at its start: at most 8, each a loopback origin. A non-loopback or
+ * malformed origin refuses the run (`invalid_target`).
+ */
+const ProbeOriginList = z.array(OriginParam).max(8);
+
+/** The parameters every run start takes. */
+const RunStartFields = {
+  target: RunTargetSchema,
+  mode: ContractRunModeSchema.default('quick'),
+  /** Per-run confirmation of a non-loopback attach URL; the setting must also allow it. */
+  confirmNonLoopback: z.boolean().optional(),
+  /**
+   * Loopback origins the user declined active security probes for in this run (SPEC §4.6): the
+   * run records them `declined` and never asks about them. Declining wins over every grant.
+   */
+  probeDeclined: ProbeOriginList.optional(),
+};
+
+/** A refused run (untrusted folder, non-loopback URL, bad target) starts nothing. */
+const RunStartResultSchema = z.discriminatedUnion('ok', [
+  z.object({ ok: z.literal(true), runId: ContractIdSchema }),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum(['workspace_untrusted', 'non_loopback_refused', 'invalid_target']),
+    message: z.string(),
+  }),
+]);
+
+/**
+ * A run start with probe grants: the start fields plus the loopback origins authorised for active
+ * security probes in this run only (Deep; SPEC §4.6). Never reachable from the renderer: the
+ * desktop shell sends it after its native confirmation, the CLI and MCP from launch flags.
+ */
+const RunStartWithProbesParams = z.strictObject({
+  ...RunStartFields,
+  probeOrigins: ProbeOriginList.min(1),
+});
+
+/** The run and origin a probe authorisation answer is for. */
+const ProbeQuestionRef = z.strictObject({ runId: ContractIdSchema, origin: OriginParam });
+
 export const contract = Object.freeze({
   'engine.ping': defineMethod('engine.ping', {
     params: z.object({ message: z.string().max(200) }),
@@ -1306,29 +1348,24 @@ export const contract = Object.freeze({
     result: z.object({ ok: z.literal(true) }),
     exposure: 'internal',
   }),
-  /** Starts a run; its events arrive as `engine.event` notifications (SPEC §3.6). */
+  /**
+   * Starts a run; its events arrive as `engine.event` notifications (SPEC §3.6). It grants no
+   * probe origin: `probeOrigins` is refused here (see `engine.run.startWithProbes`).
+   */
   'engine.run.start': defineMethod('engine.run.start', {
-    params: z.strictObject({
-      target: RunTargetSchema,
-      mode: ContractRunModeSchema.default('quick'),
-      /** Per-run confirmation of a non-loopback attach URL; the setting must also allow it. */
-      confirmNonLoopback: z.boolean().optional(),
-      /**
-       * Loopback origins authorised for active security probes in this run (Deep only; SPEC
-       * §4.6). A non-loopback or malformed origin refuses the run (`invalid_target`).
-       */
-      probeOrigins: z.array(OriginParam).max(8).optional(),
-    }),
-    /** A refused run (untrusted folder, non-loopback URL, bad target) starts nothing. */
-    result: z.discriminatedUnion('ok', [
-      z.object({ ok: z.literal(true), runId: ContractIdSchema }),
-      z.object({
-        ok: z.literal(false),
-        code: z.enum(['workspace_untrusted', 'non_loopback_refused', 'invalid_target']),
-        message: z.string(),
-      }),
-    ]),
+    params: z.strictObject(RunStartFields),
+    result: RunStartResultSchema,
     exposure: 'renderer',
+  }),
+  /**
+   * Starts a run with probe origins authorised for it (SPEC §4.3, §4.6). Engine-only: the desktop
+   * shell calls it after the user confirmed the origins in a native dialog
+   * (`shell.run.startWithProbes`); the CLI and MCP call it in-process with their launch flags.
+   */
+  'engine.run.startWithProbes': defineMethod('engine.run.startWithProbes', {
+    params: RunStartWithProbesParams,
+    result: RunStartResultSchema,
+    exposure: 'internal',
   }),
   'engine.run.cancel': defineMethod('engine.run.cancel', {
     params: z.strictObject({ runId: ContractIdSchema }),
@@ -1362,18 +1399,29 @@ export const contract = Object.freeze({
     exposure: 'renderer',
   }),
   /**
-   * The answer to a run's probe authorisation request (SPEC §4.6): `authorise: true` lets this
-   * run probe `origin`; `false` declines. Nothing is stored. `accepted` is `false` when the run is
-   * not waiting for that origin (unknown, finished, already answered or withdrawn).
+   * Declines a run's probe authorisation request (SPEC §4.6): `origin` is not probed in this run.
+   * Only a decline is accepted here; an authorisation goes through the shell's native
+   * confirmation (`shell.probeAuthorisation.confirm`). `accepted` is `false` when the run is not
+   * waiting for that origin (unknown, finished, already answered or withdrawn).
    */
   'engine.run.probeAuthorisation.answer': defineMethod('engine.run.probeAuthorisation.answer', {
     params: z.strictObject({
       runId: ContractIdSchema,
       origin: OriginParam,
-      authorise: z.boolean(),
+      authorise: z.literal(false),
     }),
     result: z.object({ accepted: z.boolean() }),
     exposure: 'renderer',
+  }),
+  /**
+   * Authorises a run's pending probe question for `origin`, for this run only; nothing is stored
+   * (SPEC §4.3, §4.6). Engine-only: the desktop shell calls it after the user confirmed the origin
+   * in a native dialog. `accepted` is `false` when the run is not waiting for that origin.
+   */
+  'engine.run.probeAuthorisation.confirm': defineMethod('engine.run.probeAuthorisation.confirm', {
+    params: ProbeQuestionRef,
+    result: z.object({ accepted: z.boolean() }),
+    exposure: 'internal',
   }),
   /** The stored OpenAPI approvals of a project, by service origin. */
   'engine.openapi.approvals.list': defineMethod('engine.openapi.approvals.list', {
@@ -1662,6 +1710,38 @@ export const contract = Object.freeze({
   'shell.pickFolder': defineMethod('shell.pickFolder', {
     params: z.strictObject({ title: z.string().max(120).optional() }),
     result: z.object({ path: z.string().nullable() }),
+    exposure: 'shell-local',
+  }),
+  /**
+   * Asks the user in a native shell dialog to authorise probes of `origin` for run `runId`; only
+   * an explicit "Authorise" there sends `engine.run.probeAuthorisation.confirm`. `confirmed` is
+   * `false` when the user cancelled (nothing was sent); `accepted` is the engine's answer.
+   */
+  'shell.probeAuthorisation.confirm': defineMethod('shell.probeAuthorisation.confirm', {
+    params: ProbeQuestionRef,
+    result: z.object({ confirmed: z.boolean(), accepted: z.boolean() }),
+    exposure: 'shell-local',
+  }),
+  /**
+   * Asks the user in a native shell dialog to authorise probes of `probeOrigins` for a new Deep
+   * run; only an explicit "Authorise" there sends `engine.run.startWithProbes` with these params.
+   * `not_confirmed`: the user cancelled and no run was started.
+   */
+  'shell.run.startWithProbes': defineMethod('shell.run.startWithProbes', {
+    params: RunStartWithProbesParams,
+    result: z.discriminatedUnion('ok', [
+      z.object({ ok: z.literal(true), runId: ContractIdSchema }),
+      z.object({
+        ok: z.literal(false),
+        code: z.enum([
+          'workspace_untrusted',
+          'non_loopback_refused',
+          'invalid_target',
+          'not_confirmed',
+        ]),
+        message: z.string(),
+      }),
+    ]),
     exposure: 'shell-local',
   }),
 });
