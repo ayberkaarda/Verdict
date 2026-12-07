@@ -25,12 +25,14 @@ export function testKeyOf(test: TestTarget | null): string {
 }
 
 /**
- * What the Dashboard opens with after "Authorise on the next run": Deep, and the attach URL of
- * the origin to ask about (null for a reused service of a managed run, asked during the run).
+ * What the Dashboard opens with after "Authorise on the next run": Deep, the origin that was
+ * clicked as the attach URL, and the project the run belonged to (null when this window does not
+ * know its folder: the attach run is then tied to no project, never to another one).
  */
 export interface DashboardPrefill {
   mode: RunMode;
-  attachUrl: string | null;
+  attachUrl: string;
+  projectPath: string | null;
 }
 
 interface NavState {

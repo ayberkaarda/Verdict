@@ -133,7 +133,11 @@ export function startPreview(params: URLSearchParams): {
     useNav.getState().setRunTab(tab as RunTab);
   }
   if (params.get('next') === 'deep') {
-    useNav.getState().openDashboardWith({ mode: 'deep', attachUrl: 'http://localhost:5173' });
+    useNav.getState().openDashboardWith({
+      mode: 'deep',
+      attachUrl: 'http://localhost:5173',
+      projectPath: DEMO_PROJECT_PATH,
+    });
   }
   const consent = params.get('consent');
   if (consent === 'ask' || consent === 'changed') {

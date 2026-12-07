@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react';
-import { errorMessage, startRun, useBackend } from '../app/backend';
+import { canStartRun, errorMessage, startRun, useBackend } from '../app/backend';
 import { useNav } from '../app/nav';
 import { type RoleView, plannerCalibration, useRoleViews } from '../app/provider-views';
 import { Button } from '../components/Button';
@@ -32,6 +32,7 @@ import { type RecentProject, runStore, useRunStore } from '../engine/run-store';
 import { checkAttachUrl } from '../ui/attach-url';
 import { clock, relativeDay, runDuration, runLabel, startedLabel } from '../ui/format';
 import { MODES, type ModeInfo, modeInfo } from '../ui/modes';
+import { acceptsPromptAnswer } from '../ui/probe-answer';
 import { attachHostLine, preRunRequest, probeHost, probeNoteCase } from '../ui/probes';
 import { ROLE_INFO, estimateLine, hostOf, modeEstimate, tokensPerSecText } from '../ui/providers';
 import { BAND_FILL, scoreBand } from '../ui/status-style';
@@ -51,6 +52,8 @@ interface TrustPrompt {
  * A preview asks nothing and starts nothing.
  */
 interface ProbePrompt {
+  /** Identity: an answer is accepted only from the prompt that is open now. */
+  id: number;
   url: string;
   request: ProbeAuthorisationRequest;
   open: boolean;
@@ -91,7 +94,29 @@ export function DashboardScreen() {
   const [attachUrl, setAttachUrl] = useState(DEFAULT_ATTACH_URL);
   const [attachChosen, setAttachChosen] = useState(false);
   const [services, setServices] = useState<readonly string[]>([]);
-  const [probe, setProbe] = useState<ProbePrompt | null>(null);
+  const [probe, setProbeState] = useState<ProbePrompt | null>(null);
+  // The prompt that is open now, read synchronously by the answer handlers: a click on a dialog
+  // that is already fading out (or on an older prompt) starts nothing.
+  const probeRef = useRef<ProbePrompt | null>(null);
+  const nextPromptId = useRef(1);
+  const setProbe = useCallback(
+    (next: ProbePrompt | null | ((prev: ProbePrompt | null) => ProbePrompt | null)) => {
+      const value = typeof next === 'function' ? next(probeRef.current) : next;
+      probeRef.current = value;
+      setProbeState(value);
+    },
+    [],
+  );
+  // An attach run started from a prefill belongs to the run's own project, or to none: never to
+  // whichever project the Dashboard happens to show. `null` uses the selected project.
+  const [attachProject, setAttachProject] = useState<{ path: string | null } | null>(null);
+  const notLive = () => {
+    if (canStartRun()) {
+      return true;
+    }
+    setError('A run is in progress. Open it or cancel it before starting another.');
+    return false;
+  };
 
   // Ask the engine for the trust state of the chosen folder, so the card shows it before a run.
   const projectPath = project?.path;
@@ -127,38 +152,54 @@ export function DashboardScreen() {
       return;
     }
     setMode(prefill.mode);
-    if (prefill.attachUrl !== null) {
-      setAttachUrl(prefill.attachUrl);
-      setAttachChosen(true);
+    if (prefill.projectPath !== null) {
+      selectProject(prefill.projectPath);
     }
-  }, [takePrefill]);
+    setAttachUrl(prefill.attachUrl);
+    setAttachChosen(true);
+    setAttachProject({ path: prefill.projectPath });
+  }, [takePrefill, selectProject]);
 
+  // Every launch goes through `startRun`, which refuses while a run is live or another start is
+  // in flight (a synchronous lock), whichever entry point asked.
   const launch = useCallback(
-    async (target: RunTarget, probeOrigins?: string[]) => {
+    async (target: RunTarget, probes: { authorised?: string[]; declined?: string[] } = {}) => {
       setError(null);
-      await startRun(backend, {
-        target,
-        mode,
-        ...(probeOrigins === undefined ? {} : { probeOrigins }),
-      });
+      await startRun(
+        backend,
+        {
+          target,
+          mode,
+          ...(probes.authorised === undefined ? {} : { probeOrigins: probes.authorised }),
+        },
+        probes.declined === undefined ? {} : { probeDeclined: probes.declined },
+      );
       go('run');
     },
     [backend, go, mode],
   );
 
   const attachTarget = useCallback(
-    (url: string): RunTarget =>
-      projectPath === undefined ? { kind: 'attach', url } : { kind: 'attach', url, projectPath },
-    [projectPath],
+    (url: string): RunTarget => {
+      const folder = attachProject === null ? projectPath : (attachProject.path ?? undefined);
+      return folder === undefined
+        ? { kind: 'attach', url }
+        : { kind: 'attach', url, projectPath: folder };
+    },
+    [attachProject, projectPath],
   );
 
   // A Deep run attached to a loopback app asks first whether to probe it; the answer becomes
   // `probeOrigins` for that run only. Every other attach starts at once.
   const startAttach = useCallback(
     async (url: string) => {
+      if (!notLive()) {
+        return;
+      }
       const host = probeHost(url);
       if (mode === 'deep' && host.kind === 'loopback') {
         setProbe({
+          id: nextPromptId.current++,
           url,
           request: preRunRequest(host.origin),
           open: true,
@@ -170,32 +211,41 @@ export function DashboardScreen() {
       }
       await launch(attachTarget(url));
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- notLive only reads the store
     [attachTarget, launch, mode],
   );
 
-  const answerProbe = async (authorise: boolean) => {
-    if (probe === null || !probe.open || probe.busy !== null) {
+  /**
+   * The pre-run answer, bound to the prompt that showed it: only the prompt open now may start a
+   * run, and the run gets that prompt's URL and origin, never the field's current text.
+   * Authorise sends `probeOrigins`; Not this run keeps a run-scoped decline for the origin.
+   */
+  const answerProbe = async (id: number, authorise: boolean) => {
+    const prompt = probeRef.current;
+    if (prompt === null || !acceptsPromptAnswer(prompt, id)) {
       return;
     }
-    if (probe.preview) {
-      setProbe({ ...probe, open: false });
+    if (prompt.preview) {
+      setProbe({ ...prompt, open: false });
       return;
     }
-    // The answer is bound to the URL the dialog showed, not to whatever the field says now.
-    const { url, request } = probe;
-    setProbe({ ...probe, busy: authorise ? 'authorise' : 'decline', error: null });
+    const { url, request } = prompt;
+    setProbe({ ...prompt, busy: authorise ? 'authorise' : 'decline', error: null });
     try {
-      await launch(attachTarget(url), authorise ? [request.origin] : undefined);
-      setProbe((prev) => (prev?.url === url ? { ...prev, open: false, busy: null } : prev));
+      await launch(
+        attachTarget(url),
+        authorise ? { authorised: [request.origin] } : { declined: [request.origin] },
+      );
+      setProbe((prev) => (prev?.id === id ? { ...prev, open: false, busy: null } : prev));
     } catch (failure) {
       setProbe((prev) =>
-        prev?.url === url ? { ...prev, busy: null, error: errorMessage(failure) } : prev,
+        prev?.id === id ? { ...prev, busy: null, error: errorMessage(failure) } : prev,
       );
     }
   };
 
   const runManaged = useCallback(async () => {
-    if (projectPath === undefined || starting) {
+    if (projectPath === undefined || starting || !notLive()) {
       return;
     }
     setStarting(true);
@@ -254,6 +304,9 @@ export function DashboardScreen() {
   const auditOpen = useAuditConsent((state) => state.open);
   const useAttach = attachChosen || project === undefined;
   const runSelected = useCallback(async () => {
+    if (!notLive()) {
+      return;
+    }
     if (!useAttach) {
       await runManaged();
       return;
@@ -296,6 +349,7 @@ export function DashboardScreen() {
         runStore().getState().rememberProject(path);
         selectProject(path);
         setAttachChosen(false);
+        setAttachProject(null);
       }
     } catch (failure) {
       setError(errorMessage(failure));
@@ -431,6 +485,7 @@ export function DashboardScreen() {
                           className="link"
                           onClick={() => {
                             setAttachChosen(false);
+                            setAttachProject(null);
                           }}
                           data-testid="use-managed"
                         >
@@ -468,6 +523,7 @@ export function DashboardScreen() {
               note.kind === 'attach'
                 ? () => {
                     setProbe({
+                      id: nextPromptId.current++,
                       url: note.url,
                       request: preRunRequest(note.origin),
                       open: true,
@@ -488,6 +544,7 @@ export function DashboardScreen() {
             onSelect={(path) => {
               selectProject(path);
               setAttachChosen(false);
+              setAttachProject(null);
             }}
           />
           <AttachPanel
@@ -495,10 +552,8 @@ export function DashboardScreen() {
             disabled={runLive}
             value={attachUrl}
             onChange={(value) => {
+              // Typing chooses the attach URL as the target; focus or Tab alone does not.
               setAttachUrl(value);
-              setAttachChosen(true);
-            }}
-            onChoose={() => {
               setAttachChosen(true);
             }}
             onAttach={async (url) => {
@@ -518,10 +573,10 @@ export function DashboardScreen() {
         busy={probe?.busy ?? null}
         error={probe?.error ?? null}
         onAuthorise={() => {
-          void answerProbe(true);
+          if (probe !== null) void answerProbe(probe.id, true);
         }}
         onDecline={() => {
-          void answerProbe(false);
+          if (probe !== null) void answerProbe(probe.id, false);
         }}
         onClose={() => {
           // Dismissed without an answer: nothing starts.
@@ -1063,15 +1118,12 @@ function AttachPanel({
   disabled,
   value,
   onChange,
-  onChoose,
   onAttach,
 }: {
   inputRef: RefObject<HTMLInputElement>;
   disabled: boolean;
   value: string;
   onChange: (value: string) => void;
-  /** The field was focused: the attach URL becomes the run's target. */
-  onChoose: () => void;
   onAttach: (url: string) => Promise<void>;
 }) {
   const titleId = useId();
@@ -1126,7 +1178,6 @@ function AttachPanel({
           aria-describedby={`${hostId} ${helpId}`}
           aria-invalid={problem === null ? undefined : true}
           value={value}
-          onFocus={onChoose}
           onChange={(event) => {
             onChange(event.target.value);
             setProblem(null);
