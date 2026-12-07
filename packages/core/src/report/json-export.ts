@@ -140,6 +140,8 @@ export function exportRun(
       partial: run.partial,
       score: run.score,
       metrics: run.metrics,
+      // Absent (not null) when the run stored no scanner summary.
+      ...(run.scanner === undefined || run.scanner === null ? {} : { scanner: run.scanner }),
     },
     pages: pageList.map((page) => ({
       id: page.id,
@@ -204,6 +206,9 @@ export function exportRun(
       groupKey: finding.groupKey,
       ruleId: finding.ruleId,
       target: finding.target,
+      ...(finding.verification === undefined || finding.verification === null
+        ? {}
+        : { verification: finding.verification }),
     })),
     evidence: evidenceList.map((item) => {
       const inline = isInlineEvidence(item.pathOrJson);

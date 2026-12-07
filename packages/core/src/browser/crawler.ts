@@ -1,10 +1,12 @@
-import type { Page } from 'playwright';
+import type { Page, Response } from 'playwright';
 import { destinationOrigin, type BlockedRequest, type OriginSet } from '../network/index.js';
+import type { SecurityHeaderSnapshot } from '../scanner/types.js';
 import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
 import { runAxe, SKIPPED_AXE, type AxeSummary } from './axe.js';
 import { captureScreenshot, type EvidenceWriter } from './evidence.js';
 import { navigate } from './navigate.js';
+import { structuralUrl } from '../security/structural-key.js';
 import { logUrl } from './redaction.js';
 import {
   observeContext,
@@ -66,6 +68,17 @@ export interface CrawledPage {
   /** Requests the network policy blocked on this page (URLs redacted). */
   readonly blocked: BlockedRequest[];
   readonly durationMs: number;
+  /**
+   * Security headers of the main-document response (redacted, capped); null when no response
+   * arrived, absent from producers that do not capture them.
+   */
+  readonly documentHeaders?: SecurityHeaderSnapshot | null;
+  /**
+   * `origin + pathname` of the final URL when it is on the app, each path segment holding a secret
+   * replaced by a keyed token (security/structural-key.ts): the header rules key findings on it.
+   * `null` off the app or without a response; absent from producers that do not set it.
+   */
+  readonly documentTarget?: string | null;
 }
 
 export interface CrawlResult {
@@ -185,12 +198,14 @@ async function visitPage(
 
         let status: number | null = null;
         let navigationError: string | null = null;
+        let documentHeaders: SecurityHeaderSnapshot | null = null;
         try {
           const response = await navigate(page, policy, url, {
             waitUntil: 'load',
             timeout: opts.navigationTimeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
           });
           status = response?.status() ?? null;
+          if (response !== null) documentHeaders = await snapshotHeaders(response, redact);
         } catch (error) {
           if (signal.aborted || pool.closed) throw new CancelledError();
           navigationError = redact(errorMessage(error));
@@ -239,6 +254,8 @@ async function visitPage(
           // The policy redacts each URL as a whole before it caps it.
           blocked: [...policy.blocked],
           durationMs: Date.now() - started,
+          documentHeaders,
+          documentTarget: onApp ? structuralUrl(finalUrl, redactor) : null,
         };
         return { page: crawled, links, finalKey: onApp ? crawlKey(finalUrl, origin) : null };
       },
@@ -277,6 +294,8 @@ async function visitPage(
       screenshotPath: null,
       blocked: [],
       durationMs: Date.now() - started,
+      documentHeaders: null,
+      documentTarget: null,
     };
     opts.onPage(page);
     return { page, links: [], finalKey: null };
@@ -307,4 +326,79 @@ async function readTitle(page: Page, redact: (text: string) => string): Promise<
   } catch {
     return null;
   }
+}
+
+const MAX_HEADER_VALUE = 512;
+
+/** How a CSP treats framing: no directive, only restrictive ones, or only permissive ones. */
+export type FrameAncestorsState = 'absent' | 'restrictive' | 'permissive';
+
+/** A source that lets any site (or any site of a scheme) embed the page. */
+function permissiveFrameSource(source: string): boolean {
+  return source === '*' || /^[a-z][a-z0-9+.-]*:$/i.test(source);
+}
+
+/**
+ * Evaluates the `frame-ancestors` directives of the (comma-joined) policies. Browsers enforce
+ * every policy, so one restrictive policy is enough to restrict framing; a directive that
+ * allows `*` or a whole scheme restricts nothing.
+ */
+export function frameAncestorsState(csp: string | undefined): FrameAncestorsState {
+  if (csp === undefined) return 'absent';
+  let found = false;
+  for (const policy of csp.split(',')) {
+    for (const directive of policy.split(';')) {
+      const [name, ...sources] = directive.trim().split(/\s+/);
+      if (name?.toLowerCase() !== 'frame-ancestors') continue;
+      found = true;
+      if (!sources.some(permissiveFrameSource)) return 'restrictive';
+    }
+  }
+  return found ? 'permissive' : 'absent';
+}
+/** The directive the network policy appends to every document to disable workers. */
+const POLICY_WORKER_CSP = "worker-src 'none'";
+
+/** The page's own CSP: the policy's injected directive is not the application's. */
+function withoutPolicyCsp(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === POLICY_WORKER_CSP) return undefined;
+  const suffix = `, ${POLICY_WORKER_CSP}`;
+  return value.endsWith(suffix) ? value.slice(0, -suffix.length) : value;
+}
+
+/**
+ * Allowlisted security headers of a main-document response. Values go through the run redactor
+ * and are capped; nothing else (cookies, authorization) is ever read into the snapshot.
+ */
+async function snapshotHeaders(
+  response: Response,
+  redact: (text: string) => string,
+): Promise<SecurityHeaderSnapshot> {
+  let headers: Record<string, string>;
+  try {
+    headers = await response.allHeaders();
+  } catch {
+    headers = response.headers();
+  }
+  const pageCsp = withoutPolicyCsp(headers['content-security-policy']);
+  const read = (name: string): string | null => {
+    const value = name === 'content-security-policy' ? pageCsp : headers[name];
+    return value === undefined ? null : redact(value).slice(0, MAX_HEADER_VALUE);
+  };
+  const framing = frameAncestorsState(pageCsp);
+  return {
+    contentSecurityPolicy: read('content-security-policy'),
+    // Decided on the full header: the capped value may have lost a late directive. True only
+    // when a `frame-ancestors` directive actually restricts framing (not `*` or a bare scheme).
+    frameAncestors: framing === 'restrictive',
+    // A permissive CSP `frame-ancestors` takes precedence over X-Frame-Options, which then
+    // protects nothing: report it as absent.
+    xFrameOptions: framing === 'permissive' ? null : read('x-frame-options'),
+    xContentTypeOptions: read('x-content-type-options'),
+    strictTransportSecurity: read('strict-transport-security'),
+    referrerPolicy: read('referrer-policy'),
+    accessControlAllowOrigin: read('access-control-allow-origin'),
+    accessControlAllowCredentials: read('access-control-allow-credentials'),
+  };
 }

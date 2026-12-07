@@ -1,6 +1,6 @@
 {
   "fixture": "vite-express",
-  "date": "2026-12-05",
+  "date": "2026-12-07",
   "ok": true,
   "error": null,
   "runStatus": "completed",
@@ -96,17 +96,17 @@
     "catalogShare": null
   },
   "times": {
-    "totalMs": 11490,
+    "totalMs": 13663,
     "firstDiagnosticMs": 29,
     "phaseMs": {
-      "discovering": 26,
-      "starting_app": 2023,
-      "crawling": 4646,
-      "running": 8706,
-      "analyzing": 44,
-      "reporting": 390
+      "discovering": 25,
+      "starting_app": 2551,
+      "crawling": 6301,
+      "running": 8735,
+      "analyzing": 49,
+      "reporting": 339
     },
-    "wallMs": 13068
+    "wallMs": 15271
   },
   "eventTail": []
 }

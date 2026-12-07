@@ -30,6 +30,12 @@ function apiPath(bug: SeededBug): string | null {
   return /(?:^|\s)(\/api\/[\w\-/]+)/.exec(bug.detail)?.[1] ?? null;
 }
 
+/** A security finding's place: the URL path of a header finding, else the source file path. */
+function securityPath(target: string): string {
+  if (/^https?:\/\//.test(target)) return pathOf(target) ?? target;
+  return target.replace(/:\d+(?::\d+)?$/, '');
+}
+
 function classify(message: string): SignalKind[] {
   const kinds: SignalKind[] = [];
   if (message.includes('ECONNREFUSED')) kinds.push('connection');
@@ -44,6 +50,7 @@ const FINDING_KIND: Readonly<Record<string, SignalKind>> = {
   a11y: 'a11y',
   backend: 'server_error',
   frontend: 'page_error',
+  security: 'security',
 };
 
 /** Reduces the NDJSON event stream to failure signals attributed to page paths. */
@@ -102,7 +109,12 @@ export function extractSignals(events: readonly RunEvent[]): Signal[] {
           /econnrefused/i.test(finding.ruleId ?? '') || everything.includes('ECONNREFUSED')
             ? 'connection'
             : (FINDING_KIND[finding.category] ?? 'other');
-        const fromTarget = finding.target === null ? null : pathOf(finding.target);
+        const fromTarget =
+          finding.target === null
+            ? null
+            : kind === 'security'
+              ? securityPath(finding.target)
+              : pathOf(finding.target);
         const path = fromTarget ?? PATH_PATTERN.exec(finding.title)?.[0] ?? null;
         if (path !== null) {
           const source: SignalSource = ['runner', 'catalog', 'llm'].includes(finding.source)
@@ -120,6 +132,13 @@ export function extractSignals(events: readonly RunEvent[]): Signal[] {
 }
 
 function matches(bug: SeededBug, signal: Signal): boolean {
+  if (bug.kind === 'security') {
+    return (
+      signal.kind === 'security' &&
+      signal.path === bug.path &&
+      signal.finding?.ruleId === bug.ruleId
+    );
+  }
   if (signal.kind !== bug.kind || signal.path !== effectivePath(bug)) return false;
   if (bug.kind !== 'server_error') return true;
   // When the signal names API URLs, the bug's own API route has to be among them.
@@ -147,6 +166,8 @@ export function scoreSignals(allBugs: readonly SeededBug[], signals: readonly Si
   const seen = new Set<string>();
   const falsePositives: FalsePositive[] = [];
   for (const signal of signals) {
+    // Security findings are judged by the scanner scenarios, never as page failures.
+    if (signal.kind === 'security') continue;
     const key = `${signal.kind}:${signal.path}`;
     if (seen.has(key)) continue;
     const expected =

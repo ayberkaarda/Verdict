@@ -62,3 +62,4 @@ export * from './memory/index.js';
 export * from './openapi/index.js';
 export * from './visual/index.js';
 export * from './export/index.js';
+export * from './scanner/index.js';

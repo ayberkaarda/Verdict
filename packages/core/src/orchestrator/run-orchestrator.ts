@@ -1,15 +1,15 @@
 // RunOrchestrator (SPEC §3.1, §4.6, §4.7): drives one run through
 // IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING → RUNNING → ANALYZING →
-// [ADAPTING → RUNNING → ANALYZING]* → REPORTING → DONE, or ends it as CANCELLED / FAILED. Kept
-// specs run first (regression, SPEC §3.4), smoke specs run while the crawl is still going,
-// planning starts after the first five pages, and generated specs run as they stream in. Every
-// spec gets the flaky retry (SPEC §9.1) and self-heal from its last passing fingerprints
+// [ADAPTING → RUNNING → ANALYZING]* → SCANNING → REPORTING → DONE, or ends it as CANCELLED /
+// FAILED. Kept specs run first (regression, SPEC §3.4), smoke specs run while the crawl is still
+// going, planning starts after the first five pages, and generated specs run as they stream in.
+// Every spec gets the flaky retry (SPEC §9.1) and self-heal from its last passing fingerprints
 // (SPEC §9.2); failures are analyzed after RUNNING (SPEC §8). Standard and Deep runs then adapt:
-// each round asks for follow-up specs from the analysis and runs them (SPEC §4.7). It enforces
-// the global deadline and the phase sub-budgets, threads an AbortSignal through every stage,
-// tears down only the processes it started, and redacts every event before it is persisted or
-// fanned out (SPEC §11.1).
-
+// each round asks for follow-up specs from the analysis and runs them (SPEC §4.7), and scan: the
+// SAST walk and dependency audit start after DISCOVERING and SCANNING collects them with the
+// header rules and LLM verification. It enforces the global deadline and the phase sub-budgets,
+// threads an AbortSignal through every stage, tears down only the processes it started, and
+// redacts every event before it is persisted or fanned out (SPEC §11.1).
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
@@ -48,6 +48,7 @@ import {
   type WorkspaceTrustStatus,
 } from '@verdict/shared';
 import { computeHealthScore, type ScorePage } from '../analysis/scorer.js';
+import { securityScoreInput } from '../analysis/security-score-input.js';
 import {
   bootstrapAuth,
   loginSpecFromTestSpec,
@@ -70,6 +71,8 @@ import {
 import { PathPolicy } from '../policy/path-policy.js';
 import type { PlannedPage } from '../ai/planner.js';
 import type { LaunchPlan } from '../project/types.js';
+import { ScannerRun } from '../scanner/scanner-run.js';
+import type { HeaderPageInput } from '../scanner/types.js';
 import { createRedactor, type Redactor } from '../security/redactor.js';
 import { buildVisualFinding, compareWithBaseline } from '../visual/check.js';
 import { DEFAULT_VISUAL_VIEWPORT } from '../visual/capture.js';
@@ -153,6 +156,9 @@ const VISUAL_CAPTURE_TIMEOUT_MS = 15_000;
 
 /** How long a run waits for LLM preparation to stop once the pipeline has ended. */
 const LLM_STOP_WAIT_MS = 1_000;
+
+/** ADAPTING stops with this much more than the scan reserve left (SPEC §3.1). */
+const SCAN_RESERVE_MARGIN_MS = 2_000;
 
 /** How long each address of a multi-address loopback name gets to accept the pin probe. */
 const PIN_PROBE_TIMEOUT_MS = 1_000;
@@ -567,6 +573,13 @@ class RunExecution {
   private hostPins: Readonly<Record<string, string>> | undefined;
   /** The LLM part of the run; undefined for LLM-free runs. */
   private readonly llm: LlmRun | undefined;
+  /**
+   * The scanner part (SPEC §4.7); undefined for Standard and Deep runs without a scanner stage.
+   * Quick runs have one that reports `not_run` (`quick_mode`).
+   */
+  private readonly scanner: ScannerRun | undefined;
+  /** Crawled pages with their captured document headers (redacted), for the header rules. */
+  private readonly headerPages: HeaderPageInput[] = [];
   private projectName: string | null = null;
   private routes: readonly string[] = [];
   /** Crawled pages as the planner sees them (redacted). */
@@ -619,6 +632,36 @@ class RunExecution {
     this.specStore = new SpecStore(options.db, { now: init.now });
     const llmStage = options.stages.llm;
     this.llm = llmStage === undefined ? undefined : new LlmRun(llmStage, this.llmHost());
+    const scannerStage = options.stages.scanner;
+    const scans = BUDGETS[init.mode].sast;
+    this.scanner =
+      scans && scannerStage === undefined ? undefined : this.createScanner(scans, scannerStage);
+  }
+
+  private createScanner(enabled: boolean, stage: RunStages['scanner']): ScannerRun {
+    return new ScannerRun({
+      runId: this.init.runId,
+      mode: this.init.mode,
+      enabled,
+      stage,
+      trust: this.init.trust,
+      work: this.work,
+      redactor: () => this.redactor,
+      addSecrets: (values) => {
+        this.addSecrets(values);
+      },
+      log: (level, text) => {
+        this.log(level, text);
+      },
+      report: (finding, location) => {
+        this.reportFinding(finding, location);
+      },
+      // Verification has no reserved calls: it uses what ADAPTING left (SPEC §3.2).
+      availability: async () =>
+        this.llm === undefined ? 'no_model' : await this.llm.analysisAvailability(0),
+      verify: async (input) => (this.llm === undefined ? null : await this.llm.verify(input, 0)),
+      pageIdFor: (url) => this.pages.find(({ page }) => page.url === url)?.id,
+    });
   }
 
   private llmHost(): LlmRunHost {
@@ -755,6 +798,8 @@ class RunExecution {
       this.skipPhase('discovering');
     }
     this.work.throwIfAborted();
+    // SAST and the dependency audit run in the background while the app starts and is crawled.
+    this.scanner?.startBackground(paths ?? null);
 
     let entryUrl: string | undefined;
     if (target.kind === 'managed' && paths !== undefined) {
@@ -764,12 +809,38 @@ class RunExecution {
       entryUrl = await this.checkAttach();
     }
     this.init.store.setOrigins(this.init.runId, this.origins.list(), entryUrl);
-    if (entryUrl === undefined) return;
+    if (entryUrl !== undefined) {
+      this.work.throwIfAborted();
+      await this.crawlAndRun(entryUrl);
+      await this.checkVisual();
+      await this.analyzeFailures();
+      await this.adaptRounds();
+    }
+    // SCANNING runs even when the app did not start: SAST and the audit need no app.
+    await this.scan(entryUrl !== undefined);
+  }
+
+  // ---------------------------------------------------------------- scanning
+
+  /**
+   * SCANNING (SPEC §4.7): waits for the background SAST walk and audit within the scan
+   * sub-budget, runs the header rules over the crawled pages, verifies low-confidence candidates
+   * with the calls ADAPTING left, reports the findings and recomputes the score. Quick runs and
+   * runs without a scanner stage have no SCANNING phase.
+   */
+  private async scan(appStarted: boolean): Promise<void> {
+    const scanner = this.scanner;
+    if (scanner?.active !== true) return;
     this.work.throwIfAborted();
-    await this.crawlAndRun(entryUrl);
-    await this.checkVisual();
-    await this.analyzeFailures();
-    await this.adaptRounds();
+    this.enterPhase('scanning');
+    await scanner.scan({
+      pages: [...this.headerPages],
+      appStarted,
+      phaseMs: Math.min(this.budgets.scanMs, this.remainingMs()),
+    });
+    this.score = this.computeScore();
+    this.emit({ type: 'score_updated', score: this.score });
+    this.donePhase('scanning', this.llm?.info());
   }
 
   private async discover(paths: PathPolicy): Promise<void> {
@@ -2035,6 +2106,8 @@ class RunExecution {
       patchStatus: emitted.patchStatus,
       resultId: emitted.resultId,
       target: emitted.target,
+      ...(emitted.ruleId === null ? {} : { ruleId: emitted.ruleId }),
+      ...(emitted.verification === undefined ? {} : { verification: emitted.verification }),
     });
   }
 
@@ -2396,8 +2469,17 @@ class RunExecution {
     if (availability === 'no_model') return 'no_llm';
     if (availability === 'no_calls') return 'llm_calls';
     if (BUDGETS[this.init.mode].maxTests - this.acceptedTests < 1) return 'test_cap';
-    if (this.remainingMs() < ADAPTIVE_MIN_REMAINING_MS) return 'time';
+    if (this.remainingMs() < this.adaptiveMinRemainingMs()) return 'time';
     return null;
+  }
+
+  /**
+   * A round starts only with this much time left: the adaptive minimum, and once the run scans,
+   * the time kept for SCANNING plus a margin (SPEC §3.1).
+   */
+  private adaptiveMinRemainingMs(): number {
+    if (this.scanner?.active !== true) return ADAPTIVE_MIN_REMAINING_MS;
+    return Math.max(ADAPTIVE_MIN_REMAINING_MS, this.budgets.scanReserveMs + SCAN_RESERVE_MARGIN_MS);
   }
 
   /** The admission gate, knowing every spec of the run and the project's kept ones. */
@@ -2535,6 +2617,12 @@ class RunExecution {
     const evidenceIds = this.init.store.insertEvidence(this.init.runId, 'page', id, rows);
     const errors = pageErrorCount(crawled);
     this.pages.push({ id, page, errors });
+    this.headerPages.push({
+      url: crawled.url,
+      status: crawled.status,
+      documentHeaders: crawled.documentHeaders ?? null,
+      ...(crawled.documentTarget === undefined ? {} : { documentTarget: crawled.documentTarget }),
+    });
     const byImpact = crawled.axe.byImpact;
     this.emit({
       type: 'page_discovered',
@@ -2583,7 +2671,26 @@ class RunExecution {
       axeStatus: page.axeStatus,
       axeViolations: page.axeViolations,
     }));
-    const score = computeHealthScore({ tests: this.results, pages });
+    const security =
+      this.scanner === undefined
+        ? undefined
+        : securityScoreInput(
+            this.findings.map((finding) => ({
+              source: finding.source,
+              category: finding.category,
+              severity: finding.severity,
+              confidence: finding.confidence,
+              ruleId: finding.ruleId ?? null,
+              target: finding.target,
+              verification: finding.verification ?? null,
+            })),
+            this.scanner.summary(),
+          );
+    const score = computeHealthScore({
+      tests: this.results,
+      pages,
+      ...(security === undefined ? {} : { security }),
+    });
     return { ...score, notes: [...score.notes] };
   }
 
@@ -2629,8 +2736,14 @@ class RunExecution {
         : null;
     if (failed) this.log('error', `run failed: ${errorText ?? ''}`);
 
-    // The final score covers every recorded page and result, whatever ended the run.
-    if (this.pages.length > 0 || this.results.length > 0) this.score = this.computeScore();
+    // SCANNING cut short: what the scanner computed is still reported (security n/a).
+    this.scanner?.finish(cancelled ? 'cancelled' : deadline ? 'deadline' : null);
+
+    // The final score covers every recorded page, result and scanner finding, whatever ended the
+    // run.
+    if (this.pages.length > 0 || this.results.length > 0 || this.scanner?.hasScanned === true) {
+      this.score = this.computeScore();
+    }
     const finishedAt = this.init.now();
     const partial = this.partialReason !== null || this.incomplete || outcome !== 'completed';
     if (this.phase === 'reporting') this.donePhase('reporting');
@@ -2664,6 +2777,7 @@ class RunExecution {
       ...(this.adaptive === undefined ? {} : { adaptive: { ...this.adaptive } }),
       ...(this.openapi?.summary() === undefined ? {} : { openapi: this.openapi.summary() }),
       ...(this.visual === undefined ? {} : { visual: { ...this.visual } }),
+      ...(this.scanner === undefined ? {} : { scanner: this.scanner.summary() }),
     };
     this.setPhase(terminal);
     this.emit({ type: 'phase', phase: terminal, status: 'done', elapsedMs: this.elapsed() });
@@ -2677,6 +2791,7 @@ class RunExecution {
         partial,
         score: finalSummary.score,
         metrics: finalSummary.metrics,
+        scanner: finalSummary.scanner ?? null,
       });
     });
     return finalSummary;
@@ -2716,6 +2831,8 @@ class RunExecution {
     const app = this.app;
     this.pool = undefined;
     this.app = undefined;
+    // A SAST walk or audit still running is stopped (the audit kills its process tree).
+    this.scanner?.close();
     if (this.openapi !== undefined) tasks.push(this.openapi.close());
     // The authenticated state lives only as long as the run.
     this.auth = { status: 'idle' };

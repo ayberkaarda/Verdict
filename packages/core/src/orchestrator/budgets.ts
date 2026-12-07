@@ -63,6 +63,16 @@ export interface PhaseBudgets {
   readonly openapiMs: number;
   /** Visual captures and comparisons of kept pages (SPEC §9.5). */
   readonly visualMs: number;
+  /**
+   * SCANNING (SPEC §4.7): waiting for the background SAST walk and audit, the header rules and LLM
+   * verification. Zero in Quick mode, which does not scan.
+   */
+  readonly scanMs: number;
+  /**
+   * Run time kept free for SCANNING: ADAPTING starts no round with less than this (plus a small
+   * margin) left before the report.
+   */
+  readonly scanReserveMs: number;
   /** Time reserved after the deadline-bound work for teardown and the report. */
   readonly reportMs: number;
 }
@@ -78,6 +88,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     analyzeMs: 45_000,
     openapiMs: 15_000,
     visualMs: 30_000,
+    scanMs: 0,
+    scanReserveMs: 0,
     reportMs: 10_000,
   },
   standard: {
@@ -90,6 +102,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     analyzeMs: 120_000,
     openapiMs: 20_000,
     visualMs: 60_000,
+    scanMs: 90_000,
+    scanReserveMs: 30_000,
     reportMs: 15_000,
   },
   deep: {
@@ -102,6 +116,8 @@ export const PHASE_BUDGETS: Readonly<Record<RunMode, PhaseBudgets>> = {
     analyzeMs: 300_000,
     openapiMs: 30_000,
     visualMs: 120_000,
+    scanMs: 180_000,
+    scanReserveMs: 60_000,
     reportMs: 30_000,
   },
 };

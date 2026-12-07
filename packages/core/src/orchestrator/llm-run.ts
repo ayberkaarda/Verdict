@@ -38,6 +38,8 @@ import {
   type FailureContextInput,
 } from '../analysis/failure-analyzer.js';
 import type { SpecIdentity } from '../memory/types.js';
+import type { VerifyFindingInput, VerifyOutcome } from '../scanner/types.js';
+import { verifyFinding } from '../scanner/verify/index.js';
 import type { RedactionStream, Redactor } from '../security/redactor.js';
 import { SpecValidator } from '../testing/spec-validator.js';
 import { BUDGETS, type PhaseBudgets } from './budgets.js';
@@ -131,6 +133,15 @@ export interface AnalyzeInput extends FailureContextInput {
   /** `performance.now()` when ANALYZING started. */
   readonly phaseStart: number;
 }
+
+/** One scanner candidate for the verifier (SPEC §3.2, §7). */
+export type VerifyInput = VerifyFindingInput & {
+  /** The SCANNING sub-budget and the run's work signal. */
+  readonly signal: AbortSignal;
+  readonly phaseMs: number;
+  /** `performance.now()` when SCANNING started. */
+  readonly phaseStart: number;
+};
 
 /** One ADAPTING request (SPEC §4.7). */
 export interface AdaptInput {
@@ -718,6 +729,24 @@ export class LlmRun {
         locations: input.locations,
         excerpts: input.excerpts,
         frameworkNotes: input.frameworkNotes,
+      }),
+    );
+  }
+
+  /**
+   * One `verify_finding` call for a low-confidence scanner candidate, with the analyzer role (the
+   * planner when no analyzer can be used). Debited by the gate; recorded in `ai_runs`; its text is
+   * streamed as `llm_token`. Verification has no reserved calls: `reserve` (default 0) only keeps
+   * calls for later work. Null when no model can be used: the candidate stays `unverified`.
+   */
+  async verify(input: VerifyInput, reserve = 0): Promise<VerifyOutcome | null> {
+    const prepared = this.prepared === null ? null : await this.prepared;
+    if (prepared?.status !== 'ready' || this.status !== 'ready') return null;
+    const { signal, phaseMs, phaseStart, ...request } = input;
+    return this.budget.analysisReserve.run(reserve, () =>
+      verifyFinding(this.callContext(prepared.analyzer, signal, phaseMs, phaseStart), {
+        ...request,
+        reserveAfter: reserve,
       }),
     );
   }

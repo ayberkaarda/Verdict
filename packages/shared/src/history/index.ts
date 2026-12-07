@@ -5,15 +5,21 @@ import type {
   BundleLocationSchema,
   BundleLocationsSchema,
   BundleStepSchema,
+  ContractAuditNotRunReasonSchema,
+  ContractAuditPackageManagerSchema,
+  ContractAuditStatusSchema,
   ContractAxeStatusSchema,
   ContractEvidenceKindSchema,
   ContractEvidenceOwnerKindSchema,
   ContractFindingCategorySchema,
   ContractFindingSourceSchema,
+  ContractFindingVerificationSchema,
   ContractHistoryDiffSchema,
   ContractPatchStatusSchema,
   ContractRunPhaseSchema,
   ContractRunStatusSchema,
+  ContractScannerNotRunReasonSchema,
+  ContractScannerStatusSchema,
   ContractSeveritySchema,
   ContractSpecOriginSchema,
   ContractSpecRevisionReasonSchema,
@@ -38,16 +44,26 @@ import type {
   RunScoreSchema,
   RunTargetInfoSchema,
   RunTestCountsSchema,
+  ScoreBreakdownSchema,
+  ScoreWeightsSchema,
+  CountedSecurityFindingSchema,
+  SecurityBreakdownSchema,
 } from '../contract/methods.js';
 import type {
+  AuditNotRunReason,
+  AuditPackageManager,
+  AuditStatus,
   AxeStatus,
   EvidenceKind,
   EvidenceOwnerKind,
   FindingCategory,
   FindingSource,
+  FindingVerification,
   PatchStatus,
   RunPhase,
   RunStatus,
+  ScannerNotRunReason,
+  ScannerStatus,
   Severity,
   SpecOrigin,
   SpecRevisionReason,
@@ -79,11 +95,21 @@ export type HistoryEnumsAgree = [
   Assert<Same<z.infer<typeof ContractSpecStatusSchema>, SpecStatus>>,
   Assert<Same<z.infer<typeof ContractSpecRevisionReasonSchema>, SpecRevisionReason>>,
   Assert<Same<z.infer<typeof ContractAxeStatusSchema>, AxeStatus>>,
+  Assert<Same<z.infer<typeof ContractFindingVerificationSchema>, FindingVerification>>,
+  Assert<Same<z.infer<typeof ContractScannerStatusSchema>, ScannerStatus>>,
+  Assert<Same<z.infer<typeof ContractScannerNotRunReasonSchema>, ScannerNotRunReason>>,
+  Assert<Same<z.infer<typeof ContractAuditStatusSchema>, AuditStatus>>,
+  Assert<Same<z.infer<typeof ContractAuditNotRunReasonSchema>, AuditNotRunReason>>,
+  Assert<Same<z.infer<typeof ContractAuditPackageManagerSchema>, AuditPackageManager>>,
   Assert<Same<z.infer<typeof RunScoreSchema>, HealthScore>>,
   Assert<Same<z.infer<typeof ContractHistoryDiffSchema>, HistoryDiff>>,
 ];
 
 export type RunScore = z.infer<typeof RunScoreSchema>;
+export type ScoreBreakdown = z.infer<typeof ScoreBreakdownSchema>;
+export type ScoreWeights = z.infer<typeof ScoreWeightsSchema>;
+export type CountedSecurityFinding = z.infer<typeof CountedSecurityFindingSchema>;
+export type SecurityBreakdown = z.infer<typeof SecurityBreakdownSchema>;
 export type RunTargetInfo = z.infer<typeof RunTargetInfoSchema>;
 export type RunTestCounts = z.infer<typeof RunTestCountsSchema>;
 export type FindingCounts = z.infer<typeof FindingCountsSchema>;

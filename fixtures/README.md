@@ -1,6 +1,6 @@
 # Fixtures
 
-Standalone demo apps with seeded, labelled defects, used by the evaluation harness. They are not pnpm workspace members; each has its own lockfile. Install and build inside each folder with `pnpm install --ignore-workspace` and `pnpm build`. Every fixture has a `bugs.json` manifest: an array of `{ id, kind, path, detail }` where `kind` is `page_error`, `server_error`, `broken_link` or `a11y`. Seeded defects are isolated: none masks another or brings a second, unlisted one along (a seeded page error throws outside React's render, so it does not unmount the page or swap in the framework's error document).
+Standalone demo apps with seeded, labelled defects, used by the evaluation harness. They are not pnpm workspace members; each has its own lockfile. Install and build inside each folder with `pnpm install --ignore-workspace` and `pnpm build`. Every fixture has a `bugs.json` manifest: an array of `{ id, kind, path, detail }` where `kind` is `page_error`, `server_error`, `broken_link`, `a11y` or (scanner-app only) `security`. Seeded defects are isolated: none masks another or brings a second, unlisted one along (a seeded page error throws outside React's render, so it does not unmount the page or swap in the framework's error document).
 
 ## next-app
 
@@ -36,6 +36,26 @@ pnpm start        # both services via concurrently; or: pnpm dev
 | vx-page-error-profile | page_error | /profile | a deferred callback throws a TypeError after mount; the page stays rendered |
 | vx-broken-link-archive | broken_link | / | link to `/archive/2020` shows the not-found view with HTTP 404 |
 | vx-a11y-profile | a11y | /profile | image without alt, low-contrast text |
+
+## scanner-app
+
+Zero-dependency Node http server (`server.mjs`, no install or build step) with 2 HTML pages and no security headers. Default port 3300 (`PORT`). It exists for the scanner: `src/vulnerable/*` holds one seeded file per SAST rule, `src/safe/*` holds look-alikes that no rule may report (`safe.json` lists them). Its `bugs.json` entries are `{ id, kind: "security", ruleId, path, line, detail }` where `path` is the workspace-relative file; scenarios `scanner` and `scanner-quick` use it, the default eval run does not.
+
+```
+cd fixtures/scanner-app
+pnpm start
+```
+
+| id | kind | rule | path | defect |
+| --- | --- | --- | --- | --- |
+| scanner-private-key | security | secrets.private-key | src/vulnerable/private-key.pem | private key marker in a PEM file |
+| scanner-provider-token | security | secrets.provider-token | src/vulnerable/provider.ts | synthetic provider-shaped token |
+| scanner-entropy | security | secrets.high-entropy-literal | src/vulnerable/entropy.ts | high-entropy string assigned to a credential field |
+| scanner-evaluate | security | code.eval-non-literal | src/vulnerable/evaluate.js | dynamic argument to `eval` |
+| scanner-query | security | sql.string-concat | src/vulnerable/query.js | SQL assembled by concatenation |
+| scanner-process | security | exec.child-process-non-literal | src/vulnerable/process.cjs | dynamic command passed to an aliased `child_process` exec |
+| scanner-raw-html | security | xss.dangerously-set-inner-html | src/vulnerable/raw-html.tsx | dynamic unsanitized raw HTML in JSX |
+| scanner-cors | security | cors.wildcard-with-credentials | src/vulnerable/cors.js | wildcard origin with credentials in CORS options |
 
 ## Scenario toggles
 

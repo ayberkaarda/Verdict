@@ -12,13 +12,16 @@ import {
 } from '@verdict/core';
 import {
   RunModeSchema,
+  SeverityValues,
   type RunEvent,
   type TestPriority,
   type RunSummary,
   type RunTarget,
   type WorkspaceTrustStatus,
 } from '@verdict/shared';
+import { auditConsentCheck, parseAuditConsentFlags } from './audit.js';
 import { openDataDirDatabase } from './db-check.js';
+import { displayText } from './display-text.js';
 import { buildAuthStage } from './auth.js';
 import { buildLlmStage, childEnvironment, type LlmFlags } from './llm.js';
 
@@ -89,6 +92,8 @@ export interface RunCommandOptions {
   readonly analyzer?: string | undefined;
   /** `--allow-cloud-provider <origin>`, repeatable; each grants exactly one origin. */
   readonly allowCloudProvider?: readonly string[] | undefined;
+  /** `--allow-audit-registry <origin>`, repeatable; applies only to this run. */
+  readonly allowAuditRegistry?: readonly string[] | undefined;
   /** `--no-llm`: smoke tests only. */
   readonly noLlm?: boolean | undefined;
   /**
@@ -168,7 +173,7 @@ export function parseReuseApprovals(values: readonly string[]): ReuseApprovals |
 }
 
 function line(stream: Writable, text: string): void {
-  stream.write(`${text}\n`);
+  stream.write(`${displayText(text)}\n`);
 }
 
 /** `verdict run <path> | --attach <url>`. Resolves to the process exit code. */
@@ -193,6 +198,8 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
       `--reuse-unidentified takes service=<name> or port=<n>, one listener each; got "${reuse}"`,
     );
   }
+  const auditConsents = parseAuditConsentFlags(options.allowAuditRegistry);
+  if ('error' in auditConsents) return fail(auditConsents.error);
   const projectPath = options.path === undefined ? undefined : resolve(options.path);
   let target: RunTarget =
     options.attach === undefined
@@ -216,7 +223,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
           io.ask !== undefined &&
           yes(
             await io.ask(
-              `Port ${port} for service "${request.service}" is already in use by a process Verdict cannot identify. Reuse the app on :${port} for this run? [y/N] `,
+              `Port ${port} for service "${displayText(request.service)}" is already in use by a process Verdict cannot identify. Reuse the app on :${port} for this run? [y/N] `,
             ),
           );
         if (!approved) {
@@ -231,7 +238,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
       if (io.ask === undefined) return false;
       return yes(
         await io.ask(
-          `Script "${request.script}" in ${request.cwd} contains ${request.markers.join(', ')}:\n  ${request.body}\nRun it? [y/N] `,
+          `Script "${displayText(request.script)}" in ${displayText(request.cwd)} contains ${request.markers.join(', ')}:\n  ${displayText(request.body, true)}\nRun it? [y/N] `,
         ),
       );
     },
@@ -284,7 +291,7 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     if (event.type === 'run_finished' && event.summary.llm?.status === 'unavailable') {
       warnLlm(event.summary.llm.message);
     }
-    if (options.json) line(stdout, JSON.stringify(event));
+    if (options.json) stdout.write(`${JSON.stringify(event)}\n`);
     else describe(stdout, event);
   };
 
@@ -317,7 +324,12 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     // The project's own processes get the user's environment without Verdict's own variables.
     const launchEnv = childEnvironment(env);
     const baseStages =
-      io.engine?.stages ?? (io.createStages ?? createDefaultStages)({ db, env: launchEnv });
+      io.engine?.stages ??
+      (io.createStages ?? createDefaultStages)({
+        db,
+        env: launchEnv,
+        scanner: { auditConsents: auditConsentCheck(db, auditConsents) },
+      });
     const stages = {
       ...baseStages,
       ...(llm.stage === undefined || baseStages.llm !== undefined ? {} : { llm: llm.stage }),
@@ -372,6 +384,16 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     io.signal?.addEventListener('abort', cancel, { once: true });
     const summary = await whenDone(runId);
     io.signal?.removeEventListener('abort', cancel);
+    const audit = summary.scanner?.audit;
+    if (
+      audit?.status === 'not_run' &&
+      (audit.reason === 'no_consent' || audit.reason === 'registry_changed')
+    ) {
+      line(
+        stderr,
+        `verdict: warning: dependency audit not run (${audit.reason}); run again with --allow-audit-registry ${audit.registryOrigin ?? '<origin>'}`,
+      );
+    }
     if (!options.json) printSummary(stdout, summary);
     return runExitCode(summary, failedPriorities, failOn);
   } catch (error) {
@@ -428,7 +450,7 @@ function cliOpenApiApproval(options: RunCommandOptions, io: RunCommandIo): OpenA
           `  [${entry.defaultChecked ? 'x' : ' '}] ${entry.key}${entry.ineligible === null ? '' : `  (not testable: ${entry.ineligible.replaceAll('_', ' ')})`}`,
       ),
     ];
-    io.stderr.write(`${lines.join('\n')}\n`);
+    for (const text of lines) line(io.stderr, text);
     if (preChecked.length === 0) return null;
     const approved = yes(
       await io.ask(
@@ -486,7 +508,7 @@ async function canonical(path: string): Promise<string | undefined> {
 function trustPrompt(status: WorkspaceTrustStatus): string {
   const lines = [
     '',
-    `Workspace: ${status.canonicalPath}`,
+    `Workspace: ${displayText(status.canonicalPath)}`,
     "Install and launch run this project's code with your privileges; Verdict does not sandbox it.",
   ];
   if (status.state === 'changed') {
@@ -502,21 +524,27 @@ function trustPrompt(status: WorkspaceTrustStatus): string {
   if (status.launchPlan !== null) {
     lines.push('Launch plan:');
     for (const service of status.launchPlan.services) {
-      lines.push(`  ${service.name}: ${service.command}  (in ${service.cwd})`);
+      lines.push(
+        `  ${displayText(service.name)}: ${displayText(service.command)}  (in ${displayText(service.cwd)})`,
+      );
     }
   }
   if (status.scripts.length > 0) {
     lines.push('Scripts:');
     for (const script of status.scripts) {
-      const where = script.package === '' ? '' : `${script.package}: `;
+      const where = script.package === '' ? '' : `${displayText(script.package)}: `;
       const flag = script.markers.length > 0 ? `  [contains ${script.markers.join(', ')}]` : '';
       const changed = script.changed === true ? '  [changed]' : '';
-      lines.push(`  ${where}${script.name} = ${script.body}${flag}${changed}`);
+      lines.push(
+        `  ${where}${displayText(script.name)} = ${displayText(script.body, true)}${flag}${changed}`,
+      );
     }
   }
   if (status.removedScripts !== undefined && status.removedScripts.length > 0) {
     const removed = status.removedScripts.map((script) =>
-      script.package === '' ? script.name : `${script.package}: ${script.name}`,
+      script.package === ''
+        ? displayText(script.name)
+        : `${displayText(script.package)}: ${displayText(script.name)}`,
     );
     lines.push(`Removed scripts: ${removed.join(', ')}`);
   }
@@ -605,6 +633,22 @@ function printSummary(out: Writable, summary: RunSummary): void {
     line(out, `  regression: ${parts.join(', ')}`);
   }
   const findings = summary.findings ?? [];
+  const scanner = summary.scanner;
+  if (scanner !== undefined) {
+    const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+    for (const finding of findings) {
+      if (finding.source === 'scanner' && finding.category === 'security') {
+        counts[finding.severity]++;
+      }
+    }
+    const severities = SeverityValues.map((severity) => `${String(counts[severity])} ${severity}`);
+    const audit = scanner.audit;
+    const reason = audit.reason === undefined ? '' : ` (${audit.reason})`;
+    line(
+      out,
+      `  scanner: ${scanner.status}, ${String(scanner.sast.filesScanned)} file(s) scanned, findings (${severities.join(', ')}), audit ${audit.status}${reason}`,
+    );
+  }
   if (findings.length > 0) {
     line(out, `  ${String(findings.length)} finding(s):`);
     for (const finding of findings) {

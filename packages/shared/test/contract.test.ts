@@ -6,12 +6,15 @@ import {
   defineMethod,
   dispatchRequest,
   encodeFrame,
+  FindingInfoSchema,
   FrameDecoder,
   FRAME_OVERSIZE,
   FRAME_PARSE_ERROR,
   jsonRpcNotificationSchema,
   jsonRpcResponseSchema,
   JSON_RPC_ERROR_CODES,
+  RunDetailSchema,
+  ScannerSummarySchema,
 } from '@verdict/shared';
 import type { MethodHandlers, MethodName, ParamsOf, ResultOf } from '@verdict/shared';
 import { getEngineMethods } from '../scripts/gen-engine-methods.js';
@@ -45,6 +48,10 @@ describe('engine contract', () => {
       | 'engine.visual.images'
       | 'engine.workspace.trustStatus'
       | 'engine.workspace.trust'
+      | 'engine.audit.status'
+      | 'engine.audit.consent.grant'
+      | 'engine.audit.consent.revoke'
+      | 'engine.audit.consents.list'
       | 'engine.providers.list'
       | 'engine.providers.save'
       | 'engine.providers.setKey'
@@ -122,6 +129,140 @@ describe('engine contract', () => {
     expect(images.params.safeParse(review).success).toBe(false);
     expect(images.params.safeParse({ ...review, kind: 'all' }).success).toBe(false);
     expect(images.result.parse({ found: true, image: null })).toEqual({ found: true, image: null });
+  });
+
+  it('exposes the dependency audit methods to the renderer with strict params', () => {
+    const names = [
+      'engine.audit.status',
+      'engine.audit.consent.grant',
+      'engine.audit.consent.revoke',
+      'engine.audit.consents.list',
+    ] as const;
+    for (const name of names) expect(contract[name].exposure).toBe('renderer');
+
+    const status = contract['engine.audit.status'];
+    expect(status.params.safeParse({ path: 'C:/work/app' }).success).toBe(true);
+    expect(status.params.safeParse({ path: '' }).success).toBe(false);
+    expect(status.params.safeParse({ path: 'a', registryOrigin: 'https://x' }).success).toBe(false);
+
+    const grant = contract['engine.audit.consent.grant'].params;
+    const request = {
+      path: '/work/app',
+      canonicalPath: '/work/app',
+      registryOrigin: 'https://registry.npmjs.org',
+    };
+    expect(grant.parse(request)).toEqual(request);
+    expect(grant.safeParse({ path: '/work/app', canonicalPath: '/work/app' }).success).toBe(false);
+    expect(grant.safeParse({ ...request, packageManager: 'npm' }).success).toBe(false);
+
+    const info = {
+      canonicalPath: '/work/app',
+      trusted: true,
+      packageManager: 'pnpm',
+      lockfile: 'pnpm-lock.yaml',
+      supported: true,
+      registry: { origin: 'https://registry.npmjs.org', source: 'default' },
+      unresolvedReason: null,
+      consent: { registryOrigin: 'https://registry.npmjs.org', grantedAt: 1 },
+      consented: true,
+      consentText: 'Send the dependency list to https://registry.npmjs.org',
+    };
+    expect(status.result.parse(info)).toEqual(info);
+    expect(
+      status.result.safeParse({ ...info, registry: { origin: 'x', source: 'global' } }).success,
+    ).toBe(false);
+    expect(contract['engine.audit.consent.revoke'].result.parse({ revoked: false })).toEqual({
+      revoked: false,
+    });
+    const consent = {
+      projectPath: '/work/app',
+      registryOrigin: 'https://registry.npmjs.org',
+      packageManager: 'npm',
+      grantedAt: 5,
+    };
+    expect(contract['engine.audit.consents.list'].result.parse({ consents: [consent] })).toEqual({
+      consents: [consent],
+    });
+    expect(contract['engine.audit.consents.list'].params.safeParse({ x: 1 }).success).toBe(false);
+  });
+
+  it('validates the scanner summary and requires a reason for every part that did not run', () => {
+    const summary = {
+      status: 'completed',
+      sast: { status: 'completed', filesScanned: 12, filesSkipped: 1 },
+      headers: { status: 'completed' },
+      verification: { confirmed: 1, rejected: 2, unverified: 0 },
+      audit: { status: 'not_run', reason: 'no_consent' },
+    };
+    expect(ScannerSummarySchema.parse(summary)).toEqual(summary);
+    const quick = {
+      status: 'not_run',
+      reason: 'quick_mode',
+      sast: { status: 'not_run', reason: 'quick_mode', filesScanned: 0, filesSkipped: 0 },
+      headers: { status: 'not_run', reason: 'quick_mode' },
+      verification: { confirmed: 0, rejected: 0, unverified: 0 },
+      audit: { status: 'not_run', reason: 'quick_mode' },
+    };
+    expect(ScannerSummarySchema.parse(quick)).toEqual(quick);
+    expect(ScannerSummarySchema.safeParse({ ...quick, reason: undefined }).success).toBe(false);
+    expect(
+      ScannerSummarySchema.safeParse({ ...summary, audit: { status: 'not_run' } }).success,
+    ).toBe(false);
+    const capped = { ...summary.sast, status: 'incomplete', limitHit: 'bytes' };
+    // A capped walk cannot sit under a completed scanner, nor under a completed SAST status.
+    expect(ScannerSummarySchema.safeParse({ ...summary, sast: capped }).success).toBe(false);
+    expect(
+      ScannerSummarySchema.safeParse({ ...summary, status: 'incomplete', sast: capped }).success,
+    ).toBe(true);
+    expect(
+      ScannerSummarySchema.safeParse({
+        ...summary,
+        status: 'incomplete',
+        sast: { ...summary.sast, limitHit: 'files' },
+      }).success,
+    ).toBe(false);
+    expect(
+      ScannerSummarySchema.safeParse({
+        ...summary,
+        headers: { status: 'incomplete', reason: 'deadline' },
+      }).success,
+    ).toBe(false);
+    // A skipped or failed audit leaves a completed scan completed.
+    expect(
+      ScannerSummarySchema.safeParse({ ...summary, audit: { status: 'failed', message: 'x' } })
+        .success,
+    ).toBe(true);
+    expect(
+      ScannerSummarySchema.safeParse({ ...summary, sast: { ...summary.sast, limitHit: 'depth' } })
+        .success,
+    ).toBe(false);
+    expect(
+      ScannerSummarySchema.safeParse({
+        ...summary,
+        audit: { status: 'completed', packageManager: 'npm', advisories: 3 },
+      }).success,
+    ).toBe(true);
+  });
+
+  it('carries scanner data in run details and finding lists', () => {
+    const scannerSummary = {
+      status: 'incomplete',
+      reason: 'deadline',
+      sast: { status: 'completed', filesScanned: 1, filesSkipped: 0 },
+      headers: { status: 'not_run', reason: 'app_not_started' },
+      verification: { confirmed: 0, rejected: 0, unverified: 1 },
+      audit: { status: 'failed', message: 'audit endpoint returned an error' },
+    };
+    const detail = RunDetailSchema.shape;
+    expect(detail.scanner.safeParse(scannerSummary).success).toBe(true);
+    expect(detail.scanner.safeParse(null).success).toBe(true);
+    expect(detail.scanner.safeParse(undefined).success).toBe(true);
+    const verification = FindingInfoSchema.shape.verification;
+    for (const value of ['deterministic', 'llm_confirmed', 'llm_rejected', 'unverified', null]) {
+      expect(verification.safeParse(value).success).toBe(true);
+    }
+    expect(verification.safeParse('llm').success).toBe(false);
+    expect(FindingInfoSchema.shape.category.safeParse('security').success).toBe(true);
   });
 
   it('exposes the run history methods to the renderer with path-free ids', () => {

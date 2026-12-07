@@ -7,7 +7,8 @@
 // - every lookup goes through the core GrantScope; foreign and unknown ids are both "not found";
 // - managed launch and deep runs (active probes) need the user's approval through MCP elicitation,
 //   and are refused when the client offers none; attach runs on granted origins need no approval;
-// - cloud LLM origins are allowed only by the launch configuration (`--allow-cloud-provider`).
+// - cloud LLM origins are allowed only by the launch configuration (`--allow-cloud-provider`);
+// - dependency audits use stored consent and launch flags (`--allow-audit-registry`).
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   RootsListChangedNotificationSchema,
@@ -31,8 +32,11 @@ import {
   type DatabaseService,
   type EngineHandlerOptions,
   type GrantSet,
+  type SessionAuditConsents,
 } from '@verdict/core';
 import type { RunEvent, RunSummary, RunTarget } from '@verdict/shared';
+import { auditConsentCheck } from '../audit.js';
+import { displayText } from '../display-text.js';
 import { childEnvironment, buildLlmStage, type LlmFlags } from '../llm.js';
 import { clientRootFolders, effectiveGrants, type LaunchGrants } from './grants.js';
 
@@ -57,6 +61,8 @@ export interface McpServerOptions {
   readonly db: DatabaseService;
   readonly dataDir: string;
   readonly grants: LaunchGrants;
+  /** Session audit consent from the server's launch flags. */
+  readonly auditConsents?: SessionAuditConsents;
   /** LLM roles and cloud origins from the launch configuration. */
   readonly llm: LlmFlags;
   /** Diagnostics; never stdout, which carries the protocol. */
@@ -109,12 +115,25 @@ const GetFailureBundleInput = z.strictObject({
   resultId: IdSchema.describe('A test result id from run_verdict or get_findings.'),
 });
 
+/**
+ * Tool results carry project-derived text: controls become visible escapes. Newlines and tabs
+ * stay (stack traces, patches); JSON already escapes them in the result text.
+ */
+function toolValue(value: unknown): unknown {
+  if (typeof value === 'string') return displayText(value, true);
+  if (Array.isArray(value)) return value.map((item: unknown) => toolValue(item));
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [displayText(key), toolValue(item)]),
+  );
+}
+
 function json(value: unknown): CallToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: 'text', text: JSON.stringify(toolValue(value), null, 2) }] };
 }
 
 function refused(message: string): CallToolResult {
-  return { content: [{ type: 'text', text: message }], isError: true };
+  return { content: [{ type: 'text', text: displayText(message) }], isError: true };
 }
 
 /** Builds the MCP server; connect it to a transport with `server.connect(transport)`. */
@@ -224,7 +243,12 @@ export async function createVerdictMcpServer(
   const active = new Set<string>();
   const runsStop = new AbortController();
   const baseStages =
-    options.engine?.stages ?? createDefaultStages({ db, env: childEnvironment(env) });
+    options.engine?.stages ??
+    createDefaultStages({
+      db,
+      env: childEnvironment(env),
+      scanner: { auditConsents: auditConsentCheck(db, options.auditConsents) },
+    });
   const stages = {
     ...baseStages,
     ...(llm.stage === undefined || baseStages.llm !== undefined ? {} : { llm: llm.stage }),
@@ -294,6 +318,7 @@ export async function createVerdictMcpServer(
         severity: finding.severity,
         source: finding.source,
         title: finding.title,
+        verification: finding.verification,
       })),
     };
   };
@@ -437,7 +462,7 @@ export async function createVerdictMcpServer(
     {
       title: 'Get findings',
       description:
-        'Findings and test results of a run visible under the grants; without runId, the visible runs newest first.',
+        'Findings (including verification) and test results of a run visible under the grants; without runId, the visible runs newest first.',
       inputSchema: GetFindingsInput,
     },
     async (args) => {

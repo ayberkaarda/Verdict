@@ -4,6 +4,9 @@ import {
   LlmRoleSchema,
   OpenApiApprovalRequestSchema,
   RunTargetSchema,
+  ScannerSummarySchema,
+  ScoreBreakdownSchema,
+  securityKeys,
   type ContractRunModeSchema,
 } from '../contract/methods.js';
 import { FindingSchema, IdSchema, TimestampSchema } from '../domain/entities.js';
@@ -12,6 +15,7 @@ import {
   AxeStatusSchema,
   FindingCategorySchema,
   FindingSourceSchema,
+  FindingVerificationSchema,
   LogLevelSchema,
   PatchStatusSchema,
   PhaseEventStatusSchema,
@@ -58,6 +62,8 @@ export const HealthScoreSchema = z.object({
   a11y: Score,
   security: Score,
   notes: z.array(z.string()),
+  /** How the scorer arrived at its numbers; absent on scores stored before it was reported. */
+  breakdown: ScoreBreakdownSchema.optional(),
 });
 export type HealthScore = z.infer<typeof HealthScoreSchema>;
 
@@ -184,19 +190,29 @@ export const RunLlmInfoSchema = z.object({
 export type RunLlmInfo = z.infer<typeof RunLlmInfoSchema>;
 
 /** One finding as listed in the run summary (the full finding comes with its `finding` event). */
-export const FindingSummarySchema = z.object({
-  id: IdSchema,
-  source: FindingSourceSchema,
-  severity: SeveritySchema,
-  category: FindingCategorySchema,
-  confidence: z.number().min(0).max(1),
-  title: z.string(),
-  /** `file:line:column` of the best mapped source location, or `unknown` (SPEC §8.3). */
-  location: z.string(),
-  patchStatus: PatchStatusSchema,
-  resultId: IdSchema.nullable(),
-  target: z.string().nullable(),
-});
+export const FindingSummarySchema = z
+  .object({
+    id: IdSchema,
+    source: FindingSourceSchema,
+    severity: SeveritySchema,
+    category: FindingCategorySchema,
+    confidence: z.number().min(0).max(1),
+    title: z.string(),
+    /** `file:line:column` of the best mapped source location, or `unknown` (SPEC §8.3). */
+    location: z.string(),
+    patchStatus: PatchStatusSchema,
+    resultId: IdSchema.nullable(),
+    target: z.string().nullable(),
+    /**
+     * Scanner and probe rule (`secrets.private-key`, `deps.advisory:<id>`). Required and nonblank
+     * (with `target`) for security findings; may be absent from older producers otherwise.
+     */
+    ruleId: z.string().nullable().optional(),
+    /** Scanner and probe findings: how the finding was confirmed; absent otherwise. */
+    verification: FindingVerificationSchema.nullable().optional(),
+  })
+  // Security scanner/probe summaries need their score keys; legacy a11y summaries do not.
+  .superRefine(securityKeys);
 export type FindingSummary = z.infer<typeof FindingSummarySchema>;
 
 /** Regression memory and reliability counts of a run (SPEC §3.4, §9.1, §9.2). */
@@ -326,6 +342,8 @@ export const RunSummarySchema = z.object({
   openapi: OpenApiSummarySchema.optional(),
   /** Visual regression; absent when the run had no kept page to check. */
   visual: VisualSummarySchema.optional(),
+  /** SCANNING (SPEC §4.7): `not_run` with `quick_mode` for Quick; absent from older producers. */
+  scanner: ScannerSummarySchema.optional(),
 });
 export type RunSummary = z.infer<typeof RunSummarySchema>;
 

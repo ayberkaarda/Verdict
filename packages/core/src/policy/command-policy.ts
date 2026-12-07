@@ -48,6 +48,16 @@ export interface PreparedCommand extends SpawnSpec {
   readonly env?: Readonly<Record<string, string>>;
 }
 
+/** The one fixed dependency-audit command (SPEC §4.4, §11.3): `<pm> audit --json`. */
+export interface AuditRequest {
+  readonly pm: PackageManagerName;
+  /** Workspace directory holding the lockfile, absolute or relative to the workspace root. */
+  readonly cwd: string;
+}
+
+/** Tokens of the dependency-audit command; nothing else is ever appended. */
+export const AUDIT_TOKENS: readonly string[] = ['audit', '--json'];
+
 export interface WorkspaceTrustCheck {
   isTrusted(canonicalRoot: string): boolean | Promise<boolean>;
 }
@@ -192,6 +202,32 @@ export class CommandPolicy {
       launcher,
       tokens,
       script,
+      display: [spec.file, ...spec.args].map(quoteForDisplay).join(' '),
+      ...(env === undefined ? {} : { env }),
+    };
+  }
+
+  /**
+   * Validates the fixed dependency-audit command (SPEC §11.3) and returns exactly what may be
+   * spawned. Kept apart from {@link prepare}: no script is read or confirmed, the tokens are always
+   * `audit --json`, and the same trust, allowlist, launcher and `.cmd` rules apply.
+   */
+  async prepareAudit(request: AuditRequest): Promise<PreparedCommand> {
+    await this.assertTrusted();
+    if (!PACKAGE_MANAGERS.includes(request.pm)) {
+      throw new PolicyViolationError('invalid_command', 'package manager is not allowlisted');
+    }
+    const tokens = [...AUDIT_TOKENS];
+    const cwd = await this.paths.resolveDirectory(request.cwd);
+    const launcher = await this.resolvePackageManager(request.pm);
+    const spec = this.spawnSpec(launcher, tokens);
+    const env = launcher.kind === 'cmd-shim' ? this.shimEnvironment(launcher) : undefined;
+    return {
+      ...spec,
+      cwd,
+      launcher,
+      tokens,
+      script: undefined,
       display: [spec.file, ...spec.args].map(quoteForDisplay).join(' '),
       ...(env === undefined ? {} : { env }),
     };

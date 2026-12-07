@@ -137,7 +137,9 @@ describe('demo run fixture', () => {
     expect(run.tests).toHaveLength(15);
     expect(run.tests.every((test) => test.state !== 'running')).toBe(true);
     expect(run.score?.functional).toBe(0.5);
-    expect(run.score?.notes).toEqual(['Capped at 50: a p0 test failed']);
+    expect(run.score?.notes).toEqual([
+      'Functional score is capped at 0.5 because a p0 test failed or timed out.',
+    ]);
     expect(run.score?.security).toBeNull();
     // Phase 1 acceptance: a Quick run on a fixture finishes within 90 s.
     expect(elapsedMs(run, 0)).toBeLessThanOrEqual(90_000);

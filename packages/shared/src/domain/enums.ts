@@ -165,9 +165,71 @@ export const FindingCategoryValues = [
   'flaky',
   'a11y',
   'visual',
+  'security',
 ] as const;
 export const FindingCategorySchema = z.enum(FindingCategoryValues);
 export type FindingCategory = z.infer<typeof FindingCategorySchema>;
+
+/**
+ * `findings.verification`: how a scanner or probe finding was confirmed (SPEC §6, §7). Exact
+ * rules (headers, advisories, high-confidence patterns) are `deterministic`; the LLM verifier
+ * moves low-confidence candidates to `llm_confirmed` or `llm_rejected`; anything it did not
+ * settle stays `unverified`. Null for findings of other sources.
+ */
+export const FindingVerificationValues = [
+  'deterministic',
+  'llm_confirmed',
+  'llm_rejected',
+  'unverified',
+] as const;
+export const FindingVerificationSchema = z.enum(FindingVerificationValues);
+export type FindingVerification = z.infer<typeof FindingVerificationSchema>;
+
+/**
+ * Outcome of the scanner as a whole and of its SAST and header parts. `incomplete` means it ran
+ * but stopped early (a limit, the deadline, cancel); the security sub-score is then n/a.
+ */
+export const ScannerStatusValues = ['completed', 'incomplete', 'not_run'] as const;
+export const ScannerStatusSchema = z.enum(ScannerStatusValues);
+export type ScannerStatus = z.infer<typeof ScannerStatusSchema>;
+
+/** Why the scanner, its SAST walk or its header rules did not run (or stopped early). */
+export const ScannerNotRunReasonValues = [
+  'quick_mode',
+  'no_project_folder',
+  'app_not_started',
+  'cancelled',
+  'deadline',
+] as const;
+export const ScannerNotRunReasonSchema = z.enum(ScannerNotRunReasonValues);
+export type ScannerNotRunReason = z.infer<typeof ScannerNotRunReasonSchema>;
+
+/** Outcome of the dependency audit. Not running it never lowers the score. */
+export const AuditStatusValues = ['completed', 'not_run', 'failed'] as const;
+export const AuditStatusSchema = z.enum(AuditStatusValues);
+export type AuditStatus = z.infer<typeof AuditStatusSchema>;
+
+/** Why the dependency audit did not run (SPEC §4.4, §11.3). */
+export const AuditNotRunReasonValues = [
+  'no_consent',
+  'registry_changed',
+  'registry_unresolved',
+  'untrusted',
+  'no_project_folder',
+  'no_lockfile',
+  'unsupported_package_manager',
+  'quick_mode',
+  'cancelled',
+  'deadline',
+  'timeout',
+] as const;
+export const AuditNotRunReasonSchema = z.enum(AuditNotRunReasonValues);
+export type AuditNotRunReason = z.infer<typeof AuditNotRunReasonSchema>;
+
+/** Package managers a dependency audit can be attempted with (Yarn Berry and bun are refused). */
+export const AuditPackageManagerValues = ['npm', 'pnpm', 'yarn', 'bun'] as const;
+export const AuditPackageManagerSchema = z.enum(AuditPackageManagerValues);
+export type AuditPackageManager = z.infer<typeof AuditPackageManagerSchema>;
 
 /** `findings.patch_status`, set by the FindingCritic (SPEC §8.5). */
 export const PatchStatusValues = ['applies', 'does_not_apply', 'rejected', 'none'] as const;

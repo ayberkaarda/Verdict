@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunEvent, RunSummary } from '@verdict/shared';
@@ -8,6 +8,7 @@ import { engineCall } from './engine-call.js';
 import { diffResults, EvalDb, type ResultRow, type SeedSpec } from './db.js';
 import { finishedSummary, runCli } from './runner.js';
 import { extractSignals } from './score.js';
+import { recomputeStoredScore } from './stored-score.js';
 import type { Signal } from './types.js';
 
 export interface Check {
@@ -284,7 +285,163 @@ async function bootstrap(session: Session, specs: readonly SeedSpec[]): Promise<
   session.seed(specs);
 }
 
+interface ScannerBug {
+  readonly id: string;
+  readonly ruleId: string;
+  readonly path: string;
+}
+
+async function seededScannerBugs(root: string): Promise<ScannerBug[]> {
+  const raw: unknown = JSON.parse(
+    await readFile(join(root, 'fixtures', 'scanner-app', 'bugs.json'), 'utf8'),
+  );
+  if (!Array.isArray(raw)) throw new ScenarioError('scanner-app/bugs.json is not an array');
+  return raw.flatMap((item: unknown): ScannerBug[] => {
+    const { id, kind, ruleId, path } = item as Record<string, unknown>;
+    return kind === 'security' &&
+      typeof id === 'string' &&
+      typeof ruleId === 'string' &&
+      typeof path === 'string'
+      ? [{ id, ruleId, path }]
+      : [];
+  });
+}
+
+/** The findings of a run that came from the scanner: (ruleId, target). */
+function scannerFindings(run: RawRun): { ruleId: string; target: string }[] {
+  return run.events.flatMap((event) =>
+    event.type === 'finding' &&
+    event.finding.category === 'security' &&
+    event.finding.ruleId !== null &&
+    event.finding.target !== null
+      ? [{ ruleId: event.finding.ruleId, target: event.finding.target }]
+      : [],
+  );
+}
+
+const targetPath = (target: string): string => target.replace(/:\d+(?::\d+)?$/, '');
+
+/** The secret values seeded in fixtures/scanner-app/src/vulnerable. */
+const SCANNER_SECRETS = [
+  'sk-fake-fixture-A7b9C2d4E6f8',
+  'Q7v!m2Z@9wT#4xR$8jN',
+  'fixture-only.invalid-key-material',
+] as const;
+
+/** 8-character windows of the seeded secrets found in `text` (plain lowercase words excluded). */
+function secretFragments(text: string): string[] {
+  const windows = SCANNER_SECRETS.flatMap((secret) =>
+    Array.from({ length: secret.length - 7 }, (_, index) => secret.slice(index, index + 8)),
+  ).filter((fragment) => !/^[a-z]+$/.test(fragment));
+  return [...new Set(windows)].filter((fragment) => text.includes(fragment));
+}
+
+/** Files under the data directory (database, evidence, reports) that carry a seeded secret. */
+async function filesWithSecrets(dataDir: string): Promise<string[]> {
+  const entries = await readdir(dataDir, { recursive: true, withFileTypes: true });
+  const hits: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    const text = (await readFile(file)).toString('latin1');
+    if (secretFragments(text).length > 0) hits.push(entry.name);
+  }
+  return hits;
+}
+
+function scannerArgs(mode: 'quick' | 'standard', fixtureDir: string): string[] {
+  return ['run', fixtureDir, '--mode', mode, '--json', '--trust-workspace', '--yes', '--no-llm'];
+}
+
 export const SCENARIOS: readonly Scenario[] = [
+  {
+    name: 'scanner',
+    fixture: 'scanner-app',
+    description:
+      'Standard managed run without an LLM: every seeded rule finding is reported, none under src/safe/, scanner completed, audit not run for lack of consent, security score equals the reloaded one',
+    needsLlm: false,
+    execute: async (s) => {
+      const run = await s.runArgv(scannerArgs('standard', join(s.root, 'fixtures', 'scanner-app')));
+      const summary = run.finished;
+      s.check(
+        'the run completed',
+        summary?.status === 'completed' && run.exitCode === 0,
+        `exit ${String(run.exitCode)} ${summary?.status ?? 'no summary'} ${summary?.error ?? ''}`,
+      );
+      if (summary === null) return;
+      const found = scannerFindings(run);
+      const bugs = await seededScannerBugs(s.root);
+      const missed = bugs.filter(
+        (bug) => !found.some((f) => f.ruleId === bug.ruleId && targetPath(f.target) === bug.path),
+      );
+      s.check(
+        'every seeded rule finding is present by ruleId and target',
+        bugs.length > 0 && missed.length === 0,
+        missed.length === 0
+          ? `${String(bugs.length)} seeded`
+          : `missed ${missed.map((b) => b.id).join(', ')}; got ${json(found)}`,
+      );
+      const inSafe = found.filter((f) => /(^|\/)src\/safe\//.test(f.target));
+      s.check('no finding under src/safe/', inSafe.length === 0, json(inSafe));
+      const scanner = summary.scanner;
+      s.check(
+        'scanner status is completed',
+        scanner?.status === 'completed',
+        json(scanner ?? 'no scanner summary'),
+      );
+      s.check(
+        "audit is not_run with reason 'no_consent'",
+        scanner?.audit.status === 'not_run' && scanner.audit.reason === 'no_consent',
+        json(scanner?.audit),
+      );
+      const security = summary.score?.security ?? null;
+      s.check('score.security is not null', security !== null, json(summary.score));
+      const reloaded = await recomputeStoredScore(s.root, s.dataDir, summary.runId);
+      s.check(
+        'score.security equals the value recomputed after reload',
+        security !== null && reloaded?.security === security,
+        `live ${json(security)} reloaded ${json(reloaded?.security)}`,
+      );
+      const inOutput = secretFragments(run.events.map((event) => JSON.stringify(event)).join('\n'));
+      s.check(
+        'no seeded secret fragment in the NDJSON output',
+        inOutput.length === 0,
+        json(inOutput),
+      );
+      const inFiles = await filesWithSecrets(s.dataDir);
+      s.check(
+        'no seeded secret fragment in the data directory (database, evidence)',
+        inFiles.length === 0,
+        json(inFiles),
+      );
+    },
+  },
+  {
+    name: 'scanner-quick',
+    fixture: 'scanner-app',
+    description: 'Quick run: no security score, scanner not_run with reason quick_mode',
+    needsLlm: false,
+    execute: async (s) => {
+      const run = await s.runArgv(scannerArgs('quick', join(s.root, 'fixtures', 'scanner-app')));
+      const summary = run.finished;
+      s.check(
+        'the run completed',
+        summary?.status === 'completed',
+        `exit ${String(run.exitCode)} ${summary?.status ?? 'no summary'}`,
+      );
+      s.check(
+        'score.security is null',
+        summary !== null && summary.score !== null && summary.score.security === null,
+        json(summary?.score),
+      );
+      s.check(
+        "scanner is not_run with reason 'quick_mode'",
+        summary?.scanner?.status === 'not_run' && summary.scanner.reason === 'quick_mode',
+        json(summary?.scanner),
+      );
+      s.check('no security finding is reported', scannerFindings(run).length === 0, '');
+    },
+  },
   {
     name: 'catalog-econnrefused',
     fixture: 'vite-express',

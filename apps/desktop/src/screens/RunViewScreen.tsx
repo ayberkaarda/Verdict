@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { answerLlmFallback, errorMessage, useBackend } from '../app/backend';
 import { useHistoryBackend } from '../app/history';
 import { useNav } from '../app/nav';
@@ -13,6 +13,10 @@ import { OpenApiApprovalDialog } from '../components/OpenApiApprovalDialog';
 import { PhaseBar } from '../components/PhaseBar';
 import { ServiceChip, StatusChip, Tag } from '../components/primitives';
 import { LocalityBadge } from '../components/ProviderBadges';
+import { type RunTabItem, RunSectionTabs } from '../components/RunSectionTabs';
+import { ScoreRing } from '../components/ScoreRing';
+import { SecuritySection } from '../components/SecuritySection';
+import { useAuditConsent } from '../engine/audit-store';
 import { TestTable } from '../components/TestTable';
 import {
   type RunState,
@@ -26,7 +30,7 @@ import {
 } from '../engine/run-state';
 import { useProviders } from '../engine/providers-store';
 import { useRunStore } from '../engine/run-store';
-import { clock, runLabel, wallTime } from '../ui/format';
+import { clock, runLabel, scoreText, wallTime } from '../ui/format';
 import { resultsByTestId, runStateFromDetail } from '../ui/history-view';
 import { modeInfo } from '../ui/modes';
 import {
@@ -39,6 +43,7 @@ import {
   settleAnswer,
 } from '../ui/openapi-answer';
 import { ROLE_INFO } from '../ui/providers';
+import { isSecurityFinding } from '../ui/security';
 import type { DisplayStatus } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
 import { useResource } from '../ui/use-resource';
@@ -55,7 +60,16 @@ export function RunViewScreen() {
   if (run === null) {
     return historyRunId === null ? <NoRun /> : <StoredRun runId={historyRunId} />;
   }
-  return <RunView key={run.runId} run={run} readOnly={historyRunId !== null} />;
+  // A run this window followed knows its own project folder; the consent goes to exactly it.
+  const projectFolder = run.target.kind === 'managed' ? run.target.projectPath : undefined;
+  return (
+    <RunView
+      key={run.runId}
+      run={run}
+      readOnly={historyRunId !== null}
+      projectFolder={projectFolder}
+    />
+  );
 }
 
 /** A run from History this window did not follow: shown from its stored record. */
@@ -69,7 +83,9 @@ function StoredRun({ runId }: { runId: string }) {
     [detail.data],
   );
   if (run !== null) {
-    return <RunView run={run} readOnly />;
+    // The stored record names the project but not its folder (the contract carries no local
+    // paths), and a name can match several checkouts: no consent action is offered here.
+    return <RunView run={run} readOnly projectFolder={undefined} />;
   }
   return (
     <div className="grid min-h-[70vh] place-items-center px-6 py-14">
@@ -165,7 +181,16 @@ const OUTCOME: Record<
   failed: { status: 'failed', label: 'Failed' },
 };
 
-function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
+function RunView({
+  run,
+  readOnly,
+  projectFolder,
+}: {
+  run: RunState;
+  readOnly: boolean;
+  /** The run's own project folder, when it is identified; the consent action needs it. */
+  projectFolder: string | undefined;
+}) {
   const backend = useBackend();
   const history = useHistoryBackend();
   const openTest = useNav((state) => state.openTest);
@@ -177,9 +202,23 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
     history.listFindings(run.runId),
   );
   const results = useMemo(() => resultsByTestId(stored.data ?? null), [stored.data]);
-  const findings = useMemo(
-    () => findingRows(run.findings, storedFindings.data),
+  const readyFindings = storedFindings.status === 'ready' ? storedFindings.data : undefined;
+  // Security findings have their own section once the run has finished; live, they list here.
+  const securityIds = useMemo(
+    () =>
+      new Set(
+        [...run.findings, ...(storedFindings.data ?? [])]
+          .filter(isSecurityFinding)
+          .map((finding) => finding.id),
+      ),
     [run.findings, storedFindings.data],
+  );
+  const findings = useMemo(
+    () =>
+      findingRows(run.findings, storedFindings.data).filter(
+        (row) => run.status === 'running' || !securityIds.has(row.id),
+      ),
+    [run.findings, storedFindings.data, securityIds, run.status],
   );
   const open = (resultId: string) => {
     openTest({ runId: run.runId, resultId, from: 'run' });
@@ -189,7 +228,45 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
   };
   const roles = useProviders((state) => state.roles);
   const go = useNav((state) => state.go);
+  const tab = useNav((state) => state.runTab);
+  const setTab = useNav((state) => state.setRunTab);
   const live = run.status === 'running';
+
+  // The dependency-audit consent targets the run's own folder only, never a folder looked up by
+  // project name; without one the consent action is omitted.
+  const projectPath = projectFolder;
+  const auditVersion = useAuditConsent((state) => state.version);
+  const askConsent = useAuditConsent((state) => state.ask);
+  const markAsked = useAuditConsent((state) => state.markAsked);
+  const [auditStatus] = useResource(
+    !live && tab === 'security' && projectPath !== undefined
+      ? `audit:${projectPath}:${String(auditVersion)}`
+      : null,
+    () => backend.auditStatus(projectPath ?? ''),
+  );
+  const askAudit =
+    projectPath === undefined || run.target.kind === 'attach'
+      ? undefined
+      : () => {
+          void askConsent(backend, projectPath, projectNameOf(run.target));
+        };
+  // A run of this window whose audit was skipped because the registry changed asks again once
+  // (non-blocking: the run has carried on without the audit).
+  const registryChanged = run.summary?.scanner?.audit.reason === 'registry_changed';
+  useEffect(() => {
+    if (!readOnly && registryChanged && projectPath !== undefined && markAsked(run.runId)) {
+      void askConsent(backend, projectPath, projectNameOf(run.target));
+    }
+  }, [
+    readOnly,
+    registryChanged,
+    projectPath,
+    markAsked,
+    askConsent,
+    backend,
+    run.runId,
+    run.target,
+  ]);
   const now = useNow(live);
   const elapsed = elapsedMs(run, now);
   const mode = modeInfo(run.mode);
@@ -292,101 +369,20 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
         ? { status: 'flaky' as const, label: 'Partial' }
         : OUTCOME[run.status];
 
-  return (
-    <div className="flex min-h-full flex-col px-6 pt-6 pb-6" data-testid="run-view">
-      <div className="flex flex-wrap items-start justify-between gap-x-8 gap-y-4">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-title font-semibold tracking-[-0.01em]">
-              Run {runLabel(run.runId)}
-            </h1>
-            <Tag>{mode.label}</Tag>
-            <Tag>{attach ? 'Attach' : 'Managed launch'}</Tag>
-            {readOnly ? <Tag>Read-only</Tag> : null}
-            {llm?.cloudModel === true ? (
-              <LocalityBadge locality="cloud" testId="run-cloud-badge" />
-            ) : null}
-          </div>
-          <p className="mt-1.5 text-small text-text-3">{meta.join(' · ')}</p>
-          {runRoles.length === 0 ? null : (
-            <ul aria-label="Model roles" className="mt-2 flex flex-wrap gap-2">
-              {runRoles.map((usage) => (
-                <li key={usage.role}>
-                  <LocalityBadge
-                    locality={usage.cloud ? 'cloud' : usage.locality}
-                    detail={`${ROLE_INFO[usage.role].label} · ${usage.model}`}
-                    testId={`run-role-${usage.role}`}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-          {reason === undefined || run.status === 'cancelled' ? null : (
-            <p className="mt-1 text-small text-warn">Ended early: {reason}</p>
-          )}
-        </div>
-        <div className="flex items-center gap-6">
-          <div className="text-right">
-            <p
-              className="font-mono tabular-nums"
-              aria-label={`Elapsed ${clock(elapsed)} of ${clock(mode.totalMs)}`}
-            >
-              <span className="text-[22px] leading-7 font-medium text-text">{clock(elapsed)}</span>
-              <span className="text-[15px] text-text-3"> / {clock(mode.totalMs)}</span>
-            </p>
-            <p className="text-small text-text-3">
-              {live ? `elapsed of ${mode.label} budget` : `run time of ${mode.label} budget`}
-            </p>
-          </div>
-          {live ? (
-            <Button
-              variant="danger"
-              icon={<StopIcon />}
-              busy={cancelling}
-              onClick={() => {
-                void cancel();
-              }}
-              data-testid="cancel-run"
-            >
-              Cancel run
-            </Button>
-          ) : (
-            <div className="flex items-center gap-3">
-              {outcome === undefined ? null : (
-                <StatusChip status={outcome.status}>{outcome.label}</StatusChip>
-              )}
-              {readOnly ? (
-                <Button
-                  variant="secondary"
-                  icon={<BackIcon />}
-                  onClick={() => {
-                    go('history');
-                  }}
-                >
-                  History
-                </Button>
-              ) : (
-                <Button
-                  variant="secondary"
-                  icon={<PlayIcon />}
-                  onClick={() => {
-                    go('dashboard');
-                  }}
-                >
-                  New run
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-      {cancelError === null ? null : (
-        <p role="alert" className="mt-2 text-right text-small text-failed">
-          {cancelError}
-        </p>
-      )}
+  // Live findings are known as they arrive; a finished run's count waits for the stored list.
+  const securityCount = live || storedFindings.status === 'ready' ? securityIds.size : undefined;
+  const tabs: RunTabItem[] = [
+    { key: 'overview', label: 'Overview' },
+    { key: 'tests', label: 'Tests', count: run.tests.length },
+    { key: 'findings', label: 'Findings', count: findings.length },
+    { key: 'security', label: 'Security', count: securityCount },
+    { key: 'log', label: 'Log' },
+  ];
+  const security = run.score?.security ?? null;
 
-      <div className="mt-6">
+  const overview = (
+    <div className={live ? 'contents' : 'flex flex-col'}>
+      <div className={live ? 'mt-6' : undefined}>
         <PhaseBar run={run} elapsed={elapsed} models={models} />
       </div>
 
@@ -450,7 +446,7 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
               onOpen={open}
               className="h-[560px]"
             />
-            <HealthPanel run={run} />
+            <HealthPanel run={run} now={now} stored={readyFindings} />
           </div>
         </>
       ) : (
@@ -467,11 +463,159 @@ function RunView({ run, readOnly }: { run: RunState; readOnly: boolean }) {
             onOpen={open}
             className="h-[560px] xl:h-[max(480px,calc(100vh-330px))]"
           />
-          <HealthPanel run={run} className="lg:col-span-2 xl:col-span-1" />
+          <HealthPanel
+            run={run}
+            now={now}
+            stored={readyFindings}
+            className="lg:col-span-2 xl:col-span-1"
+          />
         </div>
       )}
       {findings.length === 0 ? null : (
         <FindingList rows={findings} onOpen={open} onOpenFinding={openFinding} className="mt-4" />
+      )}
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-full flex-col px-6 pt-6 pb-6" data-testid="run-view">
+      <div className="flex flex-wrap items-start justify-between gap-x-8 gap-y-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-title font-semibold tracking-[-0.01em]">
+              Run {runLabel(run.runId)}
+            </h1>
+            <Tag>{mode.label}</Tag>
+            <Tag>{attach ? 'Attach' : 'Managed launch'}</Tag>
+            {readOnly ? <Tag>Read-only</Tag> : null}
+            {llm?.cloudModel === true ? (
+              <LocalityBadge locality="cloud" testId="run-cloud-badge" />
+            ) : null}
+          </div>
+          <p className="mt-1.5 text-small text-text-3">{meta.join(' · ')}</p>
+          {runRoles.length === 0 ? null : (
+            <ul aria-label="Model roles" className="mt-2 flex flex-wrap gap-2">
+              {runRoles.map((usage) => (
+                <li key={usage.role}>
+                  <LocalityBadge
+                    locality={usage.cloud ? 'cloud' : usage.locality}
+                    detail={`${ROLE_INFO[usage.role].label} · ${usage.model}`}
+                    testId={`run-role-${usage.role}`}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
+          {reason === undefined || run.status === 'cancelled' ? null : (
+            <p className="mt-1 text-small text-warn">Ended early: {reason}</p>
+          )}
+        </div>
+        <div className="flex items-center gap-6">
+          <div className="text-right">
+            <p
+              className="font-mono tabular-nums"
+              aria-label={`Elapsed ${clock(elapsed)} of ${clock(mode.totalMs)}`}
+            >
+              <span className="text-[22px] leading-7 font-medium text-text">{clock(elapsed)}</span>
+              <span className="text-[15px] text-text-3"> / {clock(mode.totalMs)}</span>
+            </p>
+            <p className="text-small text-text-3">
+              {live ? `elapsed of ${mode.label} budget` : `run time of ${mode.label} budget`}
+            </p>
+          </div>
+          {live ? (
+            <Button
+              variant="danger"
+              icon={<StopIcon />}
+              busy={cancelling}
+              onClick={() => {
+                void cancel();
+              }}
+              data-testid="cancel-run"
+            >
+              Cancel run
+            </Button>
+          ) : (
+            <div className="flex items-center gap-3">
+              <div className="mr-2 flex items-center gap-3" data-testid="run-health">
+                <ScoreRing score={run.score?.overall ?? null} size={40} />
+                <div className="leading-5">
+                  <p className="font-semibold text-text tabular-nums">
+                    Health {scoreText(run.score?.overall ?? null)}
+                  </p>
+                  <p className="text-small text-text-3">
+                    {run.partial ? 'partial' : 'final'} · security {scoreText(security)}
+                  </p>
+                </div>
+              </div>
+              {outcome === undefined ? null : (
+                <StatusChip status={outcome.status}>{outcome.label}</StatusChip>
+              )}
+              {readOnly ? (
+                <Button
+                  variant="secondary"
+                  icon={<BackIcon />}
+                  onClick={() => {
+                    go('history');
+                  }}
+                >
+                  History
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  icon={<PlayIcon />}
+                  onClick={() => {
+                    go('dashboard');
+                  }}
+                >
+                  New run
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+      {cancelError === null ? null : (
+        <p role="alert" className="mt-2 text-right text-small text-failed">
+          {cancelError}
+        </p>
+      )}
+
+      {live ? (
+        overview
+      ) : (
+        <div className="mt-6">
+          <RunSectionTabs items={tabs} active={tab} onChange={setTab}>
+            {tab === 'overview' ? (
+              overview
+            ) : tab === 'tests' ? (
+              <TestTable
+                tests={run.tests}
+                live={live}
+                stored={results}
+                onOpen={open}
+                className="h-[max(480px,calc(100vh-300px))]"
+              />
+            ) : tab === 'findings' ? (
+              <FindingList rows={findings} onOpen={open} onOpenFinding={openFinding} />
+            ) : tab === 'security' ? (
+              <SecuritySection
+                run={run}
+                stored={storedFindings.status === 'ready' ? storedFindings.data : undefined}
+                load={
+                  storedFindings.status === 'error'
+                    ? { status: 'error', message: storedFindings.message }
+                    : { status: storedFindings.status }
+                }
+                auditStatus={auditStatus.data}
+                onConsent={askAudit}
+              />
+            ) : (
+              <LiveLog rows={run.logs} live={live} className="h-[max(480px,calc(100vh-300px))]" />
+            )}
+          </RunSectionTabs>
+        </div>
       )}
       <OpenApiApprovalDialog
         request={approval}

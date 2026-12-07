@@ -15,3 +15,5 @@ export * from './critic.js';
 export * from './grouper.js';
 export * from './known-failures/index.js';
 export * from './stack/index.js';
+export { securityScoreInput, type SecurityScoreFindingRow } from './security-score-input.js';
+export { computeStoredRunScore, storedScoreInput } from './stored-score.js';

@@ -59,9 +59,10 @@ export async function canonicalGrantRoots(
       if (!isLocalPath(path)) throw new Error('non-local root');
       const absolute = resolve(path);
       if (!isLocalPath(absolute)) throw new Error('non-local root');
-      const canonical = process.platform === 'win32'
-        ? await (await PathPolicy.create(parse(absolute).root)).resolveDirectory(absolute)
-        : (await PathPolicy.create(absolute)).root;
+      const canonical =
+        process.platform === 'win32'
+          ? await (await PathPolicy.create(parse(absolute).root)).resolveDirectory(absolute)
+          : (await PathPolicy.create(absolute)).root;
       if (!roots.includes(canonical)) roots.push(canonical);
     } catch {
       rejected.push(path);
@@ -110,7 +111,9 @@ function workspaceGranted(path: string | SQLWrapper) {
 
 /** Whether the trust store has an active grant for this canonical folder. */
 export function hasWorkspaceGrant(db: DatabaseService, path: string): boolean {
-  return db.db.get<{ granted: number }>(sql`select ${workspaceGranted(path)} as granted`).granted === 1;
+  return (
+    db.db.get<{ granted: number }>(sql`select ${workspaceGranted(path)} as granted`).granted === 1
+  );
 }
 
 /** The normalised origin of a granted URL, or `null` when it is not a plain http(s) origin. */
@@ -194,7 +197,9 @@ const BROWSER_EVIDENCE = new Set<FailureBundle['evidence'][number]['kind']>([
   'visual_diff',
 ]);
 const NO_EVIDENCE_IDS: ReadonlySet<string> = new Set<string>();
-const STEP_ACTIONS = new Set<string>(StepSchema.options.flatMap((step) => [...step.shape.action.values]));
+const STEP_ACTIONS = new Set<string>(
+  StepSchema.options.flatMap((step) => [...step.shape.action.values]),
+);
 
 /** Secondary scrub for source locations embedded in browser-derived strings. */
 function scrubBrowserText(text: string): string {
@@ -209,6 +214,19 @@ function browserUrl(value: string | null): string | null {
   const url = URL.parse(value);
   if (url === null || !['http:', 'https:'].includes(url.protocol)) return null;
   return scrubBrowserText(`${url.origin}${url.pathname}`);
+}
+
+/**
+ * Rule ids that name the finding's origin-level check (headers, CORS) stay; ids derived from
+ * source files or lockfiles (`deps.advisory:*`, SAST rules on a workspace path) are withheld
+ * from browser-only views.
+ */
+function browserRuleId(finding: FindingInfo): string | null {
+  if (finding.ruleId === null || finding.ruleId.startsWith('deps.')) return null;
+  const target = finding.target === null ? undefined : URL.parse(finding.target);
+  return target !== undefined && target !== null && ['http:', 'https:'].includes(target.protocol)
+    ? finding.ruleId
+    : null;
 }
 
 /** Allowlisted finding metadata and links to browser evidence, with fixed text for omitted fields. */
@@ -235,8 +253,11 @@ export function findingWithoutSource(
     patchStatus: 'none',
     hasPatch: false,
     files: [],
-    ruleId: null,
+    ruleId: browserRuleId(finding),
     target: null,
+    ...(finding.verification === undefined || finding.verification === null
+      ? {}
+      : { verification: finding.verification }),
     specSlug: null,
     pageUrl: browserUrl(finding.pageUrl),
   };

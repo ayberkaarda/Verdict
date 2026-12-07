@@ -31,6 +31,7 @@ import type { RunState, TestRow } from '../engine/run-state';
 import type { RunStoreState } from '../engine/run-store';
 import { listItemFromRunState } from '../ui/history-view';
 import { DEMO_SPEC, demoResultId } from './demo-run';
+import { demoSecurityInfo } from './demo-security';
 import {
   CHECKOUT_OUTLINES,
   checkoutDiffSvg,
@@ -938,6 +939,7 @@ export function createDemoHistoryBackend(
       })),
       results: run.tests.map((row) => resultInfo(run, row)),
       findingsBySource,
+      scanner: run.summary?.scanner ?? null,
     };
   };
 
@@ -1161,7 +1163,11 @@ export function createDemoHistoryBackend(
           startedAt: run.startedAt,
           finishedAt: detail.summary.finishedAt,
           partial: run.partial,
-          score: run.score === null ? null : { ...run.score },
+          // As stored: the score's JSON, without absent optional fields.
+          score:
+            run.score === null
+              ? null
+              : (JSON.parse(JSON.stringify(run.score)) as RunExport['run']['score']),
           metrics: detail.metrics,
         },
         pages: detail.pages.map((page) => ({
@@ -1213,6 +1219,7 @@ export function createDemoHistoryBackend(
       const list = run.findings.map(
         (finding): FindingInfo =>
           bundled.get(finding.id) ??
+          demoSecurityInfo(finding.id) ??
           (finding.source === 'visual' ? visualFinding(finding) : undefined) ??
           makeFinding({
             id: finding.id,

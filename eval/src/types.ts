@@ -1,4 +1,4 @@
-export const BUG_KINDS = ['page_error', 'server_error', 'broken_link', 'a11y'] as const;
+export const BUG_KINDS = ['page_error', 'server_error', 'broken_link', 'a11y', 'security'] as const;
 export type BugKind = (typeof BUG_KINDS)[number];
 
 /** Kinds that only appear in scenario-only manifest entries. */
@@ -15,6 +15,10 @@ export interface SeededBug {
   readonly kind: ManifestKind;
   readonly path: string;
   readonly detail: string;
+  /** Security entries: the rule that must report the file in `path`. */
+  readonly ruleId?: string;
+  /** Security entries: 1-based line of the seeded defect. */
+  readonly line?: number;
   /** Present on entries that only a scenario run exercises; the default run ignores them. */
   readonly scenario?: string;
   readonly env?: Readonly<Record<string, string>>;

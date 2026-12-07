@@ -26,6 +26,9 @@ import type { ProcessTable } from '../process/types.js';
 import { planLaunch } from '../project/launch-planner.js';
 import { analyzeProject } from '../project/project-analyzer.js';
 import type { LaunchPlan } from '../project/types.js';
+import { runDependencyAudit } from '../scanner/audit/index.js';
+import { runSast } from '../scanner/sast/index.js';
+import type { AuditConsentCheck, AuditSpawn, ScannerStage } from '../scanner/types.js';
 import type { Redactor } from '../security/redactor.js';
 import { playwrightBrowserStage, type BrowserPool, type BrowserStage } from './browser-stage.js';
 import type { LlmStage } from './llm-stage.js';
@@ -160,6 +163,26 @@ export interface RunStages {
   readonly llm?: LlmStage;
   /** Without it, specs that require authentication are skipped with that reason. */
   readonly auth?: AuthStage;
+  /**
+   * SAST and the dependency audit (SPEC §4.7). Without it, Standard and Deep runs do not scan
+   * (no SCANNING phase, no security sub-score), exactly as before Phase 5.
+   */
+  readonly scanner?: ScannerStage;
+}
+
+/** What the dependency audit of the default stages is bound to (SPEC §4.4, §11.3). */
+export interface ScannerStageOptions {
+  /**
+   * Stored and session consents (`anyAuditConsent`). Without them no project is consented: the
+   * audit reports `not_run` (`no_consent`, or why it could not run anyway) and spawns nothing.
+   */
+  readonly auditConsents?: AuditConsentCheck;
+  /** Default `node:child_process` `spawn` (tests record calls). */
+  readonly spawn?: AuditSpawn;
+  /** Home folder for the user `.npmrc`. Default `os.homedir()`. */
+  readonly homeDir?: string;
+  /** Audit process timeout; default 60 s. */
+  readonly timeoutMs?: number;
 }
 
 export interface DefaultStagesOptions {
@@ -174,6 +197,37 @@ export interface DefaultStagesOptions {
   readonly llm?: LlmStage;
   /** Test credentials and the login page; omitted: authenticated specs are skipped. */
   readonly auth?: AuthStage;
+  /** The dependency audit's consents and spawn; the SAST walk is always wired. */
+  readonly scanner?: ScannerStageOptions;
+}
+
+/** No project may be audited: the audit reports why it would not run and spawns nothing. */
+const NO_AUDIT_CONSENTS: AuditConsentCheck = {
+  isConsented: () => false,
+  consentedOrigins: () => [],
+};
+
+/** The scanner stage over `runSast` and, with consents, `runDependencyAudit`. */
+export function createScannerStage(
+  options: ScannerStageOptions & {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly platform?: NodeJS.Platform;
+  } = {},
+): ScannerStage {
+  const consents = options.auditConsents ?? NO_AUDIT_CONSENTS;
+  return {
+    sast: (input) => runSast(input),
+    audit: (input) =>
+      runDependencyAudit({
+        ...input,
+        consents,
+        ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.homeDir === undefined ? {} : { homeDir: options.homeDir }),
+        ...(options.platform === undefined ? {} : { platform: options.platform }),
+        ...(options.spawn === undefined ? {} : { spawn: options.spawn }),
+        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+      }),
+  };
 }
 
 /** The stages over the real building blocks. */
@@ -184,6 +238,11 @@ export function createDefaultStages(options: DefaultStagesOptions): RunStages {
     browser,
     ...(options.llm === undefined ? {} : { llm: options.llm }),
     ...(options.auth === undefined ? {} : { auth: options.auth }),
+    scanner: createScannerStage({
+      ...options.scanner,
+      ...(options.env === undefined ? {} : { env: options.env }),
+      ...(options.platform === undefined ? {} : { platform: options.platform }),
+    }),
 
     async discover({ paths }) {
       const previous = cachedFingerprint(db, paths.root);

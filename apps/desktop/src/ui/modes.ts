@@ -20,6 +20,8 @@ export interface ModeInfo {
   adds: string;
   /** The time one adaptive round may take, for its phase-bar segment (request and run). */
   adaptRoundMs: number;
+  /** SCANNING's share of the budget (SPEC §3.1); 0 when the mode has no scanner. */
+  scanMs: number;
 }
 
 export const MODES: readonly ModeInfo[] = [
@@ -35,6 +37,7 @@ export const MODES: readonly ModeInfo[] = [
     addOns: 'no SAST',
     adds: 'Crawl, smoke and planned tests, then one analysis.',
     adaptRoundMs: 0,
+    scanMs: 0,
   },
   {
     mode: 'standard',
@@ -48,6 +51,7 @@ export const MODES: readonly ModeInfo[] = [
     addOns: '+ SAST',
     adds: 'Up to 2 adaptive rounds after the first analysis, then SAST.',
     adaptRoundMs: 90_000,
+    scanMs: 90_000,
   },
   {
     mode: 'deep',
@@ -61,6 +65,7 @@ export const MODES: readonly ModeInfo[] = [
     addOns: '+ SAST, security probes',
     adds: 'Up to 5 adaptive rounds after the first analysis, then SAST and security probes.',
     adaptRoundMs: 120_000,
+    scanMs: 180_000,
   },
 ];
 

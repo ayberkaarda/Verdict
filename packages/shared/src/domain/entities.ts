@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ScannerSummarySchema } from '../contract/methods.js';
 import {
   AiRunPurposeSchema,
   AxeImpactSchema,
@@ -7,6 +8,7 @@ import {
   EvidenceOwnerKindSchema,
   FindingCategorySchema,
   FindingSourceSchema,
+  FindingVerificationSchema,
   PatchStatusSchema,
   RunEventTypeSchema,
   RunModeSchema,
@@ -37,6 +39,25 @@ export const TimestampSchema = z.int().nonnegative();
 
 const Count = z.int().nonnegative();
 
+/**
+ * Drops the given optional keys when they hold `null` or `undefined`, so absence is the one
+ * canonical form: a parsed value, a reloaded row and its JSON serialisation all agree.
+ */
+function nonBlank(value: string | null): boolean {
+  return value !== null && value.trim() !== '';
+}
+
+function dropAbsent(keys: readonly string[]): (value: unknown) => unknown {
+  return (value) => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+    const entries = Object.entries(value);
+    const kept = entries.filter(
+      ([key, item]) => !(keys.includes(key) && (item === null || item === undefined)),
+    );
+    return kept.length === entries.length ? value : Object.fromEntries(kept);
+  };
+}
+
 export const ProjectSchema = z.object({
   id: IdSchema,
   /** Canonical absolute path of the project folder. */
@@ -61,22 +82,30 @@ export const WorkspaceTrustSchema = z.object({
 });
 export type WorkspaceTrust = z.infer<typeof WorkspaceTrustSchema>;
 
-export const RunSchema = z.object({
-  id: IdSchema,
-  /** Null for an attach run without a project folder (SPEC §4.6). */
-  projectId: IdSchema.nullable(),
-  target: JsonValueSchema,
-  /** The run's OriginSet (`scheme://host:port`). */
-  origins: z.array(z.string()),
-  mode: RunModeSchema,
-  status: RunStatusSchema,
-  phase: RunPhaseSchema,
-  startedAt: TimestampSchema,
-  finishedAt: TimestampSchema.nullable(),
-  partial: z.boolean(),
-  score: JsonValueSchema.nullable(),
-  metrics: JsonValueSchema.nullable(),
-});
+export const RunSchema = z.preprocess(
+  dropAbsent(['scanner']),
+  z.object({
+    id: IdSchema,
+    /** Null for an attach run without a project folder (SPEC §4.6). */
+    projectId: IdSchema.nullable(),
+    target: JsonValueSchema,
+    /** The run's OriginSet (`scheme://host:port`). */
+    origins: z.array(z.string()),
+    mode: RunModeSchema,
+    status: RunStatusSchema,
+    phase: RunPhaseSchema,
+    startedAt: TimestampSchema,
+    finishedAt: TimestampSchema.nullable(),
+    partial: z.boolean(),
+    score: JsonValueSchema.nullable(),
+    metrics: JsonValueSchema.nullable(),
+    /**
+     * What SCANNING did (`runs.scanner_json`). Absent until the run finishes and for runs stored
+     * before the scanner existed. Canonical form is absent: parsing drops an explicit `null`.
+     */
+    scanner: ScannerSummarySchema.nullable().optional(),
+  }),
+);
 export type Run = z.infer<typeof RunSchema>;
 
 /** A persisted RunEvent; the payload has passed the redactor (SPEC §11.1). */
@@ -220,55 +249,75 @@ export const ObservationSchema = z.object({
 export type Observation = z.infer<typeof ObservationSchema>;
 
 /** A persisted finding (SPEC §6, §8.4). */
-export const FindingSchema = z
-  .object({
-    id: IdSchema,
-    runId: IdSchema,
-    resultId: IdSchema.nullable(),
-    pageId: IdSchema.nullable(),
-    source: FindingSourceSchema,
-    severity: SeveritySchema,
-    confidence: z.number().min(0).max(1),
-    category: FindingCategorySchema,
-    title: z.string(),
-    observations: z.array(ObservationSchema),
-    hypothesis: z.string(),
-    recommendation: z.string(),
-    reproductionSteps: z.array(z.string()),
-    patchDiff: z.string().nullable(),
-    patchStatus: PatchStatusSchema,
-    files: z.array(z.string()),
-    critic: JsonValueSchema,
-    groupKey: z.string(),
-    ruleId: z.string().nullable(),
-    target: z.string().nullable(),
-  })
-  .superRefine((finding, ctx) => {
-    if (
-      (finding.source === 'scanner' || finding.source === 'probe') &&
-      (finding.ruleId === null || finding.target === null)
-    ) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'scanner and probe findings require ruleId and target',
-        path: ['ruleId'],
-      });
-    }
-    if (finding.source === 'visual' && (finding.pageId === null || finding.resultId !== null)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'visual findings are owned by a page and have no result',
-        path: ['pageId'],
-      });
-    }
-    if (finding.source === 'runner' && finding.resultId === null) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'runner findings are owned by a result',
-        path: ['resultId'],
-      });
-    }
-  });
+export const FindingSchema = z.preprocess(
+  dropAbsent(['verification']),
+  z
+    .object({
+      id: IdSchema,
+      runId: IdSchema,
+      resultId: IdSchema.nullable(),
+      pageId: IdSchema.nullable(),
+      source: FindingSourceSchema,
+      severity: SeveritySchema,
+      confidence: z.number().min(0).max(1),
+      category: FindingCategorySchema,
+      title: z.string(),
+      observations: z.array(ObservationSchema),
+      hypothesis: z.string(),
+      recommendation: z.string(),
+      reproductionSteps: z.array(z.string()),
+      patchDiff: z.string().nullable(),
+      patchStatus: PatchStatusSchema,
+      files: z.array(z.string()),
+      critic: JsonValueSchema,
+      groupKey: z.string(),
+      ruleId: z.string().nullable(),
+      target: z.string().nullable(),
+      /**
+       * Scanner and probe findings: how the finding was confirmed (SPEC §7). Absent for other
+       * sources and for rows stored before the column existed. Canonical form is absent: parsing
+       * drops an explicit `null` (SQL NULL reads back the same way).
+       */
+      verification: FindingVerificationSchema.nullable().optional(),
+    })
+    .superRefine((finding, ctx) => {
+      if (
+        (finding.source === 'scanner' || finding.source === 'probe') &&
+        (finding.ruleId === null || finding.target === null)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'scanner and probe findings require ruleId and target',
+          path: ['ruleId'],
+        });
+      }
+      if (
+        finding.category === 'security' &&
+        (finding.source === 'scanner' || finding.source === 'probe') &&
+        (!nonBlank(finding.ruleId) || !nonBlank(finding.target))
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'security scanner and probe findings require a nonblank ruleId and target',
+          path: ['ruleId'],
+        });
+      }
+      if (finding.source === 'visual' && (finding.pageId === null || finding.resultId !== null)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'visual findings are owned by a page and have no result',
+          path: ['pageId'],
+        });
+      }
+      if (finding.source === 'runner' && finding.resultId === null) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'runner findings are owned by a result',
+          path: ['resultId'],
+        });
+      }
+    }),
+);
 export type Finding = z.infer<typeof FindingSchema>;
 
 /** LLM call accounting; hashes and counters only, never prompts or keys (SPEC §3.5, §6). */

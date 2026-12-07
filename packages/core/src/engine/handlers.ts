@@ -27,7 +27,10 @@ import { TrustChangedError, WorkspaceTrustStore } from '../trust/trust-store.js'
 import { readWorkspaceSecrets } from '../trust/workspace-secrets.js';
 import { normaliseOrigin } from '../network/origin-set.js';
 import { OpenApiApprovalStore } from '../openapi/approval-store.js';
+import { AuditConsentStore } from '../scanner/audit/consent.js';
+import type { AuditConsentCheck } from '../scanner/types.js';
 import { ENGINE_VERSION } from '../version.js';
+import { createAuditConsentHandlers } from './audit-consent.js';
 import { EvidenceFiles } from './evidence-files.js';
 import { RunHistory } from './history.js';
 import { ProviderService, type ProviderTransportFactory } from './providers.js';
@@ -176,6 +179,11 @@ export interface EngineRunStagesOptions {
   /** The engine's keyring; opened on the first key lookup of a configured role only. */
   readonly secrets: () => Promise<SecretStore>;
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * Dependency-audit consents granted through `engine.audit.consent.grant` (SPEC §11.3). Default:
+   * the stored ones in this database. A run never asks; without a consent nothing is spawned.
+   */
+  readonly auditConsents?: AuditConsentCheck;
 }
 
 /**
@@ -199,7 +207,8 @@ function storedCredentials(secrets: () => Promise<SecretStore>): TestCredentialS
 /**
  * The stages of a desktop run: the real ones over this database, with planning and generation by
  * the roles, consents and keys stored through `engine.providers.*` (SPEC §3.5, §4.8), and
- * AuthBootstrap over the stored test credentials (SPEC §3.3, §10).
+ * AuthBootstrap over the stored test credentials (SPEC §3.3, §10), and the scanner with the stored
+ * dependency-audit consents (SPEC §4.7, §11.3).
  */
 export function createEngineRunStages(options: EngineRunStagesOptions): RunStages {
   const { db, secrets, env } = options;
@@ -208,6 +217,9 @@ export function createEngineRunStages(options: EngineRunStagesOptions): RunStage
     ...(env === undefined ? {} : { env }),
     llm: createStoredLlmStage({ db, secrets }),
     auth: { credentials: storedCredentials(secrets) },
+    scanner: {
+      auditConsents: options.auditConsents ?? new AuditConsentStore(new DbSettingsStore(db)),
+    },
   });
 }
 
@@ -308,6 +320,13 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       ? {}
       : { idleTimeoutMs: providerOptions.idleTimeoutMs }),
     ...(providerOptions.newId === undefined ? {} : { newId: providerOptions.newId }),
+  });
+  const auditHandlers = createAuditConsentHandlers({
+    settings: new DbSettingsStore(db),
+    trust,
+    now,
+    ...(runs?.env === undefined ? {} : { env: runs.env }),
+    redact: (text) => promptRedactor().redact(text),
   });
   const credentials = async () => new TestCredentialStore(await secrets(), providers.secretSink);
   // History responses are redacted again with every secret the engine knows: the prompts' ones
@@ -458,15 +477,18 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       })),
     'engine.openapi.approvals.set': ({ projectId, origin, operations }) =>
       Promise.resolve().then(() =>
-        db.db.transaction(() => {
-          const current = openApiApprovals.get(projectId, origin);
-          const approved = new Set(current?.operations);
-          if (current === null || operations.some((operation) => !approved.has(operation))) {
-            throw new Error('Only operations in a stored approval can be retained');
-          }
-          const approval = openApiApprovals.set(projectId, origin, operations);
-          return { ...approval, operations: [...approval.operations] };
-        }, { behavior: 'immediate' }),
+        db.db.transaction(
+          () => {
+            const current = openApiApprovals.get(projectId, origin);
+            const approved = new Set(current?.operations);
+            if (current === null || operations.some((operation) => !approved.has(operation))) {
+              throw new Error('Only operations in a stored approval can be retained');
+            }
+            const approval = openApiApprovals.set(projectId, origin, operations);
+            return { ...approval, operations: [...approval.operations] };
+          },
+          { behavior: 'immediate' },
+        ),
       ),
     'engine.openapi.approvals.clear': ({ projectId, origin }) =>
       Promise.resolve().then(() => ({ cleared: openApiApprovals.clear(projectId, origin) })),
@@ -513,6 +535,8 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       providers.recalibrate(profileId, model),
     'engine.providers.calibration.get': ({ profileId, model }) =>
       Promise.resolve().then(() => providers.calibration(profileId, model)),
+
+    ...auditHandlers,
 
     'engine.auth.credentials.get': async () => (await credentials()).status(),
     'engine.auth.credentials.set': async ({ username, password }) =>

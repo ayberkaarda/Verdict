@@ -14,8 +14,15 @@
  *   operation approval
  * - `ask`: start without the OpenAI consent and let the Analyzer pick this profile id, which
  *   opens the cloud consent dialog
+ * - `tab`: the section of a finished run (overview | tests | findings | security | log)
+ * - `audit`: the dependency audit outcome of the Standard or Deep run played with `at`
+ *   (ran | no_consent | registry_changed | attach | failed)
+ * - `scan=incomplete`: the scan of that run runs out of its share of the budget
+ * - `consent`: open the dependency audit consent dialog on load: `ask` for northwind-shop, or
+ *   `changed` for pocket-ledger, whose registry changed since consent
  */
-import { type ViewName, useNav } from '../app/nav';
+import { type RunTab, type ViewName, useNav } from '../app/nav';
+import { useAuditConsent } from '../engine/audit-store';
 import { createProvidersStore, installProvidersStore } from '../engine/providers-store';
 import type { HistoryBackend } from '../engine/history-backend';
 import type { RunBackend } from '../engine/run-backend';
@@ -23,9 +30,11 @@ import { createRunStore, installRunStore } from '../engine/run-store';
 import { createDemoBackend, playDemoRunFrom } from './demo-backend';
 import { createDemoProvidersBackend } from './demo-providers';
 import { createDemoHistoryBackend } from './demo-history';
-import { demoSeed } from './demo-run';
+import { DEMO_PROJECT_PATH, demoSeed } from './demo-run';
+import { DEMO_AUDIT_KINDS, type DemoAuditKind } from './demo-security';
 
 const VIEWS = new Set<string>(['dashboard', 'run', 'history', 'settings']);
+const TABS = new Set<string>(['overview', 'tests', 'findings', 'security', 'log']);
 
 export function startPreview(params: URLSearchParams): {
   run: RunBackend;
@@ -60,14 +69,20 @@ export function startPreview(params: URLSearchParams): {
     speed: Number.isFinite(speed) && speed > 0 ? speed : 1,
     firstRunId: 43,
     planner: () => providers.getState().roles.planner !== null,
+    registryChanged: params.get('audit') === 'registry_changed',
   });
 
   if (at !== null) {
     const mode = params.get('mode');
+    const audit = params.get('audit');
     playDemoRunFrom(store, Number(at) * 1000, {
       planner: !params.has('noroles'),
       mode: mode === 'standard' || mode === 'deep' ? mode : 'quick',
       openapi: params.has('openapi'),
+      ...(audit !== null && (DEMO_AUDIT_KINDS as readonly string[]).includes(audit)
+        ? { audit: audit as DemoAuditKind }
+        : {}),
+      incompleteScan: params.get('scan') === 'incomplete',
     });
   }
 
@@ -104,6 +119,20 @@ export function startPreview(params: URLSearchParams): {
     useNav.getState().openHistoryRun(run);
   } else if (view !== null && VIEWS.has(view)) {
     useNav.getState().go(view as ViewName);
+  }
+  const tab = params.get('tab');
+  if (tab !== null && TABS.has(tab)) {
+    useNav.getState().setRunTab(tab as RunTab);
+  }
+  const consent = params.get('consent');
+  if (consent === 'ask' || consent === 'changed') {
+    void useAuditConsent
+      .getState()
+      .ask(
+        backend,
+        consent === 'ask' ? DEMO_PROJECT_PATH : 'D:\\work\\pocket-ledger',
+        consent === 'ask' ? 'northwind-shop' : 'pocket-ledger',
+      );
   }
   const delay = Number(params.get('delay') ?? '120');
   return {

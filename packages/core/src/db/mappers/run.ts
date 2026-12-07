@@ -56,6 +56,7 @@ export const runMapper = defineMapper(RunSchema, {
     partial: run.partial,
     scoreJson: toNullableJson(run.score),
     metricsJson: toNullableJson(run.metrics),
+    scannerJson: toNullableJson(run.scanner ?? null),
   }),
   fromRow: (r: RunRow) => ({
     id: r.id,
@@ -70,6 +71,8 @@ export const runMapper = defineMapper(RunSchema, {
     partial: r.partial,
     score: fromNullableJson(r.scoreJson),
     metrics: fromNullableJson(r.metricsJson),
+    // The domain schema drops a NULL summary: absence is the canonical form.
+    scanner: fromNullableJson(r.scannerJson),
   }),
 });
 

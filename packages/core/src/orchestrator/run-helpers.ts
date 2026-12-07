@@ -3,18 +3,20 @@
 
 import { lookup } from 'node:dns/promises';
 import { connect, isIP } from 'node:net';
-import { join } from 'node:path';
 import { isLoopbackAddress } from '../network/safe-http-client.js';
 import { normaliseOrigin, OriginError } from '../network/origin-set.js';
 import type { PathPolicy } from '../policy/path-policy.js';
-import { loadDotEnvSecrets } from '../security/dotenv.js';
 import {
+  FindingSchema,
+  RunEventSchema,
   matchUrlPattern,
   parseUrlPattern,
   type ParsedUrlPattern,
+  type RunEvent,
   type RunTarget,
 } from '@verdict/shared';
 import type { Redactor } from '../security/redactor.js';
+import { readProjectDotEnvSecrets } from '../trust/workspace-secrets.js';
 
 export interface AttachTarget {
   /** The URL to start crawling from (credentials and fragment refused or dropped). */
@@ -150,6 +152,7 @@ interface SchemaDef {
   readonly options?: readonly unknown[];
   readonly valueType?: unknown;
   readonly in?: unknown;
+  readonly out?: unknown;
   readonly getter?: () => unknown;
 }
 
@@ -171,12 +174,41 @@ function parses(schema: unknown, value: unknown): boolean {
  * schema does not describe is redacted entirely.
  */
 export function redactBySchema<T>(schema: unknown, value: T, redactor: Redactor): T {
-  return walkSchema(schema, value, redactor) as T;
+  const identifiers = schema === RunEventSchema ? scannerIdentifiers(value as RunEvent) : undefined;
+  return walkSchema(schema, value, redactor, identifiers) as T;
 }
 
-function walkSchema(schema: unknown, value: unknown, redactor: Redactor): unknown {
+/** Only scanner-owned findings and the scorer's copies carry prepared scanner targets. */
+function scannerIdentifiers(event: RunEvent): WeakSet<object> {
+  const identifiers = new WeakSet<object>();
+  const mark = (finding: {
+    readonly source: string;
+    readonly category?: string | undefined;
+  }): void => {
+    if (finding.source === 'scanner' && finding.category === 'security') identifiers.add(finding);
+  };
+  if (event.type === 'finding') mark(event.finding);
+  if (event.type === 'run_finished') event.summary.findings?.forEach(mark);
+  const score =
+    event.type === 'score_updated'
+      ? event.score
+      : event.type === 'run_finished'
+        ? event.summary.score
+        : null;
+  for (const found of score?.breakdown?.security?.counted ?? []) identifiers.add(found);
+  return identifiers;
+}
+
+function walkSchema(
+  schema: unknown,
+  value: unknown,
+  redactor: Redactor,
+  identifiers: WeakSet<object> | undefined,
+): unknown {
   const def = defOf(schema);
   if (def === undefined) return walk(value, redactor);
+  const next = (part: unknown, item: unknown): unknown =>
+    walkSchema(part, item, redactor, identifiers);
   switch (def.type) {
     case 'string':
       return typeof value === 'string' ? redactor.redact(value) : walk(value, redactor);
@@ -193,12 +225,10 @@ function walkSchema(schema: unknown, value: unknown, redactor: Redactor): unknow
     case 'default':
     case 'readonly':
     case 'nonoptional':
-      return value === undefined || value === null
-        ? value
-        : walkSchema(def.innerType, value, redactor);
+      return value === undefined || value === null ? value : next(def.innerType, value);
     case 'array':
       return Array.isArray(value)
-        ? value.map((item: unknown) => walkSchema(def.element, item, redactor))
+        ? value.map((item: unknown) => next(def.element, item))
         : walk(value, redactor);
     case 'object': {
       if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -206,10 +236,13 @@ function walkSchema(schema: unknown, value: unknown, redactor: Redactor): unknow
       }
       const shape = def.shape ?? {};
       const result: Record<string, unknown> = {};
+      const scannerOwned = identifiers?.has(value) === true;
       for (const [key, item] of Object.entries(value)) {
-        result[key] = Object.hasOwn(shape, key)
-          ? walkSchema(shape[key], item, redactor)
-          : walk(item, redactor);
+        if (scannerOwned && (key === 'ruleId' || key === 'target' || key === 'groupKey')) {
+          result[key] = item;
+          continue;
+        }
+        result[key] = Object.hasOwn(shape, key) ? next(shape[key], item) : walk(item, redactor);
       }
       return result;
     }
@@ -219,20 +252,19 @@ function walkSchema(schema: unknown, value: unknown, redactor: Redactor): unknow
       }
       const result: Record<string, unknown> = {};
       for (const [key, item] of Object.entries(value)) {
-        result[key] = walkSchema(def.valueType, item, redactor);
+        result[key] = next(def.valueType, item);
       }
       return result;
     }
     case 'union': {
       const option = (def.options ?? []).find((candidate) => parses(candidate, value));
-      return option === undefined ? walk(value, redactor) : walkSchema(option, value, redactor);
+      return option === undefined ? walk(value, redactor) : next(option, value);
     }
     case 'pipe':
-      return walkSchema(def.in, value, redactor);
+      // FindingSchema drops absent verification before checking the object fields.
+      return next(schema === FindingSchema ? def.out : def.in, value);
     case 'lazy':
-      return def.getter === undefined
-        ? walk(value, redactor)
-        : walkSchema(def.getter(), value, redactor);
+      return def.getter === undefined ? walk(value, redactor) : next(def.getter(), value);
     default:
       return walk(value, redactor);
   }
@@ -255,29 +287,11 @@ function walk(value: unknown, redactor: Redactor): unknown {
 }
 
 /** Values of `.env*` files (except `.env.example`) in the given directories (SPEC §11.1). */
-export async function readDotEnvSecrets(
+export function readDotEnvSecrets(
   paths: PathPolicy,
   directories: readonly string[] = [''],
 ): Promise<string[]> {
-  const files: { name: string; content: string }[] = [];
-  for (const directory of directories) {
-    const absolute = join(paths.root, directory);
-    let names: string[];
-    try {
-      names = await paths.listDir(absolute);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (!name.startsWith('.env') || name === '.env.example') continue;
-      try {
-        files.push({ name, content: await paths.readFile(join(absolute, name)) });
-      } catch {
-        // Unreadable or not a regular file: nothing to learn from it.
-      }
-    }
-  }
-  return loadDotEnvSecrets(files);
+  return readProjectDotEnvSecrets(paths, directories);
 }
 
 const STARTUP_PATTERNS: readonly (readonly [RegExp, string])[] = [

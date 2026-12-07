@@ -10,9 +10,20 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  AuditConsentStore,
+  createDefaultStages,
+  DbSettingsStore,
+  type SastResult,
+} from '@verdict/core';
 import { RunEventSchema, type RunEvent, type TestSpec } from '@verdict/shared';
-import { runCommand, type RunCommandOptions, type RunStages } from '@verdict/cli';
+import {
+  openDataDirDatabase,
+  runCommand,
+  type RunCommandOptions,
+  type RunStages,
+} from '@verdict/cli';
 
 type BrowserStage = RunStages['browser'];
 type CrawledPage = Parameters<BrowserStage['buildSmokeSpecs']>[0][number];
@@ -314,6 +325,169 @@ function options(overrides: Partial<RunCommandOptions>): RunCommandOptions {
     ...overrides,
   };
 }
+
+describe('verdict run: dependency audit', () => {
+  const registry = 'https://audit.example.test:443';
+
+  function storeConsent(registryOrigin: string): void {
+    const db = openDataDirDatabase(dataDir);
+    try {
+      new AuditConsentStore(new DbSettingsStore(db)).grant({
+        projectPath: realpathSync.native(root),
+        registryOrigin,
+        packageManager: 'npm',
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  async function auditRun(
+    overrides: Partial<RunCommandOptions> = {},
+    findingText = { path: 'src/example.js', title: 'Dynamic code evaluation' },
+  ) {
+    writeFileSync(join(root, 'package-lock.json'), '{}');
+    // Only the recording spawn below can be called. The empty file is for PATH lookup.
+    const executable = process.platform === 'win32' ? 'npm.exe' : 'npm';
+    writeFileSync(join(dataDir, executable), '', { mode: 0o755 });
+    const spawned: (readonly string[])[] = [];
+    const out = capture();
+    const err = capture();
+    const ask = vi.fn(() => Promise.resolve('yes'));
+    const code = await runCommand(
+      options({ path: root, mode: 'standard', trustWorkspace: true, noLlm: true, ...overrides }),
+      {
+        stdout: out.stream,
+        stderr: err.stream,
+        ask,
+        env: { PATH: dataDir, npm_config_registry: registry },
+        createStages: (stageOptions): RunStages => {
+          const { scanner } = createDefaultStages({
+            ...stageOptions,
+            scanner: {
+              ...stageOptions.scanner,
+              spawn(_file, args) {
+                spawned.push(args);
+                throw new Error('recorded audit command');
+              },
+            },
+          });
+          if (scanner === undefined) throw new Error('missing scanner stage');
+          return {
+            ...stages(),
+            scanner: {
+              ...scanner,
+              sast: (): Promise<SastResult> =>
+                Promise.resolve({
+                  status: 'completed',
+                  filesScanned: 3,
+                  filesSkipped: 0,
+                  aborted: false,
+                  candidates: [
+                    {
+                      kind: 'sast',
+                      ruleId: 'code.eval-non-literal',
+                      target: findingText.path,
+                      severity: 'high',
+                      confidence: 0.9,
+                      verification: 'deterministic',
+                      title: findingText.title,
+                      hypothesis: 'A string is evaluated as code.',
+                      recommendation: 'Use a fixed set of operations.',
+                      observations: [
+                        {
+                          text: 'Dynamic evaluation',
+                          evidenceIds: [`source:${findingText.path}:1`],
+                        },
+                      ],
+                      locations: [{ path: findingText.path, line: 1, column: 1 }],
+                    },
+                  ],
+                }),
+            },
+          };
+        },
+      },
+    );
+    expect(code, err.text()).toBe(0);
+    expect(ask).not.toHaveBeenCalled();
+    return { out: out.text(), stderr: err.text(), spawned };
+  }
+
+  it('passes normalised session consent to the real audit stage and keeps the NDJSON summary', async () => {
+    const { out, stderr, spawned } = await auditRun({
+      allowAuditRegistry: ['https://other.example.test', 'https://AUDIT.example.test/'],
+    });
+    expect(spawned).toEqual([['audit', '--json']]);
+    expect(stderr).not.toContain('dependency audit not run');
+    expect(parse(out).at(-1)).toMatchObject({
+      type: 'run_finished',
+      summary: { scanner: { audit: { status: 'failed', registryOrigin: registry } } },
+    });
+  }, 10_000);
+
+  it('honours stored desktop consent without a flag', async () => {
+    storeConsent(registry);
+    const { stderr, spawned } = await auditRun();
+    expect(spawned).toEqual([['audit', '--json']]);
+    expect(stderr).not.toContain('dependency audit not run');
+  }, 10_000);
+
+  it('prints the scanner summary and warns once on stderr when consent is missing', async () => {
+    const { out, stderr, spawned } = await auditRun({ json: false });
+    expect(spawned).toEqual([]);
+    expect(out.split('\n')).toContain(
+      '  scanner: completed, 3 file(s) scanned, findings (0 critical, 1 high, 0 medium, 0 low), audit not_run (no_consent)',
+    );
+    expect(stderr).toBe(
+      `verdict: warning: dependency audit not run (no_consent); run again with --allow-audit-registry ${registry}\n`,
+    );
+  }, 10_000);
+
+  it('shows terminal controls and injected newlines in finding text and paths as escapes', async () => {
+    const { out } = await auditRun(
+      { json: false },
+      {
+        path: 'src/demo\u001b[2K\nnext.js',
+        title: 'Registry\u009b\u202e\t\n title',
+      },
+    );
+    expect(out.split('\n')).toContain(
+      '    - [high] Registry\\u009b\\u202e\\t\\n title (scanner; location src/demo\\u001b[2K\\nnext.js:1:1)',
+    );
+    expect(out).not.toContain('\u001b');
+    expect(out).not.toContain('\u009b');
+    expect(out).not.toContain('\u202e');
+  }, 10_000);
+
+  it('warns about a changed registry in NDJSON mode', async () => {
+    storeConsent('https://other.example.test');
+    const { out, stderr, spawned } = await auditRun();
+    expect(spawned).toEqual([]);
+    expect(stderr).toBe(
+      `verdict: warning: dependency audit not run (registry_changed); run again with --allow-audit-registry ${registry}\n`,
+    );
+    expect(parse(out).at(-1)).toMatchObject({
+      type: 'run_finished',
+      summary: { scanner: { audit: { status: 'not_run', reason: 'registry_changed' } } },
+    });
+  }, 10_000);
+
+  it('rejects an invalid origin as a usage error before creating the stages', async () => {
+    const out = capture();
+    const err = capture();
+    const createStages = vi.fn(() => stages());
+    const code = await runCommand(
+      options({ path: root, allowAuditRegistry: ['https://audit.example.test/?token=hidden'] }),
+      { stdout: out.stream, stderr: err.stream, createStages },
+    );
+    expect(code).toBe(2);
+    expect(out.text()).toBe('');
+    expect(err.text()).toContain('--allow-audit-registry takes a plain http(s) origin');
+    expect(err.text()).not.toContain('token=hidden');
+    expect(createStages).not.toHaveBeenCalled();
+  });
+});
 
 describe('verdict run', () => {
   it('prints the RunEvent stream as NDJSON, ending with the summary, without secrets', async () => {

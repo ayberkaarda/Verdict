@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { Command } from 'commander';
+import { parseAuditConsentFlags } from '../audit.js';
 import { redirectConsoleToStderr } from '../console-guard.js';
 import { openDataDirDatabase } from '../db-check.js';
 import { defaultDataDir } from '../run.js';
@@ -20,6 +21,8 @@ export interface McpCommandOptions {
   readonly analyzer?: string | undefined;
   /** `--allow-cloud-provider <origin>`, repeatable; tool arguments can never add one. */
   readonly allowCloudProvider: readonly string[];
+  /** `--allow-audit-registry <origin>`, repeatable; valid for this server session. */
+  readonly allowAuditRegistry?: readonly string[] | undefined;
   readonly noLlm: boolean;
 }
 
@@ -38,6 +41,8 @@ export async function mcpCommand(options: McpCommandOptions, io: McpCommandIo): 
     io.stderr.write(`verdict mcp: ${text}\n`);
     return 2;
   };
+  const auditConsents = parseAuditConsentFlags(options.allowAuditRegistry);
+  if ('error' in auditConsents) return fail(auditConsents.error);
   const grants = await resolveLaunchGrants(options.root, options.origin);
   if ('error' in grants) return fail(grants.error);
 
@@ -55,6 +60,7 @@ export async function mcpCommand(options: McpCommandOptions, io: McpCommandIo): 
       db,
       dataDir: options.dataDir,
       grants,
+      auditConsents,
       llm: {
         planner: options.planner,
         analyzer: options.analyzer,
@@ -98,6 +104,12 @@ export function registerMcpCommand(program: Command): void {
       collect,
       [],
     )
+    .option(
+      '--allow-audit-registry <origin>',
+      'allow Standard and Deep runs in this server session to send dependency names and versions to this exact registry origin (repeat for each)',
+      collect,
+      [],
+    )
     .option('--no-llm', 'run without the LLM: smoke tests only')
     .action(
       async (options: {
@@ -107,6 +119,7 @@ export function registerMcpCommand(program: Command): void {
         planner?: string;
         analyzer?: string;
         allowCloudProvider: string[];
+        allowAuditRegistry: string[];
         llm: boolean;
       }) => {
         redirectConsoleToStderr();
@@ -118,6 +131,7 @@ export function registerMcpCommand(program: Command): void {
             planner: options.planner,
             analyzer: options.analyzer,
             allowCloudProvider: options.allowCloudProvider,
+            allowAuditRegistry: options.allowAuditRegistry,
             noLlm: !options.llm,
           },
           { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr },

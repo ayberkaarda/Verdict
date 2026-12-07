@@ -175,11 +175,14 @@ export function HistoryScreen() {
                   <th scope="col" className="font-semibold">
                     Started
                   </th>
-                  <th scope="col" className="font-semibold">
+                  <th scope="col" className="pr-4 font-semibold">
                     Mode
                   </th>
                   <th scope="col" className="font-semibold">
                     Score
+                  </th>
+                  <th scope="col" className="pr-5 text-right font-semibold">
+                    Security
                   </th>
                   <th scope="col" className="pr-5 text-right font-semibold">
                     Tests
@@ -245,6 +248,14 @@ export function HistoryScreen() {
   );
 }
 
+/** Why a run has no security sub-score, for the cell's tooltip. */
+function securityNa(run: RunListItem): string {
+  if (run.mode === 'quick') {
+    return 'Quick mode has no scanner';
+  }
+  return run.status === 'running' ? 'Scanning' : 'The scanner did not complete';
+}
+
 const NOTE_TONE = { warn: 'text-warn', failed: 'text-failed', muted: 'text-text-3' } as const;
 
 function HistoryRow({
@@ -261,6 +272,7 @@ function HistoryRow({
   onOpen: () => void;
 }) {
   const overall = run.score?.overall ?? null;
+  const security = run.score?.security ?? null;
   const band = scoreBand(overall);
   const note = runEndNote(run);
   const duration = runDurationMs(run);
@@ -305,7 +317,7 @@ function HistoryRow({
           <div className={`text-small ${NOTE_TONE[note.tone]}`}>{note.text}</div>
         )}
       </td>
-      <td className="text-text-2">{modeInfo(run.mode).label}</td>
+      <td className="pr-4 text-text-2">{modeInfo(run.mode).label}</td>
       <td>
         <div className="flex items-center gap-3">
           <span
@@ -322,6 +334,12 @@ function HistoryRow({
             </span>
           )}
         </div>
+      </td>
+      <td
+        className={`pr-5 text-right tabular-nums ${security === null ? 'text-text-3' : 'text-text-2'}`}
+        title={security === null ? securityNa(run) : undefined}
+      >
+        {scoreText(security)}
       </td>
       <td className="pr-5 text-right text-text-2 tabular-nums">{String(run.tests.total)}</td>
       <td className={`pr-5 text-right tabular-nums ${failed > 0 ? 'text-failed' : 'text-text-3'}`}>

@@ -2,11 +2,14 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DbSettingsStore } from '../../src/ai/profiles/settings-store.js';
 import { createDatabase, type DatabaseService } from '../../src/db/database.js';
 import { workspaceTrust } from '../../src/db/schema.js';
 import { CommandPolicy } from '../../src/policy/command-policy.js';
 import { declineAll } from '../../src/policy/confirmation.js';
 import { PathPolicy } from '../../src/policy/path-policy.js';
+import { AuditConsentStore } from '../../src/scanner/audit/consent.js';
+import { runDependencyAudit } from '../../src/scanner/audit/runner.js';
 import { createRedactor } from '../../src/security/redactor.js';
 import { TrustChangedError, WorkspaceTrustStore } from '../../src/trust/index.js';
 
@@ -132,6 +135,61 @@ describe('WorkspaceTrustStore', () => {
     expect(await trust.revoke(root)).toBe(true);
     expect((await trust.inspect(root)).state).toBe('untrusted');
     expect(await trust.revoke(root)).toBe(false);
+  });
+
+  it('revokes stored audit consent for the canonical workspace and requires fresh consent after re-trust', async () => {
+    const trust = store();
+    const paths = await PathPolicy.create(root);
+    const origin = 'https://registry.example.test:443';
+    const consents = new AuditConsentStore(new DbSettingsStore(db));
+    const alias = join(root, 'workspace-alias');
+    symlinkSync(root, alias, 'junction');
+    await trust.grant(root);
+    consents.grant({ projectPath: paths.root, registryOrigin: origin, packageManager: 'pnpm' });
+    const otherPath = join(paths.root, 'other');
+    consents.grant({ projectPath: otherPath, registryOrigin: origin, packageManager: 'npm' });
+
+    expect(await trust.revoke(alias)).toBe(true);
+    expect(consents.get(paths.root)).toBeUndefined();
+    expect(consents.isConsented(otherPath, origin)).toBe(true);
+    await trust.grant(root);
+    expect(await trust.isTrusted(paths.root)).toBe(true);
+    const outcome = await runDependencyAudit({
+      mode: 'standard',
+      paths,
+      trust,
+      consents,
+      redactor: createRedactor({}),
+      signal: new AbortController().signal,
+      env: { npm_config_registry: origin },
+      homeDir: root,
+      log: () => undefined,
+      spawn: () => {
+        throw new Error('audit unexpectedly spawned');
+      },
+    });
+    expect(outcome).toMatchObject({ status: 'not_run', reason: 'no_consent' });
+  }, 10_000);
+
+  it('drops the audit consent when a re-grant replaces both scripts and lockfile', async () => {
+    const trust = store();
+    const paths = await PathPolicy.create(root);
+    const origin = 'https://registry.example.test:443';
+    const consents = new AuditConsentStore(new DbSettingsStore(db));
+    await trust.grant(root);
+    consents.grant({ projectPath: paths.root, registryOrigin: origin, packageManager: 'pnpm' });
+
+    // Re-trusting the same project (or after only its lockfile changed) keeps the consent.
+    await trust.grant(root);
+    writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages: {}\n");
+    await trust.grant(root);
+    expect(consents.isConsented(paths.root, origin)).toBe(true);
+
+    // Another project at the same path: different scripts and lockfile.
+    writeManifest({ start: 'node other.js' });
+    writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\nimporters: {}\n");
+    await trust.grant(root);
+    expect(consents.get(paths.root)).toBeUndefined();
   });
 
   it('redacts script bodies shown in the prompt', async () => {

@@ -21,7 +21,43 @@ import {
   type DatabaseService,
   type RowMapper,
 } from '@verdict/core';
+import { FindingSchema, RunSchema, type Finding, type Run } from '@verdict/shared';
 import * as f from './fixtures.js';
+
+/** A SAST finding the verifier confirmed (category `security`, Phase 5). */
+const securityFinding: Finding = {
+  ...f.scannerFinding,
+  id: 'finding-security',
+  severity: 'high',
+  confidence: 0.86,
+  category: 'security',
+  title: 'eval with a non-literal argument',
+  groupKey: 'scanner:code.eval-non-literal:src/run.ts',
+  ruleId: 'code.eval-non-literal',
+  target: 'src/run.ts',
+  files: ['src/run.ts:3:5'],
+  verification: 'llm_confirmed',
+};
+
+/** A Standard run whose SCANNING finished with the audit not consented. */
+const scannedRun: Run = {
+  ...f.run,
+  id: 'run-scanned',
+  mode: 'standard',
+  partial: false,
+  scanner: {
+    status: 'completed',
+    sast: { status: 'completed', filesScanned: 42, filesSkipped: 1 },
+    headers: { status: 'completed' },
+    verification: { confirmed: 1, rejected: 1, unverified: 0 },
+    audit: {
+      status: 'not_run',
+      reason: 'no_consent',
+      packageManager: 'pnpm',
+      registryOrigin: 'https://registry.npmjs.org',
+    },
+  },
+};
 
 function roundTrip<D, R>(name: string, mapper: RowMapper<D, R>, value: D): [string, () => void] {
   return [
@@ -53,6 +89,8 @@ const cases: [string, () => void][] = [
   roundTrip('visual finding', findingMapper, f.visualFinding),
   roundTrip('llm finding', findingMapper, f.llmFinding),
   roundTrip('scanner finding', findingMapper, f.scannerFinding),
+  roundTrip('security finding with verification', findingMapper, securityFinding),
+  roundTrip('run with scanner summary', runMapper, scannedRun),
   roundTrip('ai run', aiRunMapper, f.aiRun),
   roundTrip('calibration', calibrationMapper, f.calibration),
   roundTrip('setting', settingMapper, f.setting),
@@ -73,6 +111,62 @@ describe('row mappers: domain -> row -> domain', () => {
     expect(JSON.parse(findingRow.observationsJson)).toEqual(f.llmFinding.observations);
     expect(JSON.parse(findingRow.reproductionStepsJson)).toEqual(f.llmFinding.reproductionSteps);
     expect(findingRow.patchDiff).toBe(f.llmFinding.patchDiff);
+  });
+
+  it('writes SQL NULL for an absent verification or scanner summary and reads it back as absent', () => {
+    const findingRow = findingMapper.toRow(f.llmFinding);
+    expect(findingRow.verification).toBeNull();
+    expect(findingMapper.fromRow(findingRow).verification).toBeUndefined();
+    expect(findingMapper.toRow({ ...f.llmFinding, verification: null }).verification).toBeNull();
+    expect(findingMapper.toRow(securityFinding).verification).toBe('llm_confirmed');
+
+    const runRow = runMapper.toRow(f.run);
+    expect(runRow.scannerJson).toBeNull();
+    expect(runMapper.fromRow(runRow).scanner).toBeUndefined();
+    expect(runMapper.toRow({ ...f.run, scanner: null }).scannerJson).toBeNull();
+    expect(JSON.parse(runMapper.toRow(scannedRun).scannerJson ?? 'null')).toEqual(
+      scannedRun.scanner,
+    );
+  });
+
+  it('canonicalises an absent or explicit-null verification and scanner summary to absence', () => {
+    for (const input of [f.llmFinding, { ...f.llmFinding, verification: null }]) {
+      const reloaded = findingMapper.fromRow(findingMapper.toRow(input));
+      expect(reloaded).toStrictEqual(f.llmFinding);
+      expect(reloaded).not.toHaveProperty('verification');
+      expect(JSON.stringify(reloaded)).toBe(JSON.stringify(f.llmFinding));
+    }
+    expect(FindingSchema.parse({ ...f.llmFinding, verification: null })).toStrictEqual(
+      f.llmFinding,
+    );
+    for (const input of [f.run, { ...f.run, scanner: null }]) {
+      const reloaded = runMapper.fromRow(runMapper.toRow(input));
+      expect(reloaded).toStrictEqual(f.run);
+      expect(reloaded).not.toHaveProperty('scanner');
+    }
+    expect(RunSchema.parse({ ...f.run, scanner: null })).toStrictEqual(f.run);
+    expect(runMapper.fromRow(runMapper.toRow(scannedRun))).toStrictEqual(scannedRun);
+    expect(findingMapper.fromRow(findingMapper.toRow(securityFinding))).toStrictEqual(
+      securityFinding,
+    );
+  });
+
+  it('refuses a security finding without nonblank score keys', () => {
+    expect(() => findingMapper.toRow({ ...securityFinding, target: ' ' })).toThrow();
+    expect(() => findingMapper.toRow({ ...securityFinding, ruleId: '' })).toThrow();
+    // Legacy a11y scanner findings keep their looser keys.
+    expect(() =>
+      findingMapper.toRow({ ...f.scannerFinding, category: 'a11y', target: ' ' }),
+    ).not.toThrow();
+  });
+
+  it('rejects a stored scanner summary or verification outside the schema', () => {
+    const runRow = runMapper.toRow(scannedRun);
+    expect(() => runMapper.fromRow({ ...runRow, scannerJson: '{"status":"not_run"}' })).toThrow();
+    const findingRow = findingMapper.toRow(securityFinding);
+    expect(() =>
+      findingMapper.fromRow({ ...findingRow, verification: 'llm' as 'unverified' }),
+    ).toThrow();
   });
 
   it('rejects a row whose JSON does not match the domain schema', () => {
@@ -189,6 +283,34 @@ describe('row mappers: persist and reload', () => {
       .all()
       .map((row) => evidenceMapper.fromRow(row));
     expect(diff).toEqual([f.visualDiffEvidence]);
+  });
+
+  it('persists a security finding with its verification and a run with its scanner summary', () => {
+    seedGraph();
+    const { db, sqlite } = database;
+    db.insert(schema.runs).values(runMapper.toRow(scannedRun)).run();
+    db.insert(schema.findings)
+      .values(findingMapper.toRow({ ...securityFinding, runId: scannedRun.id }))
+      .run();
+    const run = one(db.select().from(schema.runs).where(eq(schema.runs.id, scannedRun.id)).all());
+    expect(runMapper.fromRow(run)).toEqual(scannedRun);
+    const finding = one(
+      db.select().from(schema.findings).where(eq(schema.findings.id, securityFinding.id)).all(),
+    );
+    expect(findingMapper.fromRow(finding)).toEqual({ ...securityFinding, runId: scannedRun.id });
+    expect(
+      sqlite.prepare('select verification from findings where id = ?').get(securityFinding.id),
+    ).toEqual({ verification: 'llm_confirmed' });
+    expect(() =>
+      sqlite
+        .prepare("update findings set verification = 'llm' where id = ?")
+        .run(securityFinding.id),
+    ).toThrow(/CHECK/);
+    expect(() =>
+      sqlite
+        .prepare("update findings set category = 'secrets' where id = ?")
+        .run(securityFinding.id),
+    ).toThrow(/CHECK/);
   });
 
   it('deleting a run removes its rows but keeps the approved baseline', () => {

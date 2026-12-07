@@ -2,19 +2,19 @@
 
 ## Current phase
 
-Phase 4 — done (Standard mode, export, OpenAPI smoke, visual regression, MCP server).
+Phase 5 — done (static security scanner, opt-in dependency audit, finding verification, four-weight score).
 
 ## Open pull request
 
-#8 (Phase 4).
+Phase 5 pull request (being opened).
 
 ## Last CI result
 
-green on Windows and Ubuntu (Phase 2).
+green on Windows and Ubuntu (Phase 4, PR #8).
 
 ## Next step
 
-Phase 5 (static security scanner and opt-in dependency audit).
+Phase 6 (active security probes, loopback only).
 
 ## Phase log
 
@@ -25,7 +25,7 @@ Phase 5 (static security scanner and opt-in dependency audit).
 | 2 | done | #6 | Ollama, OpenAI-compatible and Anthropic providers, profiles, origin-bound keys, cloud consent, call budget, calibration, streamed planning and generation, full DSL runner, AuthBootstrap, Settings providers UI, LLM fallback; real-model measurements pending a reference machine with a local model |
 | 3 | done | #7 | failure grouping per server endpoint, known-failure catalog, browser and server stack mapping (response-time correlation, declared and undeclared proxies), LLM analyzer with evidence-cited findings, deterministic critic with patch verification, test detail bundle UI, kept/retired spec lifecycle with immutable revisions and fingerprints, kept specs first and in the generator prompt, History diff, flaky retry that keeps an interrupted first failure, digest-matched self-heal with approval, eval harness v1 |
 | 4 | done | #8 | Standard mode with adaptive rounds (8 specs per round, gate, reserved analysis calls), OpenAPI smoke with origin-bound `api_get` and per-origin approval, visual regression with approved baselines, `verdict export` to `.spec.ts`, `verdict mcp` with root and origin grants, CLI exit codes with `--fail-on`, desktop Standard mode, approval dialog and baseline review, eval harness v2 (`openapi`, `visual`, `exit-codes` scenarios) |
-| 5 | planned | — | — |
+| 5 | done | — | SAST rules with a seeded fixture and safe look-alikes, response-header and CORS rules, opt-in dependency audit with per-registry consent and a hardened spawn, LLM verification of low-confidence findings, partial security score, four-weight health score with a scorer-produced breakdown, scanner summary persisted for reload, CLI `--allow-audit-registry`, desktop security view and consent dialog, eval `scanner` and `scanner-quick` |
 | 6 | planned | — | — |
 | 7 | planned | — | — |
 
@@ -36,6 +36,11 @@ Phase 5 (static security scanner and opt-in dependency audit).
 - A result whose retry the run interrupted is stored as attempt 1's failure, but `retryInterrupted` is not persisted or shown: the test detail view cannot tell it apart from a plain failure.
 
 - Phase 4 `standard-adaptive` and `llm-detection` eval scenarios were skipped: no model provider was available. Every other scenario (`openapi`, `openapi-attach`, `visual`, `exit-codes` and the Phase 3 ones) passes.
+- Phase 5 LLM verification quality is covered only by recorded-mock tests: no model provider was available for a real-model run.
+- Audit consent is keyed by registry origin, not the full registry URL; a project on a multi-tenant registry host can change the path without a new consent (threat model T6).
+- The scanner does not read `.vue`, `.svelte` or `.html` files or ignored build folders (`out/`, `vendor/`, ...); config files over 1 MB are skipped without marking the scan incomplete; `setTimeout` with a string argument has no rule.
+- A secret assigned to a name that does not look like a credential (for example a webhook URL in `slackHook`) can reach the verifier excerpt; `.env` files outside workspace packages are not added to the redactor.
+- The Windows CI test step takes close to 10 minutes since Phase 5; its timeout is 20 minutes. Splitting `test:ts` per project would shorten it.
 - The OpenAPI approval checklist rows show the operationId instead of the summary and "uses example or default values" instead of concrete values: the wire entry does not carry them.
 - Adaptive round rows show generic drop reasons; per-spec reasons and per-round call counts are not on the wire.
 - "Keep current baseline" in the visual review is not persisted (session only).

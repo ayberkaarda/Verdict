@@ -48,7 +48,8 @@ export function phaseSegments(run: RunState, elapsed: number, models?: ModelRole
     segments.push({
       key: slot.phase,
       label: slot.label,
-      weightMs: slot.quickBudgetMs,
+      // SCANNING has its own share of a Standard or Deep budget (SPEC §3.1).
+      weightMs: slot.phase === 'scanning' && mode.scanMs > 0 ? mode.scanMs : slot.quickBudgetMs,
       state,
       spentMs,
       reason: skipReason(slot, run.mode, run.target.kind === 'attach', models),

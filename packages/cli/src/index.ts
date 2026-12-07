@@ -201,6 +201,12 @@ export function createProgram(): Command {
       (value: string, previous: string[]) => [...previous, value],
       [] as string[],
     )
+    .option(
+      '--allow-audit-registry <origin>',
+      'allow a Standard or Deep run to send dependency names and versions to this exact registry origin (repeat for each)',
+      (value: string, previous: string[]) => [...previous, value],
+      [] as string[],
+    )
     .option('--no-llm', 'run without the LLM: smoke tests only')
     .option(
       '--login-spec <path>',
@@ -237,6 +243,7 @@ export function createProgram(): Command {
           planner?: string;
           analyzer?: string;
           allowCloudProvider: string[];
+          allowAuditRegistry: string[];
           llm: boolean;
           loginSpec?: string;
           failOn: string;
@@ -278,6 +285,7 @@ export function createProgram(): Command {
               planner: options.planner,
               analyzer: options.analyzer,
               allowCloudProvider: options.allowCloudProvider,
+              allowAuditRegistry: options.allowAuditRegistry,
               noLlm: !options.llm,
               loginSpec: options.loginSpec,
               failOn: options.failOn,

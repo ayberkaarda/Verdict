@@ -1,8 +1,16 @@
-import { useId } from 'react';
+import { useId, useMemo } from 'react';
 import type { FindingSummary, HealthScore, Severity } from '../engine/run-events';
 import type { RunState } from '../engine/run-state';
 import { ViewTransition } from '../motion/ViewTransition';
 import { scoreText } from '../ui/format';
+import {
+  auditHealthNote,
+  isSecurityFinding,
+  partialSecurity,
+  penaltyLines,
+  securityPenalty,
+  securityState,
+} from '../ui/security';
 import {
   BAND_FILL,
   SEVERITY_LABEL,
@@ -10,6 +18,7 @@ import {
   SEVERITY_TEXT,
   scoreBand,
 } from '../ui/status-style';
+import { ScoreBreakdown, SecurityScoreRow } from './HealthSecurity';
 import { CrossIcon, WarningIcon } from './icons';
 import { Panel, SectionLabel } from './primitives';
 import { ScoreRing } from './ScoreRing';
@@ -27,7 +36,7 @@ function SubScore({
 }) {
   const band = scoreBand(value);
   return (
-    <div className="py-2.5">
+    <div className="border-b border-line py-2.5">
       <div className="flex items-baseline justify-between">
         <span className="text-text">{label}</span>
         <span
@@ -39,7 +48,7 @@ function SubScore({
       {value === null ? null : (
         <div aria-hidden className="mt-2 h-1 overflow-hidden rounded-full bg-bg-3">
           <div
-            className={`bar-fill h-full rounded-full ${BAND_FILL[band]}`}
+            className={`bar-fill bar-grow h-full rounded-full ${BAND_FILL[band]}`}
             style={{ transform: `scaleX(${String(value)})` }}
           />
         </div>
@@ -56,20 +65,50 @@ function SubScore({
   );
 }
 
-function countBySeverity(findings: readonly FindingSummary[]): Record<Severity, number> {
+function countBySeverity(
+  findings: readonly { id: string; severity: Severity }[],
+): Record<Severity, number> {
   const counts: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0 };
+  const seen = new Set<string>();
   for (const finding of findings) {
-    counts[finding.severity] += 1;
+    if (!seen.has(finding.id)) {
+      seen.add(finding.id);
+      counts[finding.severity] += 1;
+    }
   }
   return counts;
 }
 
 /** Score ring, sub-scores with their n/a states, finding counters and the latest finding. */
-export function HealthPanel({ run, className }: { run: RunState; className?: string }) {
+export function HealthPanel({
+  run,
+  now,
+  stored,
+  className,
+}: {
+  run: RunState;
+  /** Wall-clock now, for the scan's progress while it runs. */
+  now?: number | undefined;
+  /**
+   * The run's stored findings: undefined while they load (or when they could not be read). A
+   * stored run reopened after a restart has no live findings, so its counts wait for these.
+   */
+  stored?: readonly { id: string; severity: Severity; category?: string | undefined }[] | undefined;
+  className?: string;
+}) {
   const titleId = useId();
+  const merged = useMemo(() => [...run.findings, ...(stored ?? [])], [run.findings, stored]);
+  // The number of security findings is known live (events) or once the stored list arrived.
+  const known = run.status === 'running' || stored !== undefined;
+  const securityFindings = known
+    ? new Set(merged.filter(isSecurityFinding).map((finding) => finding.id)).size
+    : null;
+  const security = securityState(run, now ?? run.startedAt + run.lastEventMs, securityFindings);
   const score: HealthScore | null = run.score;
+  const table = penaltyLines(score);
+  const verification = run.summary?.scanner?.verification;
   const live = run.status === 'running';
-  const counts = countBySeverity(run.findings);
+  const counts = countBySeverity(merged);
   const latest = run.findings.at(-1);
   // The scorer explains a p0 cap in its notes; that note belongs under Functional.
   const notes = score?.notes ?? [];
@@ -113,10 +152,17 @@ export function HealthPanel({ run, className }: { run: RunState; className?: str
             value={score?.a11y ?? null}
             note={(score?.a11y ?? null) === null ? 'No accessibility scan finished' : undefined}
           />
-          <SubScore
-            label="Security"
-            value={score?.security ?? null}
-            note={run.mode === 'quick' ? 'Not part of Quick mode' : 'Scanner did not complete'}
+          <SecurityScoreRow
+            state={security}
+            penalty={securityPenalty(score)}
+            counted={table?.pairs ?? null}
+            notCounted={
+              verification === undefined
+                ? null
+                : { unverified: verification.unverified, rejected: verification.rejected }
+            }
+            partial={partialSecurity(score)}
+            auditNote={auditHealthNote(run.summary?.scanner)}
           />
           {otherNotes.map((note) => (
             <p key={note} className="mt-1 flex items-start gap-1.5 text-small text-text-2">
@@ -124,6 +170,10 @@ export function HealthPanel({ run, className }: { run: RunState; className?: str
               {note}
             </p>
           ))}
+        </div>
+
+        <div className="mt-3">
+          <ScoreBreakdown mode={run.mode} score={score} security={security} />
         </div>
 
         <div className="mt-4 border-t border-line pt-5">
@@ -137,10 +187,10 @@ export function HealthPanel({ run, className }: { run: RunState; className?: str
                 <dt className="text-small text-text-2">{SEVERITY_LABEL[severity]}</dt>
                 <dd
                   className={`text-[22px] leading-7 font-semibold tabular-nums ${
-                    counts[severity] > 0 ? SEVERITY_TEXT[severity] : 'text-text-3'
+                    known && counts[severity] > 0 ? SEVERITY_TEXT[severity] : 'text-text-3'
                   }`}
                 >
-                  {String(counts[severity])}
+                  {known || counts[severity] > 0 ? String(counts[severity]) : '–'}
                 </dd>
               </div>
             ))}

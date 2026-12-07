@@ -19,6 +19,19 @@ import type {
 } from '../engine/run-events';
 import { type RunState, applyRunEvent, createRunState } from '../engine/run-state';
 import type { RecentProject } from '../engine/run-store';
+import {
+  type DemoScanner,
+  QUICK_SCANNER,
+  demoScanFindings,
+  demoScannerSummary,
+  securityEvent,
+} from './demo-security';
+import {
+  type DemoScoreInput,
+  demoScorePage,
+  demoSecurityInput,
+  recordedDemoScore,
+} from './demo-scores';
 
 export interface TimedEvent {
   /** Run-relative time in ms. */
@@ -59,8 +72,6 @@ const PAGES: readonly DemoPage[] = [
   { path: '/wishlist', priority: 'p1', durationMs: 1400 },
 ];
 
-const WEIGHT: Record<TestPriority, number> = { p0: 1, p1: 0.6, p2: 0.3 };
-
 export interface DemoVariant {
   /** Defects that are fixed in this variant. */
   fixed?: readonly DemoPage['defect'][];
@@ -85,6 +96,11 @@ export interface DemoVariant {
   openapi?: boolean;
   /** Kept pages are compared with their baselines: /checkout changed, /account/orders resized. */
   visual?: boolean;
+  /**
+   * Standard or Deep: SCANNING runs before the report (SAST, response headers, verification,
+   * dependency audit) and the score gains its security sub-score.
+   */
+  scanner?: DemoScanner | undefined;
 }
 
 /** The demo's visual findings, owned by pages (SPEC §9.5). */
@@ -189,45 +205,20 @@ export function bindDemoEvent(event: RunEvent, runId: string): RunEvent {
 /** Plan after this many crawled pages (SPEC §4.7 overlaps planning with the crawl). */
 const PLAN_AFTER_PAGES = 5;
 
-/** Score as SPEC §7 defines it, over what has finished so far (fixture only). */
-function demoScore(
-  finished: { priority: TestPriority; status: TestResultSummary['status'] }[],
-  pages: number,
-  pagesWithPageError: number,
-  axeSerious: number,
-): HealthScore {
-  const executed = finished.filter((test) => test.status !== 'skipped');
-  const total = executed.reduce((sum, test) => sum + WEIGHT[test.priority], 0);
-  const good = executed
-    .filter((test) => test.status === 'passed' || test.status === 'flaky')
-    .reduce((sum, test) => sum + WEIGHT[test.priority], 0);
-  const p0Failed = executed.some(
-    (test) => test.priority === 'p0' && (test.status === 'failed' || test.status === 'timeout'),
-  );
-  const raw = total === 0 ? 0 : good / total;
-  const functional = executed.length < 3 ? null : p0Failed ? Math.min(0.5, raw) : raw;
-  const flaky = executed.filter((test) => test.status === 'flaky').length;
-  const denominator = pages + executed.length;
-  const stability = denominator === 0 ? null : 1 - (pagesWithPageError + flaky) / denominator;
-  const a11y = pages === 0 ? null : 1 - Math.min(1, 0.05 * axeSerious);
-  let overall: number | null = null;
-  if (functional !== null) {
-    const parts: [number, number | null][] = [
-      [0.5, functional],
-      [0.3, stability],
-      [0.2, a11y],
-    ];
-    const present = parts.filter((part): part is [number, number] => part[1] !== null);
-    const weight = present.reduce((sum, [w]) => sum + w, 0);
-    overall = present.reduce((sum, [w, value]) => sum + w * value, 0) / weight;
-  }
+/**
+ * The scorer's input over what has finished so far; the score itself is the engine's, recorded
+ * in `demo-scores.json` (this fixture never computes one).
+ */
+function demoScoreInput(
+  finished: readonly { priority: TestPriority; status: TestResultSummary['status'] }[],
+  pages: readonly { errors: number; axe: number }[],
+  /** Standard and Deep: the scanner's part, `{ completed: false }` until the scan completes. */
+  security?: DemoScoreInput['security'],
+): DemoScoreInput {
   return {
-    overall,
-    functional,
-    stability,
-    a11y,
-    security: null,
-    notes: functional !== null && p0Failed && raw > 0.5 ? ['Capped at 50: a p0 test failed'] : [],
+    tests: finished.map(({ priority, status }) => ({ priority, status })),
+    pages: pages.map((page, index) => demoScorePage(index, page.errors > 0, page.axe)),
+    ...(security === undefined ? {} : { security }),
   };
 }
 
@@ -307,11 +298,17 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   at(4200, { type: 'phase', phase: 'starting_app', status: 'started', elapsedMs: 4200 });
   const planner = variant.planner === true;
   const adaptive = variant.adaptive === true;
+  const scanner = variant.mode === 'quick' ? undefined : variant.scanner;
+  // Until SCANNING completes, a Standard or Deep score has security n/a (four weights).
+  const pending = scanner === undefined ? undefined : demoSecurityInput([], false);
   const skipped = (
     planner
       ? (['analyzing', 'scanning'] as const)
       : (['planning', 'generating', 'analyzing', 'scanning'] as const)
-  ).filter((phase) => !(adaptive && phase === 'analyzing'));
+  ).filter(
+    (phase) =>
+      !(adaptive && phase === 'analyzing') && !(scanner !== undefined && phase === 'scanning'),
+  );
   for (const phase of skipped) {
     at(4250, { type: 'phase', phase, status: 'skipped', elapsedMs: 4250 });
   }
@@ -394,8 +391,6 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   const findings: { atMs: number; finding: FindingSummary }[] = [];
   const pages: RunSummary['pages'] = [];
   const pageStats: { foundMs: number; errors: number; axe: number }[] = [];
-  let pageErrors = 0;
-  let axeSerious = 0;
   let lastEnd = 0;
 
   PAGES.forEach((page, index) => {
@@ -406,10 +401,6 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
     const url = `${WEB}${page.path}`;
     at(found, { type: 'page_discovered', url, status, errors });
     pages.push({ url, status, errors });
-    if (errors > 0) {
-      pageErrors += 1;
-    }
-    axeSerious += page.axeSerious ?? 0;
     pageStats.push({ foundMs: found, errors, axe: page.axeSerious ?? 0 });
 
     const testId = `smoke-${String(index + 1)}`;
@@ -588,15 +579,14 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   const byEnd = [...finished].sort((a, b) => a.endMs - b.endMs);
   byEnd.forEach((test, index) => {
     const seen = pageStats.filter((page) => page.foundMs <= test.endMs);
-    at(test.endMs + 1, {
-      type: 'score_updated',
-      score: demoScore(
-        byEnd.slice(0, index + 1),
-        seen.length,
-        seen.filter((page) => page.errors > 0).length,
-        seen.reduce((sum, page) => sum + page.axe, 0),
-      ),
-    });
+    const score = recordedDemoScore(
+      demoScoreInput(byEnd.slice(0, index + 1), seen, pending),
+      false,
+    );
+    // Only recorded engine scores are replayed; an unrecorded provisional step is left out.
+    if (score !== null) {
+      at(test.endMs + 1, { type: 'score_updated', score });
+    }
   });
 
   for (const { atMs, finding } of findings) {
@@ -613,6 +603,17 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   const runDone = Math.max(lastEnd, crawlDone) + 300;
   at(runDone, { type: 'phase', phase: 'running', status: 'done', elapsedMs: runDone });
   const checkedAt = adaptive ? adaptiveRounds(at, finished, runDone, planner) : runDone;
+  const finalScore = (): HealthScore | null =>
+    recordedDemoScore(
+      demoScoreInput(
+        finished,
+        pageStats,
+        scanner === undefined
+          ? undefined
+          : demoSecurityInput(demoScanFindings(scanner), scanner.incomplete !== true),
+      ),
+      true,
+    );
   const visual = variant.visual === true;
   if (visual) {
     at(checkedAt + 1200, {
@@ -625,7 +626,9 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       findings.push({ atMs: checkedAt + 1200, finding });
     }
   }
-  const reportAt = visual ? checkedAt + 1300 : checkedAt;
+  const scannedFrom = visual ? checkedAt + 1300 : checkedAt;
+  const reportAt =
+    scanner === undefined ? scannedFrom : scan(at, findings, scannedFrom, scanner, finalScore);
   at(reportAt, { type: 'phase', phase: 'reporting', status: 'started', elapsedMs: reportAt });
   at(reportAt + 1800, {
     type: 'phase',
@@ -657,8 +660,9 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
           skipped: count('skipped'),
           timeout: count('timeout'),
         },
-        score: demoScore(finished, PAGES.length, pageErrors, axeSerious),
+        score: finalScore(),
         findings: findings.map((entry) => entry.finding),
+        scanner: scanner === undefined ? QUICK_SCANNER : demoScannerSummary(scanner),
         ...(visual
           ? { visual: { checked: 4, baselinesCreated: 1, changed: 2, notCaptured: 0 } }
           : {}),
@@ -757,6 +761,59 @@ const ADAPTIVE_SPECS: readonly (readonly {
     { title: 'Account › reorder from history', priority: 'p2', durationMs: 4100 },
   ],
 ];
+
+/**
+ * SCANNING of a Standard or Deep run (SPEC §4.7): the background SAST walk is awaited, response
+ * headers are checked, low-confidence findings are verified while model calls remain, and the
+ * dependency audit reports. Returns when the report starts.
+ */
+function scan(
+  at: (atMs: number, event: RunEvent) => void,
+  findings: { atMs: number; finding: FindingSummary }[],
+  start: number,
+  scanner: DemoScanner,
+  score: () => HealthScore | null,
+): number {
+  at(start, { type: 'phase', phase: 'scanning', status: 'started', elapsedMs: start });
+  at(start + 300, {
+    type: 'log',
+    level: 'info',
+    message: 'scanning · SAST over the project folder, headers of 5 crawl responses',
+  });
+  const reported = demoScanFindings(scanner);
+  reported.forEach((info, index) => {
+    const atMs = start + 1200 + index * 600;
+    const finding = securityEvent(info);
+    at(atMs, { type: 'finding', finding });
+    findings.push({ atMs, finding });
+  });
+  const summary = demoScannerSummary(scanner);
+  const audit = summary.audit;
+  const done = start + 1200 + reported.length * 600 + 1500;
+  at(done - 400, {
+    type: 'log',
+    level: audit.status === 'completed' ? 'info' : 'warn',
+    message:
+      audit.status === 'completed'
+        ? `dependency audit: ${String(audit.advisories ?? 0)} advisories from ${audit.registryOrigin ?? 'the registry'}`
+        : audit.status === 'failed'
+          ? `dependency audit did not complete: ${audit.message ?? 'failed'}`
+          : `dependency audit not run: ${(audit.reason ?? 'not_run').replace(/_/g, ' ')}`,
+  });
+  if (scanner.incomplete === true) {
+    at(done - 200, {
+      type: 'log',
+      level: 'warn',
+      message: `scanner did not complete: its share of the budget ran out after ${String(summary.sast.filesScanned)} files`,
+    });
+  }
+  at(done, { type: 'phase', phase: 'scanning', status: 'done', elapsedMs: done });
+  const final = score();
+  if (final !== null) {
+    at(done + 1, { type: 'score_updated', score: final });
+  }
+  return done + 100;
+}
 
 /**
  * ANALYZING and the adaptive rounds of a Standard run after the first RUNNING (SPEC §4.7):
@@ -910,6 +967,7 @@ export function demoHistoryRuns(now: number, latest = true): RunState[] {
       mode: 'standard',
       fixed: ['page_error', 'server_error'],
       outcomes: PASSING_GENERATED,
+      scanner: { audit: 'no_consent' },
     }),
     replay('39', now - DAY - 7 * HOUR, {
       planner: true,
@@ -926,6 +984,7 @@ export function demoHistoryRuns(now: number, latest = true): RunState[] {
       mode: 'deep',
       fixed: ['page_error', 'server_error', 'not_found'],
       outcomes: PASSING_GENERATED,
+      scanner: { audit: 'ran' },
     }),
     replay('36', now - 3 * DAY - 1 * HOUR, { fixed: ['page_error', 'server_error', 'not_found'] }),
     replay('35', now - 3 * DAY - 9 * HOUR, { apiFails: true }),

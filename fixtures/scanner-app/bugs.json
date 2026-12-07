@@ -1,0 +1,10 @@
+[
+  {"id":"scanner-private-key","kind":"security","ruleId":"secrets.private-key","path":"src/vulnerable/private-key.pem","line":1,"detail":"Private key marker in a PEM file"},
+  {"id":"scanner-provider-token","kind":"security","ruleId":"secrets.provider-token","path":"src/vulnerable/provider.ts","line":1,"detail":"Synthetic provider-shaped token"},
+  {"id":"scanner-entropy","kind":"security","ruleId":"secrets.high-entropy-literal","path":"src/vulnerable/entropy.ts","line":1,"detail":"High-entropy string assigned to a credential field"},
+  {"id":"scanner-evaluate","kind":"security","ruleId":"code.eval-non-literal","path":"src/vulnerable/evaluate.js","line":2,"detail":"Dynamic argument to eval"},
+  {"id":"scanner-query","kind":"security","ruleId":"sql.string-concat","path":"src/vulnerable/query.js","line":2,"detail":"Dynamic SQL assembled by concatenation"},
+  {"id":"scanner-process","kind":"security","ruleId":"exec.child-process-non-literal","path":"src/vulnerable/process.cjs","line":4,"detail":"Dynamic command passed to an aliased child_process exec"},
+  {"id":"scanner-raw-html","kind":"security","ruleId":"xss.dangerously-set-inner-html","path":"src/vulnerable/raw-html.tsx","line":2,"detail":"Dynamic unsanitized raw HTML in JSX"},
+  {"id":"scanner-cors","kind":"security","ruleId":"cors.wildcard-with-credentials","path":"src/vulnerable/cors.js","line":3,"detail":"Wildcard origin and credentials in CORS options"}
+]

@@ -49,6 +49,7 @@ export const findingMapper = defineMapper(FindingSchema, {
     groupKey: f.groupKey,
     ruleId: f.ruleId,
     target: f.target,
+    verification: f.verification ?? null,
   }),
   fromRow: (r: FindingRow) => ({
     id: r.id,
@@ -71,5 +72,7 @@ export const findingMapper = defineMapper(FindingSchema, {
     groupKey: r.groupKey,
     ruleId: r.ruleId,
     target: r.target,
+    // The domain schema drops a NULL verification: absence is the canonical form.
+    verification: r.verification,
   }),
 });

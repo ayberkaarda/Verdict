@@ -519,6 +519,7 @@ export class RunHistory {
       pages: pageInfos,
       results,
       findingsBySource: bySource,
+      ...(run.scanner === undefined || run.scanner === null ? {} : { scanner: run.scanner }),
     });
   }
 
@@ -596,6 +597,9 @@ export class RunHistory {
       files: finding.files.filter(isRelativePath),
       ruleId: finding.ruleId,
       target: finding.target,
+      ...(finding.verification === undefined || finding.verification === null
+        ? {}
+        : { verification: finding.verification }),
       specSlug: finding.resultId === null ? null : (slugs.get(finding.resultId) ?? null),
       pageUrl: finding.pageId === null ? null : (urls.get(finding.pageId) ?? null),
     }));

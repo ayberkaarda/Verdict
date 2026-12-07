@@ -11,6 +11,7 @@ import type {
   EndpointLocality,
   FindingCategory,
   FindingSource,
+  FindingVerification,
   LlmRole,
   LogLevel,
   OpenApiApprovalRequest,
@@ -20,6 +21,8 @@ import type {
   PhaseEventStatus,
   RunMode,
   RunPhase,
+  ScannerSummary,
+  ScoreBreakdown,
   ServiceStatus,
   Severity,
   TestPriority,
@@ -32,6 +35,7 @@ export type {
   EndpointLocality,
   FindingCategory,
   FindingSource,
+  FindingVerification,
   LlmRole,
   LogLevel,
   OpenApiApprovalRequest,
@@ -41,6 +45,7 @@ export type {
   PhaseEventStatus,
   RunMode,
   RunPhase,
+  ScannerSummary,
   ServiceStatus,
   Severity,
   TestPriority,
@@ -91,9 +96,13 @@ export interface FindingSummary {
   resultId?: string | null | undefined;
   /** `file:line:column` of the best mapped location, or `unknown` (summary entries only). */
   location?: string | undefined;
+  /** Scanner and probe rule (`sql.string-concat`, `deps.advisory:<id>`); absent from older producers. */
+  ruleId?: string | null | undefined;
+  /** Scanner and probe findings: how the finding was confirmed; absent otherwise. */
+  verification?: FindingVerification | null | undefined;
 }
 
-/** Sub-scores in [0, 1], `null` meaning n/a (SPEC §7), with the scorer's notes (p0 cap). */
+/** Sub-scores in [0, 1], `null` meaning n/a (SPEC §7), with the scorer's notes and breakdown. */
 export interface HealthScore {
   overall: number | null;
   functional: number | null;
@@ -101,6 +110,8 @@ export interface HealthScore {
   a11y: number | null;
   security: number | null;
   notes: string[];
+  /** The scorer's breakdown (weights used, counted security findings); absent on older scores. */
+  breakdown?: ScoreBreakdown | undefined;
 }
 
 export type RunOutcome = 'completed' | 'cancelled' | 'failed';
@@ -174,6 +185,8 @@ export interface RunSummary {
   openapi?: OpenApiSummary | undefined;
   /** Visual regression of kept pages; absent when the run had none to check. */
   visual?: VisualSummary | undefined;
+  /** What SCANNING did: `not_run` with `quick_mode` for Quick; absent from older producers. */
+  scanner?: ScannerSummary | undefined;
 }
 
 /** The typed event bus of a run (SPEC §3.6). `llm_token` does not occur without a model. */
