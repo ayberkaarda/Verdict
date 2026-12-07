@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MemorySettingsStore } from '../../src/ai/profiles/settings-store.js';
 import { createAuditConsentHandlers } from '../../src/engine/audit-consent.js';
-import { realpathNative } from '../../src/policy/path-policy.js';
+import { PathPolicy, realpathNative } from '../../src/policy/path-policy.js';
 import {
   AUDIT_CONSENTS_SETTINGS_KEY,
   AuditConsentStore,
@@ -33,12 +33,16 @@ afterAll(async () => {
   await rm(base, { recursive: true, force: true });
 });
 
-function setup(trusted = true) {
+function setup(
+  trusted: boolean | (() => boolean) = true,
+  openFolder?: (folder: string) => Promise<PathPolicy>,
+) {
   const settings = new MemorySettingsStore();
   let now = 1_000;
   const handlers = createAuditConsentHandlers({
     settings,
-    trust: { isTrusted: () => trusted },
+    trust: { isTrusted: () => (typeof trusted === 'function' ? trusted() : trusted) },
+    ...(openFolder === undefined ? {} : { openFolder }),
     env: {},
     homeDir: home,
     now: () => now++,
@@ -58,6 +62,8 @@ describe('audit consent text and store', () => {
   it('accepts only bare http(s) origins', () => {
     expect(parseAuditRegistryOrigin('https://registry.npmjs.org/')).toBe(NPM);
     for (const bad of [
+      'http://0.0.0.0:4873',
+      'http://[::]:4873',
       'ftp://x.example',
       'https://x.example/path',
       'https://u:p@x.example',
@@ -185,5 +191,47 @@ describe('engine.audit.* handlers', () => {
     expect(await handlers['engine.audit.consent.revoke']({ path: gone })).toEqual({
       revoked: true,
     });
+  });
+
+  it('records nothing when trust or the folder changes during the grant', async () => {
+    // Trusted while the status is read, untrusted at the write.
+    let trustCalls = 0;
+    const revoked = setup(() => {
+      trustCalls += 1;
+      return trustCalls === 1;
+    });
+    const afterRevoke = await revoked.handlers['engine.audit.consent.grant']({
+      path: project,
+      canonicalPath: project,
+      registryOrigin: NPM,
+    });
+    expect(afterRevoke.consented).toBe(false);
+    expect(revoked.settings.read(AUDIT_CONSENTS_SETTINGS_KEY)).toBeUndefined();
+
+    // The path resolves elsewhere by the time of the write (a swapped link).
+    const elsewhere = path.join(base, 'elsewhere-folder');
+    await mkdir(elsewhere, { recursive: true });
+    let opens = 0;
+    const swapped = setup(true, (folder) => {
+      opens += 1;
+      return PathPolicy.create(opens === 1 ? folder : elsewhere);
+    });
+    await swapped.handlers['engine.audit.consent.grant']({
+      path: project,
+      canonicalPath: project,
+      registryOrigin: NPM,
+    });
+    expect(swapped.settings.read(AUDIT_CONSENTS_SETTINGS_KEY)).toBeUndefined();
+  });
+
+  it('refuses a bind-address registry origin', async () => {
+    const { handlers, settings } = setup();
+    const result = await handlers['engine.audit.consent.grant']({
+      path: project,
+      canonicalPath: project,
+      registryOrigin: 'http://0.0.0.0:4873',
+    });
+    expect(result.consented).toBe(false);
+    expect(settings.read(AUDIT_CONSENTS_SETTINGS_KEY)).toBeUndefined();
   });
 });

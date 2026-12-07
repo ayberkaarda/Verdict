@@ -2,7 +2,8 @@
 // grant, revoke and the Settings list. Consent is given only here, before a run; a run never asks.
 // A grant records nothing when the folder is untrusted, when `path` no longer resolves to the
 // `canonicalPath` the dialog showed, or when the freshly resolved registry differs from the origin
-// the user agreed to; the fresh status is returned either way.
+// the user agreed to; trust and the folder's identity are checked again right before the write.
+// The fresh status is returned either way.
 
 import path from 'node:path';
 import type { MethodHandlers } from '@verdict/shared';
@@ -66,22 +67,34 @@ export function createAuditConsentHandlers(deps: AuditConsentHandlerDeps): Audit
         agreed = null;
       }
       if (
-        fresh.trusted &&
-        fresh.supported &&
-        paths.root === canonicalPath &&
-        fresh.packageManager !== null &&
-        fresh.registry !== null &&
-        agreed !== null &&
-        fresh.registry.origin === agreed
+        !fresh.trusted ||
+        !fresh.supported ||
+        paths.root !== canonicalPath ||
+        fresh.packageManager === null ||
+        agreed === null ||
+        fresh.registry?.origin !== agreed
       ) {
+        return fresh;
+      }
+      // Trust and the folder's identity may have changed during the reads above: check both
+      // again, then write without awaiting anything in between.
+      const [stillTrusted, again] = await Promise.all([
+        Promise.resolve()
+          .then(() => deps.trust.isTrusted(paths.root))
+          .catch(() => false),
+        openFolder(folder).then(
+          (policy) => policy.root,
+          () => null,
+        ),
+      ]);
+      if (stillTrusted && again === canonicalPath) {
         consents.grant({
-          projectPath: paths.root,
+          projectPath: canonicalPath,
           registryOrigin: agreed,
           packageManager: fresh.packageManager,
         });
-        return status(paths);
       }
-      return fresh;
+      return status(paths);
     },
 
     'engine.audit.consent.revoke': async ({ path: folder }) => {
