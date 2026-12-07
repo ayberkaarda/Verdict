@@ -46,10 +46,12 @@ export interface RunBackend {
    */
   auditStatus(path: string): Promise<AuditStatus>;
   /**
-   * Records consent for the registry origin the dialog showed. Returns the fresh status: not
-   * `consented` when the folder or its registry changed since the dialog was built.
+   * Records consent for the registry origin the dialog showed. `path` is the folder the dialog
+   * was opened for and `shown` the status it displayed: the engine checks that `path` still
+   * resolves to `shown.canonicalPath`. Returns the fresh status: not `consented` when the folder
+   * or its registry changed since the dialog was built.
    */
-  grantAudit(shown: AuditStatus): Promise<AuditStatus>;
+  grantAudit(path: string, shown: AuditStatus): Promise<AuditStatus>;
   /** Forgets the folder's audit consent; resolves whether one was stored. */
   revokeAudit(path: string): Promise<boolean>;
   /** Every stored audit consent, for Settings. */
@@ -129,12 +131,12 @@ export function createEngineBackend(): RunBackend {
     async auditStatus(path) {
       return engineCall('engine.audit.status', { path });
     },
-    async grantAudit(shown) {
+    async grantAudit(path, shown) {
       if (shown.registry === null) {
         throw new Error('No registry was resolved for this folder.');
       }
       return engineCall('engine.audit.consent.grant', {
-        path: shown.canonicalPath,
+        path,
         canonicalPath: shown.canonicalPath,
         registryOrigin: shown.registry.origin,
       });
