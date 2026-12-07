@@ -35,14 +35,24 @@ User story:
 - **Attach mode** (§4.6) tests any app that already runs on a local URL, whatever its stack. This is how Python, PHP, Ruby, Go or .NET apps are covered.
 - Route extraction for non-JS frameworks (Laravel, Rails) is best effort and only enriches attach-mode runs.
 - Supported host platforms: Windows (primary) and Linux. macOS is out of scope.
+- **Single user; no accounts.** Multi-user, team and server modes are out of scope. Verdict has no in-app accounts or roles: the OS user is the security and privacy boundary ([ADR-0009](adr/0009-os-user-is-the-boundary.md)). A role system only makes sense with a shared server mode (server-side authorization, SSO/OIDC, TLS, tenant isolation, audit), to be designed after Phase 7.
 - **Not a sandbox.** Verdict does not contain the user's own application. Managed launch runs the project's scripts and dependencies with the user's privileges, exactly as running them in a terminal would. This is why managed launch requires a trusted workspace (§4.8). `CommandPolicy` and `NetworkPolicy` limit what *Verdict itself* invokes and where *Verdict's* browser and HTTP clients connect; they do not restrict files, credentials or network access of the processes the project starts.
 
 **Host prerequisites.**
 
 - Managed launch: Node.js and the project's package manager (`npm`, `pnpm`, `yarn` or `bun`) installed on the host, outside the project folder (§4.5). Verdict does not bundle a package manager. When none is found, the user is told what is missing and attach mode remains available.
-- Browser: the packaged app does not ship a Playwright browser. On first run it downloads the Chromium build that matches its pinned Playwright version into the app data directory, with visible progress and a retry option (§11.3).
+- Browser: the packaged app does not ship a Playwright browser. On first run it downloads the Chromium build that matches its pinned Playwright version into the app data directory, with visible progress and a retry option (§1.2, §11.3).
 - LLM: a local server (Ollama, or an OpenAI-compatible server) or, after consent, a cloud provider API key for LLM features; without one, Verdict runs LLM-free (Phase 1 behaviour).
 - Desktop app: the engine runs on a Node runtime bundled with the app ([ADR-0005](adr/0005-tauri-shell-node-sidecar.md)), so attach mode needs no Node on the host. On Linux the app uses WebKitGTK 4.1 (for example Ubuntu 22.04 or later).
+
+### 1.2 First-run provisioning
+
+The packaged app checks the host prerequisites of §1.1 on first run and whenever the user asks (`engine.provisioning.status`, detected afresh on every call; it contacts nothing):
+
+- **Host tools.** Node and each package manager (`npm`, `pnpm`, `yarn`, `bun`) are looked up on the user's `PATH` outside any project folder (no project-local `node_modules/.bin`, never the Node bundled with the app). Each is reported as found (absolute path and the version its fixed `--version` command prints) or missing. Managed launch is possible when Node and at least one package manager are found.
+- **Browser.** The Chromium build the pinned Playwright needs is reported as installed (with its version), missing or downloading. It lives in the app data directory unless `PLAYWRIGHT_BROWSERS_PATH` points to a pre-provisioned browser, which Verdict uses as is and never downloads into.
+- **Download.** `engine.provisioning.browser.install` starts the download and returns at once with a download id (the running one, if a download is already in progress); progress arrives as `engine.provisioning.progress` notifications (`downloadId`, `phase`: `resolving`, `downloading`, `extracting`, `verifying`, then `done`, `failed` or `cancelled`; `bytes`, `total` when known). `engine.provisioning.browser.cancel` stops it and removes partial files. A failed download can be retried; nothing partial is ever used. The download contacts only the destination in §11.3.
+- **Fallback.** Without Node, a managed run start is refused with `node_missing` and a message that names what is missing and how to install it; attach runs are never refused for it. A missing package manager is reported by the check and by the run's startup diagnosis.
 
 ---
 
@@ -452,6 +462,12 @@ IDLE → DISCOVERING → STARTING_APP → CRAWLING → PLANNING → GENERATING
 - MCP probes: only the launch flag `verdict mcp --allow-probes <origin>` grants probe authority. MCP elicitation may gate a Deep run, but its answer never authorises probes; tool arguments cannot inject a grant.
 - Managed Deep runs in desktop and CLI need no extra probe prompt when the run owns the verified listener. Desktop attached/reused grants pass through the native shell confirmation dialog described in §4.3. Grants are never remembered for a later run.
 
+### 4.9 Trust and consent history
+
+Every trust, consent and approval decision is appended to `consent_history` (§6): workspace trust granted or revoked, cloud provider consent granted or revoked, audit consent granted or revoked, MCP elicitation approvals (managed launch, Deep run, highlighted script, reuse of an unidentified listener; approved or declined) and probe authorisations for a run (granted or declined). Each entry records the time, the kind, the decision, its target (canonical folder, origin, or both for audit consent), the MCP action and the run id when there is one. Entries never contain an API key, a credential, a script body or a prompt.
+
+The history is append-only: entries are never updated or deleted by the app (a database trigger refuses it), and deleting a run leaves its entries. It is a record, not a source of authority: grants are still read from their own stores, and run-scoped probe grants are never reused (§4.6). Settings shows it read-only, newest first, filterable by kind (`engine.consentHistory.list`, paged with a cursor, at most 200 entries per page). Decisions made by the CLI and MCP front ends are recorded too.
+
 ---
 
 ## 5. TestSpec DSL (the only thing the LLM produces)
@@ -581,6 +597,7 @@ ai_runs         id, run_id, purpose, profile_id, provider_origin, model, prompt_
                 usage_reported, latency_ms, tokens_per_sec, parse_ok, retry_of?                  (never API keys)
 calibration     id, profile_id, model, machine_id, tokens_per_sec, estimated, measured_at
 settings        key, value_json      (provider profiles and cloud consents without keys; keys live in the OS keyring, §11.1)
+consent_history id, at, kind, decision, path?, origin?, action?, run_id?    (append-only, §4.9; never secrets)
 ```
 
 - **Shared enums.** Every enum column (spec origin, spec status, result status, evidence kind, finding source, severity, category, patch status) is defined once as a Zod enum in `packages/shared` and used by both the drizzle schema and the API schemas. Each persisted domain type has an explicit row mapper (`toRow` / `fromRow`) in `db/mappers/`, and a round-trip test per type (domain → row → domain is identity).
@@ -839,6 +856,15 @@ All origins share a cap of 150 requests, with one request in flight. A request o
 
 Each finding owns up to three redacted `http_response` exchanges (at most 2 KiB each); observations cite their evidence. IDOR neighbour exchanges retain response structure, owner-field name and ownership proof only. An origin outside the run set, a non-loopback peer, a decline, or an unanswered attached/reused prompt is not probed. The six results can be `completed`, `not_run` or `incomplete`; not-run reasons include `no_targets`, `no_credentials`, `no_login_page`, `login_failed`, `no_logout`, `budget`, `deadline`, `cancelled`, `not_authorised` and `non_loopback`. A failed probe login, transport failure, check error, deadline or cancellation makes probes incomplete; findings already reported remain. Incomplete probes make security partial, while not-run probes have no scoring effect.
 
+### 9.8 Report sharing
+
+A run can be shared as a read-only redacted report for people without Verdict (`engine.runs.share`; CLI `verdict export <runId> | --latest --share --out <dir>`). The engine creates a new folder `verdict-report-<runId>` (with a numeric suffix if it exists) inside an existing destination folder and writes two files; it never overwrites a file and leaves nothing partial on failure:
+
+- `report.json`: format `verdict.report`, version 1. It is the run export of §6 (redacted again on build) without the `evidence` list and without screenshot file names; findings keep their observation text, and their evidence ids point at nothing in the bundle.
+- `report.html`: one self-contained static page rendered from the same data: no script, no external resource, a restrictive `Content-Security-Policy`, every value HTML-escaped.
+
+A shared report never contains raw logs, stderr, console output, HTTP exchanges, screenshots, ARIA snapshots or other evidence files, nor local absolute paths, API keys or test credentials. The destination is resolved through `PathPolicy` and must be reached without a link or junction. The result names the folder and each file with its size.
+
 ---
 
 ## 10. UI
@@ -863,7 +889,8 @@ Simple, dark theme by default, one accent colour. Pages:
 - **Probe authorisation:** Deep attach gets a pre-run prompt; attached or reused origins discovered during a run get an in-run prompt. The prompt lists scope, methods, synthetic login attempts, request cap and this-run-only authorisation. Desktop grants require the native shell confirmation dialog; the renderer can decline only.
 - **Dashboard and history:** Deep mode explains when probes will run; Dashboard can start an attached Deep run. Run history and detail retain the per-origin and per-probe summary.
 - **TestDetail:** failure bundle (§8.6). Passed tests show the step timeline and duration. Pending heals and visual baseline changes are approved here.
-- **History:** run list; select two runs to see a diff (new failures / fixed / still failing / newly flaky).
+- **History:** run list; select two runs to see a diff (new failures / fixed / still failing / newly flaky). A finished run can be shared as a read-only report (§9.8): pick a folder, then the written files are listed with their sizes.
+- **First run:** before the Dashboard, the prerequisite check and browser download with progress, cancel and retry (§1.2); without Node the screen explains that only attach runs are possible and lets the user continue.
 - **Settings:**
   - provider profiles (§3.5): the built-in profiles (Ollama, LM Studio, OpenAI, Anthropic, Google Gemini, Groq, OpenRouter, Custom OpenAI-compatible) with pre-filled base URL; custom profiles can be added. Each profile shows "local", "cloud" or, for a custom loopback endpoint, "user-trusted endpoint"; an Ollama cloud-backed model is shown as "cloud"
   - API key entry for cloud profiles: a password field that writes to the OS keyring and never displays the stored key again (only "key stored" and `[Replace]`/`[Remove]`), with one line under it: "Needs an API key from the provider's developer platform. ChatGPT Plus, Claude Pro and similar subscriptions are not API keys." If no keyring is available, the key is kept for the session only and the UI says so
@@ -872,6 +899,8 @@ Simple, dark theme by default, one accent colour. Pages:
   - worker count, network allowlist
   - test credentials (email/password), stored in the OS keyring through `SecretStore`. If no keyring is available (on Linux, no running Secret Service), credentials are kept in memory for the session only and the UI says so; they are never written to disk
   - trusted workspaces (list, revoke) and dependency audit opt-in (§11.3)
+  - trust and consent history: a read-only list, newest first, filterable by kind (§4.9)
+  - prerequisites: host tools and browser status with `[Check again]` and the browser download (§1.2)
   - launch plan editor for the current project
 
 A Quick run must be possible without touching any setting.
