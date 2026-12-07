@@ -10,6 +10,7 @@
 import { constants } from 'node:fs';
 import { access, open, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { bundledRuntime, bundledRuntimeDir } from './bundled-runtime.js';
 import { PolicyViolationError } from './errors.js';
 import { isInsideRoot, realpathNative } from './path-policy.js';
 
@@ -60,7 +61,8 @@ export type ResolvedPackageManager =
 /** A PATH candidate that was not used, with the reason (shown in diagnostics and tests). */
 export interface SkippedCandidate {
   readonly path: string;
-  readonly reason: 'relative' | 'current-directory' | 'inside-workspace' | 'missing';
+  readonly reason:
+    'relative' | 'current-directory' | 'inside-workspace' | 'bundled-runtime' | 'missing';
 }
 
 export interface ExecutableMatch {
@@ -85,7 +87,11 @@ const KNOWN_BINARIES: Record<PackageManagerName, readonly string[]> = {
   bun: ['node_modules/bun/bin/bun.exe'],
 };
 
-function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): string | undefined {
+function envValue(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  platform: NodeJS.Platform,
+): string | undefined {
   if (platform !== 'win32') return env[name];
   const upper = name.toUpperCase();
   for (const [key, value] of Object.entries(env)) {
@@ -153,6 +159,9 @@ export async function findExecutableOnPath(
   const cwd = await canonicalOrUndefined(options.cwd ?? process.cwd());
   const root = options.workspaceRoot;
   const skipped: SkippedCandidate[] = [];
+  // The app's own Node is not the host's: its folder is never searched.
+  const bundledDir = bundledRuntimeDir();
+  const bundled = bundledDir === undefined ? undefined : await canonicalOrUndefined(bundledDir);
 
   const entries = (envValue(env, 'PATH', platform) ?? '').split(delimiter).map(unquote);
   for (const entry of entries) {
@@ -169,6 +178,10 @@ export async function findExecutableOnPath(
     }
     if (cwd !== undefined && directory === cwd) {
       skipped.push({ path: entry, reason: 'current-directory' });
+      continue;
+    }
+    if (bundled !== undefined && directory === bundled) {
+      skipped.push({ path: entry, reason: 'bundled-runtime' });
       continue;
     }
     for (const fileName of candidateNames(name, env, platform)) {
@@ -201,12 +214,22 @@ function isInsideRootWith(root: string, candidate: string, sep: string): boolean
   return candidate.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 
-/** Resolves `node` the same way as a package manager; falls back to the engine's own node. */
+/**
+ * Resolves `node` the same way as a package manager; falls back to the engine's own node, unless
+ * that is the runtime bundled with the desktop app (a managed launch needs the host's Node).
+ */
 export async function resolveNodeExecutable(options: ExecutableSearchOptions): Promise<string> {
   const match = await findExecutableOnPath('node', options);
   if (match !== undefined) return match.path;
   const own = await canonicalOrUndefined(process.execPath);
-  if (own !== undefined && !isInsideRoot(options.workspaceRoot, own)) return own;
+  const bundledExecutable = bundledRuntime();
+  const bundled =
+    bundledExecutable === undefined
+      ? undefined
+      : ((await canonicalOrUndefined(bundledExecutable)) ?? bundledExecutable);
+  if (own !== undefined && own !== bundled && !isInsideRoot(options.workspaceRoot, own)) {
+    return own;
+  }
   throw new PolicyViolationError(
     'package_manager_not_found',
     'no node executable outside the workspace was found on PATH',
@@ -321,9 +344,15 @@ export async function resolvePackageManager(
     if (binary !== undefined) return { kind: 'executable', pm, shimPath, executable: binary };
     const references = await referencesFromShim(shimPath);
     for (const absolute of references.absolute) {
-      if ((await checkCandidate(absolute, root)).kind === 'rejected') throw rejectedTarget(pm, absolute);
+      if ((await checkCandidate(absolute, root)).kind === 'rejected')
+        throw rejectedTarget(pm, absolute);
     }
-    const entry = await firstOutside(pm, directory, [...KNOWN_ENTRIES[pm], ...references.entries], root);
+    const entry = await firstOutside(
+      pm,
+      directory,
+      [...KNOWN_ENTRIES[pm], ...references.entries],
+      root,
+    );
     if (entry !== undefined) {
       const besideShim = await firstOutside(pm, directory, ['node.exe'], root);
       const node = besideShim ?? (await resolveNodeExecutable(options));
