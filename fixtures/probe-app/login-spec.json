@@ -1,0 +1,7 @@
+{
+  "path": "/login",
+  "username": { "by": "label", "text": "Email" },
+  "password": { "by": "label", "text": "Password" },
+  "submit": { "by": "role", "role": "button", "name": "Sign in" },
+  "successUrl": "/account"
+}
