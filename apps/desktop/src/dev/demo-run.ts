@@ -19,6 +19,14 @@ import type {
 } from '../engine/run-events';
 import { type RunState, applyRunEvent, createRunState } from '../engine/run-state';
 import type { RecentProject } from '../engine/run-store';
+import {
+  type DemoScanner,
+  QUICK_SCANNER,
+  demoScanFindings,
+  demoScannerSummary,
+  demoSecurityScore,
+  securityEvent,
+} from './demo-security';
 
 export interface TimedEvent {
   /** Run-relative time in ms. */
@@ -85,6 +93,11 @@ export interface DemoVariant {
   openapi?: boolean;
   /** Kept pages are compared with their baselines: /checkout changed, /account/orders resized. */
   visual?: boolean;
+  /**
+   * Standard or Deep: SCANNING runs before the report (SAST, response headers, verification,
+   * dependency audit) and the score gains its security sub-score.
+   */
+  scanner?: DemoScanner | undefined;
 }
 
 /** The demo's visual findings, owned by pages (SPEC §9.5). */
@@ -195,6 +208,8 @@ function demoScore(
   pages: number,
   pagesWithPageError: number,
   axeSerious: number,
+  /** Standard and Deep score four sub-scores; `value` is null until the scan completes. */
+  security?: { value: number | null },
 ): HealthScore {
   const executed = finished.filter((test) => test.status !== 'skipped');
   const total = executed.reduce((sum, test) => sum + WEIGHT[test.priority], 0);
@@ -212,11 +227,19 @@ function demoScore(
   const a11y = pages === 0 ? null : 1 - Math.min(1, 0.05 * axeSerious);
   let overall: number | null = null;
   if (functional !== null) {
-    const parts: [number, number | null][] = [
-      [0.5, functional],
-      [0.3, stability],
-      [0.2, a11y],
-    ];
+    const parts: [number, number | null][] =
+      security === undefined
+        ? [
+            [0.5, functional],
+            [0.3, stability],
+            [0.2, a11y],
+          ]
+        : [
+            [0.4, functional],
+            [0.25, stability],
+            [0.15, a11y],
+            [0.2, security.value],
+          ];
     const present = parts.filter((part): part is [number, number] => part[1] !== null);
     const weight = present.reduce((sum, [w]) => sum + w, 0);
     overall = present.reduce((sum, [w, value]) => sum + w * value, 0) / weight;
@@ -226,7 +249,7 @@ function demoScore(
     functional,
     stability,
     a11y,
-    security: null,
+    security: security?.value ?? null,
     notes: functional !== null && p0Failed && raw > 0.5 ? ['Capped at 50: a p0 test failed'] : [],
   };
 }
@@ -307,11 +330,17 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   at(4200, { type: 'phase', phase: 'starting_app', status: 'started', elapsedMs: 4200 });
   const planner = variant.planner === true;
   const adaptive = variant.adaptive === true;
+  const scanner = variant.mode === 'quick' ? undefined : variant.scanner;
+  // Until SCANNING completes, a Standard or Deep score has security n/a (four weights).
+  const pending = scanner === undefined ? undefined : { value: null };
   const skipped = (
     planner
       ? (['analyzing', 'scanning'] as const)
       : (['planning', 'generating', 'analyzing', 'scanning'] as const)
-  ).filter((phase) => !(adaptive && phase === 'analyzing'));
+  ).filter(
+    (phase) =>
+      !(adaptive && phase === 'analyzing') && !(scanner !== undefined && phase === 'scanning'),
+  );
   for (const phase of skipped) {
     at(4250, { type: 'phase', phase, status: 'skipped', elapsedMs: 4250 });
   }
@@ -595,6 +624,7 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
         seen.length,
         seen.filter((page) => page.errors > 0).length,
         seen.reduce((sum, page) => sum + page.axe, 0),
+        pending,
       ),
     });
   });
@@ -613,6 +643,14 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   const runDone = Math.max(lastEnd, crawlDone) + 300;
   at(runDone, { type: 'phase', phase: 'running', status: 'done', elapsedMs: runDone });
   const checkedAt = adaptive ? adaptiveRounds(at, finished, runDone, planner) : runDone;
+  const finalScore = (): HealthScore =>
+    demoScore(
+      finished,
+      PAGES.length,
+      pageErrors,
+      axeSerious,
+      scanner === undefined ? undefined : { value: demoSecurityScore(scanner) },
+    );
   const visual = variant.visual === true;
   if (visual) {
     at(checkedAt + 1200, {
@@ -625,7 +663,9 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       findings.push({ atMs: checkedAt + 1200, finding });
     }
   }
-  const reportAt = visual ? checkedAt + 1300 : checkedAt;
+  const scannedFrom = visual ? checkedAt + 1300 : checkedAt;
+  const reportAt =
+    scanner === undefined ? scannedFrom : scan(at, findings, scannedFrom, scanner, finalScore);
   at(reportAt, { type: 'phase', phase: 'reporting', status: 'started', elapsedMs: reportAt });
   at(reportAt + 1800, {
     type: 'phase',
@@ -657,8 +697,9 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
           skipped: count('skipped'),
           timeout: count('timeout'),
         },
-        score: demoScore(finished, PAGES.length, pageErrors, axeSerious),
+        score: finalScore(),
         findings: findings.map((entry) => entry.finding),
+        scanner: scanner === undefined ? QUICK_SCANNER : demoScannerSummary(scanner),
         ...(visual
           ? { visual: { checked: 4, baselinesCreated: 1, changed: 2, notCaptured: 0 } }
           : {}),
@@ -757,6 +798,56 @@ const ADAPTIVE_SPECS: readonly (readonly {
     { title: 'Account › reorder from history', priority: 'p2', durationMs: 4100 },
   ],
 ];
+
+/**
+ * SCANNING of a Standard or Deep run (SPEC §4.7): the background SAST walk is awaited, response
+ * headers are checked, low-confidence findings are verified while model calls remain, and the
+ * dependency audit reports. Returns when the report starts.
+ */
+function scan(
+  at: (atMs: number, event: RunEvent) => void,
+  findings: { atMs: number; finding: FindingSummary }[],
+  start: number,
+  scanner: DemoScanner,
+  score: () => HealthScore,
+): number {
+  at(start, { type: 'phase', phase: 'scanning', status: 'started', elapsedMs: start });
+  at(start + 300, {
+    type: 'log',
+    level: 'info',
+    message: 'scanning · SAST over the project folder, headers of 5 crawl responses',
+  });
+  const reported = demoScanFindings(scanner);
+  reported.forEach((info, index) => {
+    const atMs = start + 1200 + index * 600;
+    const finding = securityEvent(info);
+    at(atMs, { type: 'finding', finding });
+    findings.push({ atMs, finding });
+  });
+  const summary = demoScannerSummary(scanner);
+  const audit = summary.audit;
+  const done = start + 1200 + reported.length * 600 + 1500;
+  at(done - 400, {
+    type: 'log',
+    level: audit.status === 'completed' ? 'info' : 'warn',
+    message:
+      audit.status === 'completed'
+        ? `dependency audit: ${String(audit.advisories ?? 0)} advisories from ${audit.registryOrigin ?? 'the registry'}`
+        : audit.status === 'failed'
+          ? `dependency audit did not complete: ${audit.message ?? 'failed'}`
+          : `dependency audit not run: ${(audit.reason ?? 'not_run').replace(/_/g, ' ')}`,
+  });
+  if (scanner.incomplete === true) {
+    at(done - 200, {
+      type: 'log',
+      level: 'warn',
+      message: `scanner did not complete: its share of the budget ran out after ${String(summary.sast.filesScanned)} files`,
+    });
+  }
+  at(done, { type: 'phase', phase: 'scanning', status: 'done', elapsedMs: done });
+  at(done + 1, { type: 'score_updated', score: score() });
+  return done + 100;
+}
 
 /**
  * ANALYZING and the adaptive rounds of a Standard run after the first RUNNING (SPEC §4.7):
@@ -910,6 +1001,7 @@ export function demoHistoryRuns(now: number, latest = true): RunState[] {
       mode: 'standard',
       fixed: ['page_error', 'server_error'],
       outcomes: PASSING_GENERATED,
+      scanner: { audit: 'no_consent' },
     }),
     replay('39', now - DAY - 7 * HOUR, {
       planner: true,
@@ -926,6 +1018,7 @@ export function demoHistoryRuns(now: number, latest = true): RunState[] {
       mode: 'deep',
       fixed: ['page_error', 'server_error', 'not_found'],
       outcomes: PASSING_GENERATED,
+      scanner: { audit: 'ran' },
     }),
     replay('36', now - 3 * DAY - 1 * HOUR, { fixed: ['page_error', 'server_error', 'not_found'] }),
     replay('35', now - 3 * DAY - 9 * HOUR, { apiFails: true }),
