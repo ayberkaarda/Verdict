@@ -15,7 +15,13 @@ import {
   AuditConsentStore,
   SessionAuditConsents,
 } from '../../../src/scanner/audit/consent.js';
-import { runDependencyAudit } from '../../../src/scanner/audit/runner.js';
+import {
+  assertAuditLauncher,
+  AUDIT_STDERR_KEEP_CHARS,
+  runDependencyAudit,
+  type AuditRunnerHooks,
+} from '../../../src/scanner/audit/runner.js';
+import type { WorkspaceTrustCheck } from '../../../src/policy/command-policy.js';
 import type { AuditConsentCheck, AuditOutcome, AuditSpawn } from '../../../src/scanner/types.js';
 import { createRedactor } from '../../../src/security/redactor.js';
 
@@ -28,14 +34,19 @@ let outsideBin: string;
 let home: string;
 let counter = 0;
 
-/** A process stand-in: no PID, so a kill never reaches a real process. */
+/**
+ * A process stand-in. Without a PID a kill never reaches a real process; a test that sets one
+ * also injects the tree kill.
+ */
 class FakeChild extends EventEmitter {
   readonly stdout = new EventEmitter();
   readonly stderr = new EventEmitter();
-  readonly pid = undefined;
+  pid: number | undefined = undefined;
   killed = false;
+  readonly events: string[] = [];
   kill(): boolean {
     this.killed = true;
+    this.events.push('parent-kill');
     setImmediate(() => this.emit('close', null));
     return true;
   }
@@ -103,6 +114,8 @@ interface RunOptions {
   readonly consents?: AuditConsentCheck;
   readonly mode?: RunMode;
   readonly trusted?: boolean;
+  readonly trust?: WorkspaceTrustCheck;
+  readonly hooks?: AuditRunnerHooks;
   readonly env?: NodeJS.ProcessEnv;
   readonly spawn: AuditSpawn;
   readonly signal?: AbortSignal;
@@ -112,19 +125,22 @@ interface RunOptions {
 
 async function run(options: RunOptions): Promise<{ outcome: AuditOutcome; logs: string[] }> {
   const logs: string[] = [];
-  const outcome = await runDependencyAudit({
-    mode: options.mode ?? 'standard',
-    paths: options.paths,
-    trust: { isTrusted: () => options.trusted ?? true },
-    redactor: createRedactor({ dynamicSecrets: options.secrets ?? [] }),
-    signal: options.signal ?? new AbortController().signal,
-    log: (level, message) => logs.push(`${level}: ${message}`),
-    consents: options.consents ?? new SessionAuditConsents([]),
-    env: options.env ?? cleanEnv(),
-    homeDir: home,
-    spawn: options.spawn,
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-  });
+  const outcome = await runDependencyAudit(
+    {
+      mode: options.mode ?? 'standard',
+      paths: options.paths,
+      trust: options.trust ?? { isTrusted: () => options.trusted ?? true },
+      redactor: createRedactor({ dynamicSecrets: options.secrets ?? [] }),
+      signal: options.signal ?? new AbortController().signal,
+      log: (level, message) => logs.push(`${level}: ${message}`),
+      consents: options.consents ?? new SessionAuditConsents([]),
+      env: options.env ?? cleanEnv(),
+      homeDir: home,
+      spawn: options.spawn,
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    },
+    options.hooks,
+  );
   return { outcome, logs };
 }
 
@@ -387,5 +403,189 @@ describe('a consented dependency audit', () => {
     });
     expect(tooLate.outcome).toMatchObject({ status: 'not_run', reason: 'deadline' });
     expect(late.calls).toHaveLength(0);
+  });
+});
+
+describe('dependency audit hardening', () => {
+  const always: AuditConsentCheck = { isConsented: () => true, consentedOrigins: () => [] };
+
+  it('passes only allowlisted variables and the fixed flags to the child', async () => {
+    const paths = await npmProject();
+    const { spawn, calls } = recordingSpawn(
+      replyWith('{"auditReportVersion":2,"vulnerabilities":{}}', 0),
+    );
+    await run({
+      paths,
+      consents: storeFor(paths),
+      env: cleanEnv({
+        OPENAI_API_KEY: 'sk-seeded-secret-value',
+        VERDICT_TEST_PASSWORD: 'hunter2',
+        NODE_OPTIONS: '--require ./evil.js',
+        npm_config_script_shell: 'evil',
+      }),
+      spawn,
+    });
+    expect(calls).toHaveLength(1);
+    const env = calls[0]?.options.env ?? {};
+    const keys = Object.keys(env).map((key) => key.toLowerCase());
+    expect(keys).not.toContain('openai_api_key');
+    expect(keys).not.toContain('verdict_test_password');
+    expect(keys).not.toContain('node_options');
+    expect(keys).not.toContain('npm_config_script_shell');
+    expect(JSON.stringify(env)).not.toContain('sk-seeded-secret-value');
+    expect(env['YARN_IGNORE_PATH']).toBe('1');
+    expect(env['npm_config_manage_package_manager_versions']).toBe('false');
+    expect(env['COREPACK_ENABLE_NETWORK']).toBe('0');
+    expect(keys).toContain('path');
+  });
+
+  it('does not audit Yarn classic against a custom registry', async () => {
+    const paths = await workspace({
+      'yarn.lock': '# yarn lockfile v1\n',
+      '.yarnrc': 'registry "https://mirror.example"\n',
+    });
+    const { spawn, calls } = recordingSpawn();
+    const { outcome, logs } = await run({ paths, consents: always, spawn });
+    expect(outcome).toMatchObject({ status: 'not_run', reason: 'registry_unresolved' });
+    expect(logs.join('\n')).toContain('registry.yarnpkg.com');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('spawns nothing when the consent is revoked while the launcher is prepared', async () => {
+    const paths = await npmProject();
+    const store = storeFor(paths);
+    let trustCalls = 0;
+    const trust: WorkspaceTrustCheck = {
+      isTrusted: () => {
+        trustCalls += 1;
+        // The second check is CommandPolicy.prepareAudit's: revoke during it.
+        if (trustCalls === 2) store.revoke(paths.root);
+        return true;
+      },
+    };
+    const { spawn, calls } = recordingSpawn();
+    const { outcome } = await run({ paths, consents: store, trust, spawn });
+    expect(outcome).toMatchObject({ status: 'not_run', reason: 'no_consent' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('spawns nothing when trust is revoked while the launcher is prepared', async () => {
+    const paths = await npmProject();
+    let trustCalls = 0;
+    const trust: WorkspaceTrustCheck = {
+      isTrusted: () => {
+        trustCalls += 1;
+        return trustCalls < 3;
+      },
+    };
+    const { spawn, calls } = recordingSpawn();
+    const { outcome } = await run({ paths, consents: storeFor(paths), trust, spawn });
+    expect(outcome).toMatchObject({ status: 'not_run', reason: 'untrusted' });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('finishes the tree kill before killing the parent and before reporting', async () => {
+    const paths = await npmProject();
+    let child: FakeChild | undefined;
+    const { spawn } = recordingSpawn((spawned) => {
+      child = spawned;
+    });
+    const withPid: AuditSpawn = (file, args, options) => {
+      const process = spawn(file, args, options) as unknown as FakeChild;
+      process.pid = 424242;
+      return process as unknown as ChildProcess;
+    };
+    const order: string[] = [];
+    const hooks: AuditRunnerHooks = {
+      killTree: async (pid) => {
+        order.push(`tree-start:${String(pid)}`);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        order.push('tree-done');
+      },
+    };
+    const { outcome } = await run({
+      paths,
+      consents: storeFor(paths),
+      spawn: withPid,
+      timeoutMs: 20,
+      hooks,
+    });
+    order.push('reported');
+    expect(outcome).toMatchObject({ status: 'not_run', reason: 'timeout' });
+    expect(child?.events).toEqual(['parent-kill']);
+    expect(order).toEqual(['tree-start:424242', 'tree-done', 'reported']);
+
+    // A tree kill that already closed the process leaves no parent kill to do.
+    const second = recordingSpawn();
+    const closing: AuditSpawn = (file, args, options) => {
+      const process = second.spawn(file, args, options) as unknown as FakeChild;
+      process.pid = 434343;
+      return process as unknown as ChildProcess;
+    };
+    const closed = await run({
+      paths,
+      consents: storeFor(paths),
+      spawn: closing,
+      timeoutMs: 20,
+      hooks: {
+        killTree: () => {
+          second.calls[0]?.child.emit('close', null);
+          return Promise.resolve();
+        },
+      },
+    });
+    expect(closed.outcome).toMatchObject({ status: 'not_run', reason: 'timeout' });
+    expect(second.calls[0]?.child.events).toEqual([]);
+  });
+
+  it('redacts stderr before cutting the kept tail', async () => {
+    const paths = await npmProject();
+    const secret = 'sk-live-Zq8Xv3Lp0Rt7Wn2Ks5Yb9Hc4';
+    // The raw stream would be cut inside the secret: the part after the cut fills the window.
+    const tail = 'z'.repeat(AUDIT_STDERR_KEEP_CHARS - 12) + '\n';
+    const before = 'y'.repeat(100);
+    const script: Script = (child) => {
+      child.stderr.emit('data', Buffer.from(`${before}${secret.slice(0, 15)}`));
+      child.stderr.emit('data', Buffer.from(`${secret.slice(15)}\n${tail}`));
+      child.stdout.emit('data', Buffer.from('not json'));
+      child.emit('close', 1);
+    };
+    const { spawn } = recordingSpawn(script);
+    const { outcome, logs } = await run({
+      paths,
+      consents: storeFor(paths),
+      spawn,
+      secrets: [secret],
+    });
+    expect(outcome.status).toBe('failed');
+    const text = JSON.stringify(outcome) + logs.join('\n');
+    for (let start = 0; start + 6 <= secret.length; start += 1) {
+      expect(text).not.toContain(secret.slice(start, start + 6));
+    }
+  });
+
+  it('refuses a launcher other than the resolved package manager', () => {
+    const corepack = path.join(base, 'node', 'node_modules', 'corepack', 'dist', 'pnpm.js');
+    const node = path.join(base, 'node', 'node');
+    const prepared = {
+      file: node,
+      args: [corepack, 'audit', '--json'],
+      windowsVerbatimArguments: false,
+      cwd: base,
+      launcher: { kind: 'node-entry', pm: 'pnpm', shimPath: corepack, node, entry: corepack },
+      tokens: ['audit', '--json'],
+      display: '',
+      script: undefined,
+    } as const;
+    // corepack is fine with its own default version, not with one package.json selects.
+    expect(() => {
+      assertAuditLauncher(prepared, {}, false);
+    }).not.toThrow();
+    expect(() => {
+      assertAuditLauncher(prepared, {}, true);
+    }).toThrow(/corepack/);
+    expect(() => {
+      assertAuditLauncher({ ...prepared, file: path.join(base, 'other-node') }, {}, false);
+    }).toThrow(/not the resolved package manager/);
   });
 });

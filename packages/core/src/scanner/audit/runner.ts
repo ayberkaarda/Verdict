@@ -2,18 +2,24 @@
 // resolved registry origin is consented. Every refusal is an outcome, never an exception, and
 // nothing is spawned before all checks pass:
 //   mode allows the scanner → project folder → trusted → package manager and lockfile → registry
-//   → consent for exactly that origin → `CommandPolicy.prepareAudit` → one spawn.
-// The spawn pins the registry in its environment (`npm_config_registry`, and `YARN_REGISTRY` for
-// Yarn classic) to the consented one, turns off update checks and corepack downloads, runs with
-// `shell: false` and no window, and is killed as a tree on timeout, output overflow, cancel or
-// deadline.
+//   → consent for exactly that origin → `CommandPolicy.prepareAudit` → trust and consent again →
+//   one synchronous spawn.
+// The child gets an allowlisted environment only, with the registry pinned
+// (`npm_config_registry`, and `YARN_REGISTRY` for Yarn classic) to the consented one, update
+// checks, corepack downloads and project-selected package-manager binaries turned off. It runs
+// with `shell: false` and no window, and is killed as a tree on timeout, output overflow, cancel
+// or deadline.
+//
+// Residual risk: the package manager makes its own HTTP requests. Verdict pins where they start,
+// but cannot see or stop a redirect, or a request the manager makes on its own, without a proxy.
 
 import { execFile, spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import type { AuditNotRunReason, AuditPackageManager } from '@verdict/shared';
+import { systemCmdExe } from '../../policy/command-line.js';
 import { declineAll } from '../../policy/confirmation.js';
 import { CommandPolicy, type PreparedCommand } from '../../policy/command-policy.js';
 import { isPolicyViolation } from '../../policy/errors.js';
-import { buildLaunchEnv } from '../../process/app-launcher.js';
 import { taskkillExe } from '../../process/process-table.js';
 import type { AuditOutcome, AuditRunInput, AuditSpawn } from '../types.js';
 import { detectPackageManager } from './package-manager.js';
@@ -26,7 +32,8 @@ export const AUDIT_MAX_STDOUT_BYTES = 20 * 1024 * 1024;
 export const AUDIT_STDERR_TAIL_LINES = 20;
 /** After a kill, the outcome is reported once the process closed or this much time passed. */
 export const AUDIT_KILL_SETTLE_MS = 2_000;
-const STDERR_KEEP_BYTES = 64 * 1024;
+/** Characters of redacted stderr kept for the failure message. */
+export const AUDIT_STDERR_KEEP_CHARS = 64 * 1024;
 const MESSAGE_MAX = 500;
 
 /** Service name of the audit process in the run's ProcessTracker. */
@@ -68,63 +75,147 @@ function setEnv(env: Record<string, string>, name: string, value: string): void 
   env[name] = value;
 }
 
-/** The audit's environment: the launch environment, the shim pins and the registry pin. */
+/**
+ * The only variables the audit inherits: what finds and runs the package manager and its
+ * temporary and home folders, plus the configuration-file locations registry resolution read.
+ * Everything else (`NODE_OPTIONS`, provider keys, `VERDICT_*`, other `npm_config_*`) is dropped.
+ */
+export const AUDIT_ENV_ALLOWLIST: readonly string[] = [
+  'PATH',
+  'SystemRoot',
+  'ComSpec',
+  'PATHEXT',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'npm_config_userconfig',
+  'npm_config_globalconfig',
+  'npm_config_prefix',
+];
+
+/** Fixed settings of every audit: the registry pin aside, no network and no delegation. */
+const AUDIT_ENV_FLAGS: readonly (readonly [string, string])[] = [
+  ['npm_config_update_notifier', 'false'],
+  ['NO_UPDATE_NOTIFIER', '1'],
+  ['COREPACK_ENABLE_NETWORK', '0'],
+  ['COREPACK_ENABLE_DOWNLOAD_PROMPT', '0'],
+  ['COREPACK_ENABLE_AUTO_PIN', '0'],
+  // Yarn classic `yarn-path`, pnpm `manage-package-manager-versions`: no project-chosen binary.
+  ['YARN_IGNORE_PATH', '1'],
+  ['npm_config_manage_package_manager_versions', 'false'],
+  ['FORCE_COLOR', '0'],
+  ['NO_COLOR', '1'],
+];
+
+/** The audit's environment: the allowlist, the shim pins, the registry pin and the flags. */
 export function auditEnvironment(
   base: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
   prepared: Pick<PreparedCommand, 'env'>,
   pm: AuditPackageManager,
   registryUrl: string,
 ): Record<string, string> {
-  const env = buildLaunchEnv(base, platform);
+  const env: Record<string, string> = {};
+  const allowed = new Map(AUDIT_ENV_ALLOWLIST.map((name) => [name.toLowerCase(), name]));
+  for (const [key, value] of Object.entries(base)) {
+    const name = allowed.get(key.toLowerCase());
+    if (name !== undefined && value !== undefined && value !== '') setEnv(env, name, value);
+  }
   for (const [key, value] of Object.entries(prepared.env ?? {})) setEnv(env, key, value);
   setEnv(env, 'npm_config_registry', registryUrl);
   if (pm === 'yarn') setEnv(env, 'YARN_REGISTRY', registryUrl);
-  // Nothing but the consented registry: no update check, no corepack download.
-  setEnv(env, 'npm_config_update_notifier', 'false');
-  setEnv(env, 'NO_UPDATE_NOTIFIER', '1');
-  setEnv(env, 'COREPACK_ENABLE_NETWORK', '0');
-  setEnv(env, 'COREPACK_ENABLE_DOWNLOAD_PROMPT', '0');
+  for (const [key, value] of AUDIT_ENV_FLAGS) setEnv(env, key, value);
   return env;
 }
 
-/** Kills the process tree: `taskkill /T /F` on Windows, the process group on Linux. */
-function killTree(child: ChildProcess, platform: NodeJS.Platform, env: NodeJS.ProcessEnv): void {
-  const pid = child.pid;
-  if (pid !== undefined) {
-    if (platform === 'win32') {
-      execFile(
-        taskkillExe(env),
-        ['/pid', String(pid), '/T', '/F'],
-        { windowsHide: true, timeout: 10_000 },
-        () => undefined,
-      );
-    } else if (platform === 'linux') {
-      try {
-        process.kill(-pid, 'SIGKILL');
-      } catch {
-        // Already gone.
-      }
-    }
+/**
+ * Refuses a launcher that is not the resolved package manager itself: a spawn file that is not
+ * the resolved executable, node or `cmd.exe`, or a corepack shim while the project's
+ * `packageManager` field would make corepack run a version (or URL) the project chose.
+ */
+export function assertAuditLauncher(
+  prepared: PreparedCommand,
+  env: NodeJS.ProcessEnv,
+  projectSelectsVersion: boolean,
+): void {
+  const launcher = prepared.launcher;
+  const files = [launcher.shimPath];
+  let expected: string;
+  switch (launcher.kind) {
+    case 'executable':
+      files.push(launcher.executable);
+      expected = launcher.executable;
+      break;
+    case 'node-entry':
+      files.push(launcher.entry);
+      expected = launcher.node;
+      break;
+    case 'cmd-shim':
+      expected = systemCmdExe(env);
+      break;
   }
-  try {
-    child.kill('SIGKILL');
-  } catch {
-    // Already gone.
+  if (projectSelectsVersion && files.some((file) => /[\\/]corepack[\\/]/i.test(file))) {
+    throw new Error(
+      'the package manager is managed by corepack and package.json selects its version; ' +
+        'install it outside corepack to audit this project',
+    );
+  }
+  if (prepared.file !== expected) {
+    throw new Error('the audit launcher is not the resolved package manager');
   }
 }
 
-/** Last lines of stderr, redacted, for the message of a failed audit. */
-function stderrTail(stderr: string, redact: (text: string) => string): string {
+/** Ends a process tree; resolves once the platform's tree kill finished. */
+export type AuditTreeKill = (pid: number) => Promise<void>;
+
+/** Test seams of the runner. */
+export interface AuditRunnerHooks {
+  /** Default: `taskkill /pid <pid> /T /F` on Windows, SIGKILL to the process group on Linux. */
+  readonly killTree?: AuditTreeKill;
+}
+
+function systemTreeKill(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): AuditTreeKill {
+  return (pid) =>
+    new Promise<void>((resolve) => {
+      if (platform === 'win32') {
+        execFile(
+          taskkillExe(env),
+          ['/pid', String(pid), '/T', '/F'],
+          { windowsHide: true, timeout: 10_000 },
+          () => {
+            resolve();
+          },
+        );
+        return;
+      }
+      if (platform === 'linux') {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+      resolve();
+    });
+}
+
+/** Last lines of the (already redacted) stderr, for the message of a failed audit. */
+function stderrTail(stderr: string): string {
   const lines = stderr
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line !== '');
-  return redact(lines.slice(-AUDIT_STDERR_TAIL_LINES).join('\n'));
+  return lines.slice(-AUDIT_STDERR_TAIL_LINES).join(' | ');
 }
 
 /** Runs the dependency audit, or reports why it did not run. Never throws for a refusal. */
-export async function runDependencyAudit(input: AuditRunInput): Promise<AuditOutcome> {
+export async function runDependencyAudit(
+  input: AuditRunInput,
+  hooks: AuditRunnerHooks = {},
+): Promise<AuditOutcome> {
   const { paths, signal, log } = input;
   const redact = (text: string): string => input.redactor.redact(text);
   const env = input.env ?? process.env;
@@ -173,7 +264,8 @@ export async function runDependencyAudit(input: AuditRunInput): Promise<AuditOut
   }
   const context: OutcomeContext = { packageManager, lockfile, registryOrigin: registry.origin };
 
-  if (!input.consents.isConsented(paths.root, registry.origin)) {
+  const refuseUnconsented = (): AuditOutcome | null => {
+    if (input.consents.isConsented(paths.root, registry.origin)) return null;
     const changed = input.consents.consentedOrigins(paths.root).length > 0;
     return reportNotRun(
       changed ? 'registry_changed' : 'no_consent',
@@ -182,7 +274,9 @@ export async function runDependencyAudit(input: AuditRunInput): Promise<AuditOut
         ? `the project registry is now ${registry.origin}; consent again to audit against it`
         : `no consent to send the dependency list to ${registry.origin}`,
     );
-  }
+  };
+  const unconsented = refuseUnconsented();
+  if (unconsented !== null) return unconsented;
 
   let prepared: PreparedCommand;
   try {
@@ -194,21 +288,33 @@ export async function runDependencyAudit(input: AuditRunInput): Promise<AuditOut
       platform,
     });
     prepared = await policy.prepareAudit({ pm: packageManager, cwd: paths.root });
+    assertAuditLauncher(prepared, env, detection.declared);
   } catch (error) {
     if (isPolicyViolation(error, 'workspace_untrusted')) return reportNotRun('untrusted', context);
     const message = cap(redact(error instanceof Error ? error.message : String(error)));
     log('warn', `Dependency audit failed: ${message}`);
     return failed(message, context);
   }
-  // The signal may have fired while the launcher was resolved.
+  // Trust and consent may have been revoked while the launcher was resolved: check both again,
+  // the consent synchronously right before the spawn.
+  let stillTrusted: boolean;
+  try {
+    stillTrusted = await input.trust.isTrusted(paths.root);
+  } catch {
+    stillTrusted = false;
+  }
   if (isAborted(signal)) return reportNotRun(abortReason(signal), context);
+  if (!stillTrusted) return reportNotRun('untrusted', context);
+  const revoked = refuseUnconsented();
+  if (revoked !== null) return revoked;
 
+  // spawnAudit spawns synchronously, in this same tick.
   const outcome = await spawnAudit({
     input,
     prepared,
     platform,
-    env,
-    spawnEnv: auditEnvironment(env, platform, prepared, packageManager, registry.url),
+    killTree: hooks.killTree ?? systemTreeKill(platform, env),
+    spawnEnv: auditEnvironment(env, prepared, packageManager, registry.url),
     packageManager,
     lockfile,
     context,
@@ -224,7 +330,7 @@ interface SpawnAuditInput {
   readonly input: AuditRunInput;
   readonly prepared: PreparedCommand;
   readonly platform: NodeJS.Platform;
-  readonly env: NodeJS.ProcessEnv;
+  readonly killTree: AuditTreeKill;
   readonly spawnEnv: Record<string, string>;
   readonly packageManager: Exclude<AuditPackageManager, 'bun'>;
   readonly lockfile: string;
@@ -256,27 +362,55 @@ function spawnAudit(options: SpawnAuditInput): Promise<AuditOutcome> {
 
     const stdout: Buffer[] = [];
     let stdoutBytes = 0;
+    // stderr is redacted as a stream before the bounded tail is cut, so a cut never leaves an
+    // unrecognisable fragment of a secret.
+    const stderrDecoder = new StringDecoder('utf8');
+    const stderrRedaction = input.redactor.stream();
     let stderr = '';
+    const keepStderr = (text: string): void => {
+      stderr = (stderr + text).slice(-AUDIT_STDERR_KEEP_CHARS);
+    };
     let settled = false;
     let killed: AuditOutcome | undefined;
-    let settleTimer: NodeJS.Timeout | undefined;
+    let closed = false;
+    let onClosed: () => void = () => undefined;
+    const closedOnce = new Promise<void>((resolveClosed) => {
+      onClosed = resolveClosed;
+    });
 
     const done = (outcome: AuditOutcome): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      clearTimeout(settleTimer);
       input.signal.removeEventListener('abort', onAbort);
       resolve(outcome);
     };
+    // The tree kill finishes first (it needs the parent to find the children); only then is the
+    // parent killed directly if still running, and the outcome reported once it closed or
+    // AUDIT_KILL_SETTLE_MS passed.
     const kill = (outcome: AuditOutcome): void => {
       if (settled || killed !== undefined) return;
       killed = outcome;
-      killTree(child, platform, options.env);
-      settleTimer = setTimeout(() => {
+      void (async () => {
+        const pid = child.pid;
+        if (pid !== undefined) await options.killTree(pid).catch(() => undefined);
+        if (!closed) {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Already gone.
+          }
+        }
+        let settleTimer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          closedOnce,
+          new Promise<void>((resolveSettle) => {
+            settleTimer = setTimeout(resolveSettle, AUDIT_KILL_SETTLE_MS);
+          }),
+        ]);
+        clearTimeout(settleTimer);
         done(outcome);
-      }, AUDIT_KILL_SETTLE_MS);
-      settleTimer.unref();
+      })();
     };
     const onAbort = (): void => {
       kill(notRun(abortReason(input.signal), context));
@@ -301,20 +435,17 @@ function spawnAudit(options: SpawnAuditInput): Promise<AuditOutcome> {
       stdout.push(chunk);
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString('utf8')).slice(-STDERR_KEEP_BYTES);
+      keepStderr(stderrRedaction.push(stderrDecoder.write(chunk)));
     });
     child.on('error', (error) => {
-      if (killed !== undefined) {
-        done(killed);
-        return;
-      }
+      if (killed !== undefined) return;
       done(failed(cap(redact(`could not start ${packageManager}: ${error.message}`)), context));
     });
     child.on('close', (code) => {
-      if (killed !== undefined) {
-        done(killed);
-        return;
-      }
+      closed = true;
+      onClosed();
+      if (killed !== undefined) return;
+      keepStderr(stderrRedaction.push(stderrDecoder.end()) + stderrRedaction.end());
       const parsed = parseAuditOutput(packageManager, Buffer.concat(stdout).toString('utf8'));
       if (parsed.ok) {
         // `audit` exits non-zero when it finds advisories; a parsable report is a success.
@@ -326,7 +457,7 @@ function spawnAudit(options: SpawnAuditInput): Promise<AuditOutcome> {
         });
         return;
       }
-      const tail = stderrTail(stderr, redact).split('\n').join(' | ');
+      const tail = stderrTail(stderr);
       const exit = code === null ? 'was stopped' : `exited with code ${String(code)}`;
       const summary = redact(`${packageManager} audit ${exit}: ${parsed.message}`);
       done(failed(cap(tail === '' ? summary : `${summary} (${tail})`), context));
