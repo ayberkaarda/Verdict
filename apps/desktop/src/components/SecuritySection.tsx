@@ -13,6 +13,8 @@ import {
   auditShortState,
   filterRows,
   partialSecurity,
+  probesIncomplete,
+  securityMarkedPartial,
   penaltyLines,
   resolveSelection,
   securityCounts,
@@ -46,6 +48,7 @@ export function SecuritySection({
   load = { status: 'ready' },
   auditStatus,
   onConsent,
+  projectFolder,
 }: {
   run: RunState;
   /** Stored findings of the run, once loaded. */
@@ -56,6 +59,8 @@ export function SecuritySection({
   auditStatus?: AuditStatus | undefined;
   /** Opens the consent dialog for the run's project; absent when its folder is not identified. */
   onConsent?: (() => void) | undefined;
+  /** The run's own project folder, when this window knows it ("Authorise on the next run"). */
+  projectFolder?: string | undefined;
 }) {
   const rows = useMemo(
     () => securityRows(run.findings, stored, run.score),
@@ -95,12 +100,16 @@ export function SecuritySection({
 
   return (
     <div className="space-y-4" data-testid="security-section">
-      {probeView === null ? null : <ProbeSummaryCard run={run} view={probeView} />}
+      {probeView === null ? null : (
+        <ProbeSummaryCard view={probeView} projectFolder={projectFolder} />
+      )}
       <SecuritySummaryStrip
         state={state}
         penalty={securityPenalty(run.score)}
         counted={table?.pairs ?? null}
         partial={partialSecurity(run.score)}
+        markedPartial={securityMarkedPartial(run.score)}
+        probesIncomplete={probesIncomplete(run.score)}
         counts={complete ? counts : null}
         unverifiedNote={unverifiedReason(run)}
         scanner={scanner}

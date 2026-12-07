@@ -1,6 +1,5 @@
 import { type ReactNode, useId } from 'react';
 import { useNav } from '../app/nav';
-import type { RunState } from '../engine/run-state';
 import { ViewTransition } from '../motion/ViewTransition';
 import { clock } from '../ui/format';
 import {
@@ -51,23 +50,31 @@ function Cell({ children }: { children: ReactNode }) {
  * use against the shared cap, findings, the origins and how each was decided, and each probe's
  * status with its reason, all as recorded. History's run detail uses the same card.
  */
-export function ProbeSummaryCard({ run, view }: { run: RunState; view: ProbeCardView }) {
+export function ProbeSummaryCard({
+  view,
+  projectFolder,
+}: {
+  view: ProbeCardView;
+  /** The run's own project folder when this window knows it (never looked up by name). */
+  projectFolder?: string | undefined;
+}) {
   const titleId = useId();
   const openDashboardWith = useNav((state) => state.openDashboardWith);
   const authoriseNext = (origin: string) => {
-    openDashboardWith(nextRunPrefill(run, origin));
+    openDashboardWith(nextRunPrefill(origin, projectFolder));
   };
   const share = view.requests === null ? null : Math.min(1, view.requests / PROBE_REQUEST_CAP);
+  // The total is recorded with the probe summary; what counted needs the loaded findings and
+  // the scorer's breakdown, and stays open (never zero) until they are there.
+  const { total, counted: countedRows, unverified } = view.findings;
   const counted =
     view.phase === 'probing' || view.phase === 'waiting'
       ? 'so far, scored when the run ends'
-      : view.findings.total === 0
-        ? 'none reported'
-        : view.findings.counted === null
-          ? `${String(view.findings.unverified)} unverified`
-          : view.findings.unverified === 0 && view.findings.counted === view.findings.total
-            ? 'all kept and counted'
-            : `${String(view.findings.counted)} counted, ${String(view.findings.unverified)} unverified`;
+      : total === 0
+        ? 'none recorded'
+        : countedRows === null || unverified === null
+          ? 'counting loads with the findings'
+          : `${String(countedRows)} counted, ${String(unverified)} unverified`;
 
   return (
     <section

@@ -51,6 +51,8 @@ export function SecuritySummaryStrip({
   scanMs,
   audit,
   probeUnverified,
+  markedPartial = partial !== null,
+  probesIncomplete = false,
 }: {
   state: SecurityState;
   /** The scorer's penalty (or the stored sub-score's complement); null when n/a. */
@@ -72,6 +74,10 @@ export function SecuritySummaryStrip({
    * the scanner's own count; null while the findings load. Absent for runs without probes.
    */
   probeUnverified?: number | null | undefined;
+  /** The scorer's breakdown marks the sub-score partial, for any recorded reason. */
+  markedPartial?: boolean | undefined;
+  /** The breakdown records that probes did not finish. */
+  probesIncomplete?: boolean | undefined;
 }) {
   const scored = state.kind === 'scored' ? state.value : null;
   const band = scoreBand(scored);
@@ -107,7 +113,7 @@ export function SecuritySummaryStrip({
       <div className="min-w-0 px-4 py-3">
         <p className="flex items-center gap-2 text-small text-text-2">
           Security sub-score
-          {scored !== null && partial !== null ? (
+          {scored !== null && markedPartial ? (
             <span
               className="inline-flex h-[18px] items-center rounded-chip bg-warn/14 px-1.5 text-[11px] font-semibold text-warn"
               data-testid="security-partial"
@@ -136,6 +142,9 @@ export function SecuritySummaryStrip({
             />
           )}
         </div>
+        {scored === null || !probesIncomplete ? null : (
+          <p className="mt-1.5 text-small text-warn">Partial: probes did not finish</p>
+        )}
         {scored === null || partial === null ? null : (
           <p className="mt-1.5 text-small text-warn">{partialText(partial)}</p>
         )}

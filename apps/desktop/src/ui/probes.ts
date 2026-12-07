@@ -5,7 +5,6 @@ import type {
   ProbeOriginStatus,
   ProbeSummary,
   RunMode,
-  RunTarget,
   Severity,
 } from '../engine/run-events';
 import { type ProbeRequestEntry, type RunState, probesOf } from '../engine/run-state';
@@ -294,7 +293,11 @@ export interface ProbeCardView {
   /** The header chip's words: `Probing`, `Completed`, `Incomplete · deadline`, `Not run`. */
   chip: string;
   requests: number | null;
-  findings: { total: number; counted: number | null; unverified: number };
+  /**
+   * Probe findings: the total as the probe summary (or, live, the run's events) records it; how
+   * many counted and stayed unverified once the findings are loaded, else null (never zero).
+   */
+  findings: { total: number; counted: number | null; unverified: number | null };
   /** In-scope origins; null while the run has not decided them. */
   probed: number | null;
   probedNote: string;
@@ -346,7 +349,7 @@ const ORIGIN_NOTE: Readonly<Record<ProbeOriginStatus, string>> = {
   pre_authorised: 'Authorised for this run before it started.',
   answered: 'Authorised for this run while tests ran.',
   declined: 'Not this run. Nothing was sent to it.',
-  not_answered: 'Withdrawn when probing started. Not probed.',
+  not_answered: 'No answer recorded for this run. Not probed.',
   non_loopback: 'Never probed: not loopback.',
   not_in_origin_set: 'Not part of this run’s origins. Never probed.',
 };
@@ -355,9 +358,12 @@ function plural(count: number, one: string, many: string): string {
   return `${String(count)} ${count === 1 ? one : many}`;
 }
 
-/** Probe findings of the run's security rows, with what the scorer counted. */
-function findingCounts(rows: readonly SecurityRow[] | null): ProbeCardView['findings'] {
-  const probe = (rows ?? []).filter((row) => row.source === 'probe');
+/** Probe findings of the run's security rows, with what the scorer counted; null until loaded. */
+function findingCounts(rows: readonly SecurityRow[] | null): ProbeCardView['findings'] | null {
+  if (rows === null) {
+    return null;
+  }
+  const probe = rows.filter((row) => row.source === 'probe');
   let counted: number | null = 0;
   let unverified = 0;
   for (const row of probe) {
@@ -387,15 +393,12 @@ function phaseTime(run: RunState, nowRunMs: number): number | null {
   return null;
 }
 
-function findingsByProbe(rows: readonly SecurityRow[] | null): Map<ProbeId, number> {
-  const counts = new Map<ProbeId, number>();
-  for (const row of rows ?? []) {
-    const info = row.source === 'probe' ? probeOfRule(row.ruleId) : undefined;
-    if (info !== undefined) {
-      counts.set(info.id, (counts.get(info.id) ?? 0) + 1);
-    }
-  }
-  return counts;
+/** Rule-and-target pairs of probe rules the scorer counted; null without a recorded breakdown. */
+function probeCounted(run: RunState): number | null {
+  const counted = run.score?.breakdown?.security?.counted;
+  return counted === undefined
+    ? null
+    : counted.filter((entry) => entry.ruleId.startsWith('probe.')).length;
 }
 
 /**
@@ -413,16 +416,29 @@ export function probeCardView(
     return null;
   }
   const summary = probeSummaryOf(run);
-  const findings = findingCounts(rows);
+  const loaded = findingCounts(rows);
   const shareMs = modeInfo('deep').probeMs;
   const spentMs = phaseTime(run, nowRunMs);
   if (summary === undefined) {
     if (run.status !== 'running') {
       return null;
     }
-    return liveView(run, findings, spentMs, shareMs);
+    const live = new Set(
+      run.findings.filter((finding) => finding.source === 'probe').map((finding) => finding.id),
+    ).size;
+    return liveView(
+      run,
+      loaded ?? { total: live, counted: null, unverified: null },
+      spentMs,
+      shareMs,
+    );
   }
-  const perProbe = findingsByProbe(rows);
+  const recordedTotal = summary.probes.reduce((sum, probe) => sum + probe.findings, 0);
+  const findings = {
+    total: recordedTotal,
+    counted: loaded?.counted ?? null,
+    unverified: loaded?.unverified ?? null,
+  };
   const origins: ProbeOriginRow[] = summary.origins.map((decision) => ({
     origin: decision.origin,
     status: decision.status,
@@ -442,7 +458,7 @@ export function probeCardView(
       status: entry.status,
       reason: entry.reason === undefined ? null : REASON_TEXT[entry.reason],
       requests: entry.requests,
-      findings: entry.status === 'not_run' ? null : (perProbe.get(info.id) ?? entry.findings),
+      findings: entry.status === 'not_run' ? null : entry.findings,
     };
   });
   const scope = summary.origins.filter((decision) => IN_SCOPE.has(decision.status));
@@ -473,7 +489,7 @@ export function probeCardView(
     shareMs,
     origins,
     probes,
-    footer: footerOf(summary, origins),
+    footer: footerOf(summary, origins, probeCounted(run), run.score?.breakdown?.security?.partial),
     notAuthorised,
   };
 }
@@ -497,12 +513,17 @@ function otherOriginsNote(statuses: readonly ProbeOriginStatus[]): string {
     .join(', ');
 }
 
-function footerOf(summary: ProbeSummary, origins: readonly ProbeOriginRow[]): string {
+function footerOf(
+  summary: ProbeSummary,
+  origins: readonly ProbeOriginRow[],
+  counted: number | null,
+  partial: boolean | undefined,
+): string {
   const withdrawn = origins
     .filter((row) => row.status === 'not_answered')
     .map(
       (row) =>
-        `${row.tag === null ? '' : `${row.tag.split(' · ')[0] ?? ''} on `}${hostOfOrigin(row.origin)} was not probed because the question was still open when probing started.`,
+        `${row.tag === null ? '' : `${row.tag.split(' · ')[0] ?? ''} on `}${hostOfOrigin(row.origin)} was not probed: the run recorded no answer for it.`,
     );
   if (summary.status === 'completed') {
     return ['Every probe that ran finished within its request cap.', ...withdrawn].join(' ');
@@ -513,9 +534,15 @@ function footerOf(summary: ProbeSummary, origins: readonly ProbeOriginRow[]): st
         ? 'before every probe finished'
         : `(${REASON_TEXT[summary.reason]})`;
     return [
-      `Probing stopped ${why}. The findings already reported are kept and counted; the probes that did not finish mark security partial.`,
+      `Probing stopped ${why}. The findings already reported are kept.`,
+      counted === null
+        ? null
+        : `The score counts ${String(counted)} probe rule-and-target ${counted === 1 ? 'pair' : 'pairs'}.`,
+      partial === true ? 'Security is recorded as partial.' : null,
       ...withdrawn,
-    ].join(' ');
+    ]
+      .filter((part) => part !== null)
+      .join(' ');
   }
   const reason =
     summary.reason === undefined ? 'no reason was recorded' : REASON_TEXT[summary.reason];
@@ -596,17 +623,15 @@ export function countdownText(remainingMs: number): string {
   return `${String(Math.floor(seconds / 60))}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/** The dashboard prefill behind "Authorise on the next run". */
+/**
+ * The dashboard prefill behind "Authorise on the next run": always the clicked origin as the
+ * attach URL, and the run's own project folder when this window knows it.
+ */
 export function nextRunPrefill(
-  run: { target: RunTarget },
   origin: string,
-): { mode: 'deep'; attachUrl: string | null } {
-  const attach =
-    run.target.kind === 'attach' &&
-    URL.canParse(run.target.url) &&
-    new URL(run.target.url).origin === originKey(origin);
-  // A reused service of a managed run is asked again during the next Deep run of that project.
-  return { mode: 'deep', attachUrl: attach ? originKey(origin) : null };
+  projectFolder: string | undefined,
+): { mode: 'deep'; attachUrl: string; projectPath: string | null } {
+  return { mode: 'deep', attachUrl: originKey(origin), projectPath: projectFolder ?? null };
 }
 
 /** The Health panel's probe line of a Deep run; null when it has none to show. */
