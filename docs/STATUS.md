@@ -49,3 +49,6 @@ Phase 7 (Verdict's own end-to-end tests, installers, first-run provisioning, tru
 - One Windows database test timed out once in CI under load; keep the migration retry budget below the test timeout.
 - Phase 6 probes were verified only against `fixtures/probe-app` and its hardened twin.
 - Chromium ignored tested speculation-rule variants in subframes, `document.write` and cloned nodes; those variants were not patched.
+- Encoded echoes (base64, percent-encoded, case-changed or split) of the probe password or session cookies are not redacted and can reach `verdict.db`.
+- Listeners started by any process in the managed process tree count as owned by the run (by design).
+- Probe browser hops use a 30 s timeout, bounded only by the probe phase budget.
