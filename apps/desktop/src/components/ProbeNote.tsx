@@ -48,10 +48,7 @@ export function ProbeNote({
     case 'managed':
       tile = { Icon: CrosshairIcon, className: 'bg-accent/12 text-accent' };
       title = 'Probes run on the services this run starts';
-      body =
-        note.services.length === 0
-          ? 'The services this run starts from this trusted workspace are probed without asking. A service it finds already running and reuses is asked about during the run; tests do not wait for the answer.'
-          : `${joinNames(note.services)} ${note.services.length === 1 ? 'starts' : 'start'} from this trusted workspace, so Verdict probes ${note.services.length === 1 ? 'it' : 'them'} without asking. A service it finds already running and reuses is asked about during the run; tests do not wait for the answer.`;
+      body = `${note.services.length === 0 ? 'The services' : joinNames(note.services)} ${note.services.length === 1 ? 'starts' : 'start'} from this trusted workspace. The run probes a service it started without asking, unless the service forwards requests to another host; that one, and a service found already running, is asked about during the run. Tests do not wait for the answer, and the probe summary records each origin’s decision.`;
       facts = true;
       break;
     case 'attach':
@@ -118,7 +115,7 @@ export function ProbeNote({
 const WHO = [
   {
     who: 'Services this run starts',
-    when: 'trusted workspace, managed launch',
+    when: 'trusted workspace, managed launch; asked if it forwards to another host',
     answer: 'Not asked',
     tone: 'muted',
   },
