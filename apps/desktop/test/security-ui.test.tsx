@@ -25,7 +25,9 @@ import { createRunState } from '../src/engine/run-state';
 import {
   auditBlockState,
   filterRows,
-  penaltyBreakdown,
+  keptWeight,
+  partialSecurity,
+  penaltyLines,
   securityCounts,
   securityRows,
   securityState,
@@ -34,7 +36,18 @@ import {
 } from '../src/ui/security';
 
 const T0 = 1_700_000_000_000;
-const rows = () => securityRows([], DEMO_SECURITY_FINDINGS);
+/** The recorded Standard run (no audit consent): its score carries the scorer's breakdown. */
+const standardRun = () =>
+  replayDemoRun(
+    { runId: '40', startedAt: T0, mode: 'standard' },
+    demoRunEvents({
+      startedAt: T0,
+      mode: 'standard',
+      planner: true,
+      scanner: { audit: 'no_consent' },
+    }),
+  );
+const rows = () => securityRows([], DEMO_SECURITY_FINDINGS, standardRun().score);
 const rowById = (id: string) => {
   const row = rows().find((entry) => entry.id === id);
   if (row === undefined) throw new Error(`no row ${id}`);
@@ -42,10 +55,10 @@ const rowById = (id: string) => {
 };
 
 describe('security rows', () => {
-  it('counts deterministic and verified (≥ 0.80) findings, once per rule and target', () => {
+  it('takes what counted from the scorer breakdown, once per rule and target', () => {
     const list = rows();
     const counts = securityCounts(list);
-    expect(counts).toMatchObject({ total: 8, counted: 5, unverified: 2, rejected: 1 });
+    expect(counts).toMatchObject({ total: 8, open: 7, counted: 5, unverified: 2, rejected: 1 });
     expect(list.map((row) => row.severity)).toEqual([
       'critical',
       'high',
@@ -56,10 +69,9 @@ describe('security rows', () => {
       'low',
       'low',
     ]);
-    const { penalty, security, lines } = penaltyBreakdown(list);
-    expect(penalty).toBe(0.67);
-    expect(security).toBe(0.33);
-    expect(lines.map((line) => [line.severity, line.count])).toEqual([
+    const table = penaltyLines(standardRun().score);
+    expect(table?.penalty).toBe(0.67);
+    expect(table?.lines.map((line) => [line.severity, line.count])).toEqual([
       ['critical', 1],
       ['high', 1],
       ['medium', 1],
@@ -67,28 +79,29 @@ describe('security rows', () => {
     ]);
   });
 
-  it('keeps the scanner confidence of a verified finding and shows the verified one apart', () => {
+  it('shows the stored confidence once, without an invented scanner confidence', () => {
     const sql = rows().find((row) => row.id === 'sec-sql-search');
-    expect(sql).toMatchObject({ confidence: 0.74, verifiedConfidence: 0.91, counted: true });
+    expect(sql).toMatchObject({ confidence: 0.91, share: { kind: 'charged', penalty: 0.2 } });
     const rejected = rows().find((row) => row.id === 'sec-eval-template');
-    expect(rejected).toMatchObject({ confidence: 0.58, verifiedConfidence: 0.12, impact: 0 });
+    expect(rejected).toMatchObject({ confidence: 0.12, share: { kind: 'not_counted' } });
   });
 
-  it('does not count an LLM-verified finding below 0.80, and charges a repeated rule once', () => {
+  it('attributes nothing without a breakdown, and charges a repeated rule and target once', () => {
+    expect(
+      securityRows([], DEMO_SECURITY_FINDINGS).every((row) => row.share.kind === 'unknown'),
+    ).toBe(true);
+    expect(securityCounts(securityRows([], DEMO_SECURITY_FINDINGS)).counted).toBeNull();
     const sqlFinding = DEMO_SECURITY_FINDINGS.find((finding) => finding.id === 'sec-sql-search');
     if (sqlFinding === undefined) throw new Error('fixture');
     const base = securityEvent(sqlFinding);
-    const low: FindingSummary = { ...base, id: 'low', confidence: 0.79 };
-    const twice: FindingSummary = {
-      ...base,
-      id: 'twice',
-      confidence: 0.95,
-      verification: 'deterministic',
-    };
+    const twice: FindingSummary = { ...base, id: 'twice', verification: 'deterministic' };
     const again: FindingSummary = { ...twice, id: 'again' };
-    const list = securityRows([low, twice, again], undefined);
-    expect(list.find((row) => row.id === 'low')?.counted).toBe(false);
-    expect(list.filter((row) => row.impact > 0)).toHaveLength(1);
+    const low: FindingSummary = { ...base, id: 'low', confidence: 0.79 };
+    const score = standardRun().score;
+    const list = securityRows([twice, again, low], undefined, score);
+    expect(list.map((row) => row.share.kind)).toEqual(['charged', 'covered', 'covered']);
+    // A confirmed finding below 0.80 stays "LLM-verified", not "unverified".
+    expect(filterRows(list, { severity: 'all', state: 'unverified', query: '' })).toHaveLength(0);
   });
 
   it('leaves accessibility scanner findings out', () => {
@@ -104,10 +117,17 @@ describe('security rows', () => {
 
   it('filters by severity, verification state and rule, file or URL', () => {
     const list = rows();
-    expect(filterRows(list, { severity: 'high', state: 'any', query: '' })).toHaveLength(2);
+    expect(filterRows(list, { severity: 'high', state: 'open', query: '' })).toHaveLength(2);
     expect(filterRows(list, { severity: 'all', state: 'unverified', query: '' })).toHaveLength(2);
-    expect(filterRows(list, { severity: 'all', state: 'any', query: 'localhost' })).toHaveLength(3);
-    expect(filterRows(list, { severity: 'all', state: 'any', query: 'search.ts' })).toHaveLength(1);
+    expect(filterRows(list, { severity: 'all', state: 'open', query: 'localhost' })).toHaveLength(
+      3,
+    );
+    expect(filterRows(list, { severity: 'all', state: 'open', query: 'search.ts' })).toHaveLength(
+      1,
+    );
+    // Rejected findings are opt-in: hidden by the default filter, listed under Rejected.
+    expect(filterRows(list, { severity: 'all', state: 'open', query: '' })).toHaveLength(7);
+    expect(filterRows(list, { severity: 'all', state: 'rejected', query: '' })).toHaveLength(1);
   });
 
   it('splits a file target from its position and leaves URLs whole', () => {
@@ -149,12 +169,39 @@ describe('dependency audit block', () => {
     expect(state.action).toBeUndefined();
   });
 
-  it('says a failed audit timed out and names the command', () => {
+  it('words a failed audit from its recorded message only', () => {
     const state = auditBlockState(demoScannerSummary({ audit: 'failed' }), managed);
-    expect(state.title).toBe('Did not complete: registry.npmjs.org did not answer in time');
+    expect(state.title).toBe('Did not complete: the audit failed');
     expect(state.body).toBe(
       'pnpm audit --json exited with code 1 (ETIMEDOUT registry.npmjs.org). No result was used.',
     );
+  });
+
+  it('reports a not-run timeout or cancellation without inventing what happened', () => {
+    const base = demoScannerSummary({ audit: 'no_consent' });
+    const timeout = auditBlockState(
+      { ...base, audit: { status: 'not_run', reason: 'timeout' } },
+      managed,
+    );
+    expect(timeout).toMatchObject({ kind: 'not_run', title: 'Not run: the audit timed out' });
+    expect(timeout.body).not.toContain('registry');
+    const cancelled = auditBlockState(
+      { ...base, audit: { status: 'not_run', reason: 'cancelled' } },
+      managed,
+    );
+    expect(cancelled.body).not.toContain('before it started');
+  });
+
+  it('never calls missing advisories a clean result', () => {
+    const summary = demoScannerSummary({ audit: 'ran' });
+    const state = auditBlockState(summary, managed);
+    const render = (load: Parameters<typeof DependencyAuditBlock>[0]['load']) =>
+      renderToStaticMarkup(
+        <DependencyAuditBlock state={state} audit={summary.audit} advisories={[]} load={load} />,
+      );
+    expect(render({ status: 'loading' })).toContain('Loading the stored advisories');
+    expect(render({ status: 'error', message: 'gone' })).toContain('could not be read');
+    expect(render({ status: 'ready' })).not.toContain('No advisories above info level');
   });
 
   it('renders every not-run state with "never lowers the score" and the action only when asked', () => {
@@ -185,6 +232,8 @@ describe('dependency audit block', () => {
     expect(html).toContain('deps.advisory:GHSA-35jh-r3h4-6jhm');
     expect(html).toContain('4.17.21');
     expect(html).toContain('pnpm audit --json');
+    // Only run-time metadata: no lockfile or package count borrowed from today's status.
+    expect(html).not.toContain('packages from');
   });
 });
 
@@ -198,7 +247,7 @@ describe('security list and detail', () => {
         counts={securityCounts(list)}
         scope="SAST · dependency audit no consent"
         severity="all"
-        state="any"
+        state="open"
         query=""
         selectedId="sec-sql-search"
         onSeverity={() => undefined}
@@ -212,6 +261,15 @@ describe('security list and detail', () => {
     expect(html).toContain('aria-label="not counted"');
     expect(html).toMatch(/LLM-verified(<!-- -->)? 0\.91/);
     expect(html).toMatch(/Rejected(<!-- -->)? 0\.12/);
+  });
+
+  it('shows the recorded verifier observation and a single confidence', () => {
+    const sql = rowById('sec-sql-search');
+    const html = renderToStaticMarkup(<SecurityFindingDetail row={sql} />);
+    expect(html).toContain('Verifier (vulnerable)');
+    expect(html).toContain('Confidence after verification');
+    expect(html).not.toContain('Scanner confidence');
+    expect(html).not.toContain('0.74');
   });
 
   it('shows a code excerpt with the flagged line and a masked secret note', () => {
@@ -252,21 +310,68 @@ describe('security list and detail', () => {
 
 describe('health panel security', () => {
   it('scores a completed Standard scan with its penalty and notes', () => {
-    const run = replayDemoRun(
-      { runId: '40', startedAt: T0, mode: 'standard' },
-      demoRunEvents({
-        startedAt: T0,
-        mode: 'standard',
-        planner: true,
-        scanner: { audit: 'no_consent' },
-      }),
-    );
+    const run = standardRun();
     expect(run.score?.security).toBe(0.33);
     expect(run.summary?.scanner?.status).toBe('completed');
     const html = renderToStaticMarkup(<HealthPanel run={run} />);
     expect(html).toContain('Penalty 0.67 from 5 counted findings');
     expect(html).toContain('Not counted: 2 unverified, 1 rejected');
     expect(html).toContain('Dependency audit not run · no consent');
+  });
+
+  it('marks the security score partial when high findings could not be verified', () => {
+    const run = standardRun();
+    const partial = partialSecurity(run.score);
+    expect(partial).not.toBeNull();
+    const html = renderToStaticMarkup(<HealthPanel run={run} />);
+    expect(html).toContain('data-testid="security-partial"');
+    expect(html).toContain(`${String(partial)} high or critical`);
+    expect(html).toContain('could not be verified');
+    const withoutPartial = {
+      ...run,
+      score:
+        run.score?.breakdown?.security === undefined
+          ? null
+          : {
+              ...run.score,
+              breakdown: {
+                ...run.score.breakdown,
+                security: { ...run.score.breakdown.security, partial: false, unverifiedHigh: 0 },
+              },
+            },
+    };
+    expect(renderToStaticMarkup(<HealthPanel run={withoutPartial} />)).not.toContain(
+      'security-partial',
+    );
+  });
+
+  it('shows only the stored score and its complement for a score without a breakdown', () => {
+    const run = standardRun();
+    const legacy = {
+      ...run,
+      score:
+        run.score === null
+          ? null
+          : {
+              overall: run.score.overall,
+              functional: run.score.functional,
+              stability: run.score.stability,
+              a11y: run.score.a11y,
+              security: run.score.security,
+              notes: run.score.notes,
+            },
+    };
+    const html = renderToStaticMarkup(<HealthPanel run={legacy} />);
+    expect(html).toContain('Penalty 0.67');
+    expect(html).not.toContain('counted findings');
+    expect(weightSegments(legacy.score)).toBeNull();
+  });
+
+  it('waits for the stored findings before counting a reopened run', () => {
+    const run = { ...standardRun(), findings: [] };
+    const html = renderToStaticMarkup(<HealthPanel run={run} />);
+    expect(html).toContain('Penalty 0.67 from 5 counted findings');
+    expect(html).toContain('–');
   });
 
   it('is n/a with the reason when the scan did not complete, and never 100', () => {
@@ -282,8 +387,17 @@ describe('health panel security', () => {
     const state = securityState(run, T0, 4);
     expect(state).toMatchObject({ kind: 'na', warn: true });
     expect(state.kind === 'na' ? state.reason : '').toBe(
-      'Scanner did not complete: its 1:30 share of the budget ran out after 171 files',
+      'Scanner did not complete: the run’s time ran out after 171 files',
     );
+    const unexplained = {
+      ...run,
+      summary:
+        run.summary?.scanner === undefined
+          ? null
+          : { ...run.summary, scanner: { ...run.summary.scanner, reason: undefined } },
+    };
+    const silent = securityState(unexplained, T0, null);
+    expect(silent.kind === 'na' ? silent.reason : '').toContain('no reason was recorded');
   });
 
   it('shows scanning while SCANNING runs', () => {
@@ -305,7 +419,7 @@ describe('health panel security', () => {
     expect(securityState(run, T0 + startedAt + 500, 0).kind).toBe('scanning');
   });
 
-  it('keeps Quick at three weights and re-normalises an n/a security by 0.80', () => {
+  it('displays the weights the scorer recorded, never reconstructed from the mode', () => {
     const quick = createRunState({
       runId: '42',
       mode: 'quick',
@@ -316,24 +430,28 @@ describe('health panel security', () => {
       kind: 'na',
       reason: 'Not part of Quick mode',
     });
-    const score = {
-      overall: 0.8,
-      functional: 0.8,
-      stability: 0.9,
-      a11y: 0.9,
-      security: null,
-      notes: [],
-    };
-    expect(weightSegments('quick', score).map((segment) => segment.effective)).toEqual([
+    const quickRun = replayDemoRun(
+      { runId: '42', startedAt: T0 },
+      demoRunEvents({ startedAt: T0 }),
+    );
+    expect(weightSegments(quickRun.score)?.map((segment) => segment.effective)).toEqual([
+      0.5, 0.3, 0.2,
+    ]);
+    const incomplete = replayDemoRun(
+      { runId: '46', startedAt: T0, mode: 'standard' },
+      demoRunEvents({
+        startedAt: T0,
+        mode: 'standard',
+        scanner: { audit: 'no_consent', incomplete: true },
+      }),
+    );
+    expect(weightSegments(incomplete.score)?.map((segment) => segment.effective)).toEqual([
       0.5,
-      0.3,
-      0.2,
+      0.3125,
+      0.1875,
       null,
     ]);
-    const standard = weightSegments('standard', score).map((segment) =>
-      segment.effective === null ? null : Math.round(segment.effective * 100) / 100,
-    );
-    expect(standard).toEqual([0.5, 0.31, 0.19, null]);
+    expect(keptWeight(incomplete.score)).toBe(0.8);
   });
 });
 
@@ -350,7 +468,7 @@ describe('dependency audit consent', () => {
     const first = demo.status(DEMO_PROJECT_PATH);
     expect(auditVariant(first)).toBe('ask');
     expect(auditLine(first)).toEqual({ tone: 'muted', text: 'Off · nothing is sent' });
-    const granted = demo.grant(first);
+    const granted = demo.grant(DEMO_PROJECT_PATH, first);
     expect(granted.consented).toBe(true);
     expect(auditLine(granted).text).toBe('On · allowed for https://registry.npmjs.org');
     expect(demo.revoke(DEMO_PROJECT_PATH)).toBe(true);
@@ -366,7 +484,10 @@ describe('dependency audit consent', () => {
       ...moved,
       registry: { origin: 'https://registry.npmjs.org', source: 'default' as const },
     };
-    expect(demo.grant(stale).consented).toBe(false);
+    expect(demo.grant('D:\\work\\pocket-ledger', stale).consented).toBe(false);
+    // A selected folder that now resolves elsewhere records nothing either.
+    const shown = demo.status(DEMO_PROJECT_PATH);
+    expect(demo.grant('D:\\work\\northwind-copy', shown).consented).toBe(false);
   });
 
   it('refuses untrusted and unsupported folders', () => {
@@ -384,6 +505,7 @@ describe('dependency audit consent', () => {
       <AuditConsentDialog
         open
         prompt={{
+          requestId: 1,
           path: DEMO_PROJECT_PATH,
           projectName: 'northwind-shop',
           status,
@@ -400,6 +522,10 @@ describe('dependency audit consent', () => {
     expect(html).toMatch(/Allow audit via (<!-- -->)?registry\.npmjs\.org/);
     expect(html).toContain('Not now');
     expect(html).not.toContain('type="checkbox"');
+    // The engine's own disclosure (scoped registries included) and the canonical folder.
+    expect(html).toContain('data-testid="audit-consent-text"');
+    expect(html).toContain('Scoped registries (@scope:registry) are ignored');
+    expect(html).toContain(DEMO_PROJECT_PATH);
   });
 });
 
