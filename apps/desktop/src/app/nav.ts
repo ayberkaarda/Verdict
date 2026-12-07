@@ -2,6 +2,9 @@ import { create } from 'zustand';
 
 export type ViewName = 'dashboard' | 'run' | 'history' | 'settings' | 'test';
 
+/** The sections of a finished run in RunView. */
+export type RunTab = 'overview' | 'tests' | 'findings' | 'security' | 'log';
+
 /**
  * A test result opened in TestDetail, and where Back returns to. A finding owned by a page (a
  * visual change) has no result: it opens by `findingId` with `resultId` null.
@@ -28,6 +31,9 @@ interface NavState {
   projectPath: string | null;
   /** The result shown in TestDetail. */
   test: TestTarget | null;
+  /** The section a finished run shows; kept while TestDetail is open, so Back returns to it. */
+  runTab: RunTab;
+  setRunTab: (tab: RunTab) => void;
   go: (view: ViewName) => void;
   openHistoryRun: (runId: string) => void;
   selectProject: (path: string) => void;
@@ -42,11 +48,20 @@ export const useNav = create<NavState>()((set) => ({
   historyRunId: null,
   projectPath: null,
   test: null,
+  runTab: 'overview',
+  setRunTab(tab) {
+    set({ runTab: tab });
+  },
   go(view) {
     set({ view, historyRunId: null, test: null });
   },
   openHistoryRun(runId) {
-    set({ view: 'run', historyRunId: runId, test: null });
+    set((state) => ({
+      view: 'run',
+      historyRunId: runId,
+      test: null,
+      runTab: state.historyRunId === runId ? state.runTab : 'overview',
+    }));
   },
   selectProject(path) {
     set({ projectPath: path });
