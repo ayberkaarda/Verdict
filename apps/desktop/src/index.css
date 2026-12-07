@@ -561,3 +561,66 @@
     }
   }
 }
+
+@layer components {
+  /* Score and weight bars grow from the left on first show (DESIGN.md "Motion used in Phase 5"). */
+  .bar-grow {
+    animation: bar-grow 480ms var(--ease-out) backwards;
+  }
+  /* Security finding rows: one button per row, press scale and colour-only hover. */
+  .security-row {
+    cursor: pointer;
+    transition:
+      transform var(--duration-press) var(--ease-out),
+      background-color var(--duration-hover) ease;
+  }
+  .security-row:active {
+    transform: scale(var(--motion-press-scale));
+  }
+  /* The dependency audit switch: colour on the track, transform on the knob. */
+  .switch {
+    cursor: pointer;
+    transition:
+      background-color var(--duration-state) ease,
+      border-color var(--duration-state) ease;
+  }
+  .switch-knob {
+    transition: transform var(--duration-state) var(--ease-out);
+  }
+  .switch[aria-checked='true'] .switch-knob {
+    transform: translateX(16px);
+  }
+  .switch:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .security-row:hover:not([aria-pressed='true']) {
+      background-color: var(--color-bg-2);
+    }
+  }
+}
+
+@keyframes bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-grow {
+    animation: none;
+  }
+  .security-row {
+    transition:
+      opacity var(--duration-press) ease,
+      background-color var(--duration-hover) ease;
+  }
+  .security-row:active {
+    transform: none;
+    opacity: 0.85;
+  }
+  .switch-knob {
+    transition: none;
+  }
+}
