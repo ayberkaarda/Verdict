@@ -7,6 +7,7 @@
 import type { AuditSummary, ScannerSummary } from '../engine/audit-types';
 import type { FindingSummary } from '../engine/run-events';
 import type { SecurityFindingInfo } from '../ui/security';
+import { DEMO_PROBE_FINDINGS } from './demo-probes';
 
 const WEB = 'http://localhost:5173';
 
@@ -326,7 +327,10 @@ export const DEMO_ADVISORIES: readonly SecurityFindingInfo[] = [
 ];
 
 const ALL = new Map(
-  [...DEMO_SECURITY_FINDINGS, ...DEMO_ADVISORIES].map((finding) => [finding.id, finding]),
+  [...DEMO_SECURITY_FINDINGS, ...DEMO_ADVISORIES, ...DEMO_PROBE_FINDINGS].map((finding) => [
+    finding.id,
+    finding,
+  ]),
 );
 
 /** The stored finding behind a demo security finding id. */

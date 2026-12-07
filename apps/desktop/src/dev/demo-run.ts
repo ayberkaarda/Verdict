@@ -27,6 +27,15 @@ import {
   securityEvent,
 } from './demo-security';
 import {
+  DEMO_REUSED_ADMIN,
+  type DemoProbeKind,
+  demoAdminRequest,
+  demoAsksAdmin,
+  demoProbeFindings,
+  demoProbeSummary,
+  probeEvent,
+} from './demo-probes';
+import {
   type DemoScoreInput,
   demoScorePage,
   demoSecurityInput,
@@ -101,6 +110,11 @@ export interface DemoVariant {
    * dependency audit) and the score gains its security sub-score.
    */
   scanner?: DemoScanner | undefined;
+  /**
+   * Deep with a scanner: PROBING runs after SCANNING and the run records a probe summary. Absent
+   * means a Deep run recorded before probes existed.
+   */
+  probes?: DemoProbeKind | undefined;
 }
 
 /** The demo's visual findings, owned by pages (SPEC §9.5). */
@@ -299,6 +313,7 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   const planner = variant.planner === true;
   const adaptive = variant.adaptive === true;
   const scanner = variant.mode === 'quick' ? undefined : variant.scanner;
+  const probes = variant.mode === 'deep' && scanner !== undefined ? variant.probes : undefined;
   // Until SCANNING completes, a Standard or Deep score has security n/a (four weights).
   const pending = scanner === undefined ? undefined : demoSecurityInput([], false);
   const skipped = (
@@ -376,6 +391,15 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       level: 'warn',
       message: `the OpenAPI operations of ${API} need approval before any is called (${String(DEMO_OPENAPI_CHECKLIST.filter((entry) => entry.ineligible === null).length)} testable GET operation(s))`,
       openapiApproval: { origin: API, checklist: [...DEMO_OPENAPI_CHECKLIST] },
+    });
+  }
+  if (probes !== undefined && demoAsksAdmin(probes)) {
+    // A service already running on its port: reused, so the run asks before probing it.
+    at(10_400, {
+      type: 'service_status',
+      service: 'admin',
+      status: 'reused',
+      url: DEMO_REUSED_ADMIN,
     });
   }
   at(12_600, { type: 'service_status', service: 'web', status: 'up', url: WEB });
@@ -603,7 +627,8 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
   const runDone = Math.max(lastEnd, crawlDone) + 300;
   at(runDone, { type: 'phase', phase: 'running', status: 'done', elapsedMs: runDone });
   const checkedAt = adaptive ? adaptiveRounds(at, finished, runDone, planner) : runDone;
-  const finalScore = (): HealthScore | null =>
+  const probeStatus = probes === undefined ? undefined : demoProbeSummary(probes).status;
+  const scanScore = (): HealthScore | null =>
     recordedDemoScore(
       demoScoreInput(
         finished,
@@ -614,6 +639,21 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
       ),
       true,
     );
+  const finalScore = (): HealthScore | null =>
+    probes === undefined || scanner === undefined
+      ? scanScore()
+      : recordedDemoScore(
+          demoScoreInput(
+            finished,
+            pageStats,
+            demoSecurityInput(
+              [...demoScanFindings(scanner), ...demoProbeFindings(probes)],
+              scanner.incomplete !== true,
+              probeStatus,
+            ),
+          ),
+          true,
+        );
   const visual = variant.visual === true;
   if (visual) {
     at(checkedAt + 1200, {
@@ -627,8 +667,11 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
     }
   }
   const scannedFrom = visual ? checkedAt + 1300 : checkedAt;
+  const scannedAt =
+    scanner === undefined ? scannedFrom : scan(at, findings, scannedFrom, scanner, scanScore);
   const reportAt =
-    scanner === undefined ? scannedFrom : scan(at, findings, scannedFrom, scanner, finalScore);
+    probes === undefined ? scannedAt : probe(at, findings, scannedAt, probes, finalScore);
+  const stopped = probes === 'deadline';
   at(reportAt, { type: 'phase', phase: 'reporting', status: 'started', elapsedMs: reportAt });
   at(reportAt + 1800, {
     type: 'phase',
@@ -641,16 +684,17 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
     finished.filter((test) => test.status === status).length;
   at(reportAt + 1900, {
     type: 'run_finished',
-    partial: false,
+    partial: stopped,
     summary: summary(
       {
         startedAt,
         durationMs: reportAt + 1900,
-        partial: false,
+        partial: stopped,
         target: variant.target,
         mode: variant.mode,
       },
       {
+        ...(stopped ? { partialReason: 'deadline' as const } : {}),
         pages,
         tests: {
           total: finished.length,
@@ -662,7 +706,12 @@ export function demoRunEvents(variant: DemoVariant = {}): TimedEvent[] {
         },
         score: finalScore(),
         findings: findings.map((entry) => entry.finding),
-        scanner: scanner === undefined ? QUICK_SCANNER : demoScannerSummary(scanner),
+        scanner:
+          scanner === undefined
+            ? QUICK_SCANNER
+            : probes === undefined
+              ? demoScannerSummary(scanner)
+              : { ...demoScannerSummary(scanner), probes: demoProbeSummary(probes) },
         ...(visual
           ? { visual: { checked: 4, baselinesCreated: 1, changed: 2, notCaptured: 0 } }
           : {}),
@@ -815,6 +864,71 @@ function scan(
   return done + 100;
 }
 
+/** How long PROBING runs in the demo (the real share is 1:30). */
+const DEMO_PROBE_STEP_MS = 1400;
+
+/**
+ * PROBING of a Deep run (SPEC §9.7): after SCANNING, the probes run one request at a time against
+ * the origins in scope and report findings as they find them. The managed run's question for the
+ * reused admin service is sent while tests run and withdrawn 2 s after PROBING starts. A run
+ * without an authorised origin skips the phase. Returns when the report starts.
+ */
+function probe(
+  at: (atMs: number, event: RunEvent) => void,
+  findings: { atMs: number; finding: FindingSummary }[],
+  start: number,
+  kind: DemoProbeKind,
+  score: () => HealthScore | null,
+): number {
+  const summary = demoProbeSummary(kind);
+  if (demoAsksAdmin(kind)) {
+    const askedAt = 10_500;
+    at(askedAt, {
+      type: 'log',
+      level: 'warn',
+      message: `security probes need authorisation for ${DEMO_REUSED_ADMIN} (reused service admin)`,
+      probeAuthorisation: demoAdminRequest(start - askedAt),
+    });
+  }
+  if (summary.status === 'not_run') {
+    at(start, { type: 'phase', phase: 'probing', status: 'skipped', elapsedMs: start });
+    at(start + 50, {
+      type: 'log',
+      level: 'warn',
+      message: `security probes not run: no origin was authorised (${summary.origins[0]?.origin ?? ''})`,
+    });
+    return start + 100;
+  }
+  at(start, { type: 'phase', phase: 'probing', status: 'started', elapsedMs: start });
+  at(start + 200, {
+    type: 'log',
+    level: 'info',
+    message: `probing · ${String(summary.origins.filter((origin) => origin.status === 'managed' || origin.status === 'pre_authorised' || origin.status === 'answered').length)} origin(s) in scope, at most 150 requests`,
+  });
+  const reported = demoProbeFindings(kind);
+  reported.forEach((info, index) => {
+    const atMs = start + 1200 + index * DEMO_PROBE_STEP_MS;
+    const finding = probeEvent(info);
+    at(atMs, { type: 'finding', finding });
+    findings.push({ atMs, finding });
+  });
+  const done = start + 1200 + 6 * DEMO_PROBE_STEP_MS;
+  if (summary.status === 'incomplete') {
+    at(done - 300, {
+      type: 'log',
+      level: 'warn',
+      message:
+        'probing stopped at the run deadline: session after logout incomplete, login rate limit not run',
+    });
+  }
+  at(done, { type: 'phase', phase: 'probing', status: 'done', elapsedMs: done });
+  const final = score();
+  if (final !== null) {
+    at(done + 1, { type: 'score_updated', score: final });
+  }
+  return done + 100;
+}
+
 /**
  * ANALYZING and the adaptive rounds of a Standard run after the first RUNNING (SPEC §4.7):
  * round 1 adds six specs (one duplicate and one off-run page dropped), round 2 adds three, then
@@ -954,7 +1068,12 @@ const PASSING_GENERATED = {
 export function demoHistoryRuns(now: number, latest = true): RunState[] {
   const replay = (runId: string, startedAt: number, variant: DemoVariant = {}) =>
     replayDemoRun(
-      { runId, startedAt, mode: variant.mode ?? 'quick' },
+      {
+        runId,
+        startedAt,
+        mode: variant.mode ?? 'quick',
+        ...(variant.target === undefined ? {} : { target: variant.target }),
+      },
       demoRunEvents({ ...variant, startedAt }),
     );
   const runs = [
@@ -985,9 +1104,31 @@ export function demoHistoryRuns(now: number, latest = true): RunState[] {
       fixed: ['page_error', 'server_error', 'not_found'],
       outcomes: PASSING_GENERATED,
       scanner: { audit: 'ran' },
+      probes: 'managed',
     }),
     replay('36', now - 3 * DAY - 1 * HOUR, { fixed: ['page_error', 'server_error', 'not_found'] }),
     replay('35', now - 3 * DAY - 9 * HOUR, { apiFails: true }),
+    // Deep runs of Phase 6: stopped at the deadline while probing, and an attach run whose
+    // probe question was not answered.
+    replay('34', now - 4 * DAY - 2 * HOUR, {
+      planner: true,
+      mode: 'deep',
+      adaptive: true,
+      fixed: ['page_error', 'not_found'],
+      outcomes: PASSING_GENERATED,
+      scanner: { audit: 'ran' },
+      probes: 'deadline',
+    }),
+    replay('33', now - 4 * DAY - 6 * HOUR, {
+      planner: true,
+      mode: 'deep',
+      adaptive: true,
+      fixed: ['page_error', 'server_error', 'not_found'],
+      outcomes: PASSING_GENERATED,
+      target: { kind: 'attach', url: 'http://localhost:5173' },
+      scanner: { audit: 'attach' },
+      probes: 'not_authorised',
+    }),
   ];
   return latest
     ? [replay('42', now - 28 * 60_000, { planner: true, visual: true }), ...runs]

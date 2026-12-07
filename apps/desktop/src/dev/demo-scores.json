@@ -6873,6 +6873,6896 @@
           }
         }
       }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "completed"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.auth.session-after-logout",
+              "target": "http://localhost:5173/logout",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.auth.no-rate-limit",
+              "target": "http://localhost:5173/login",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5767,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": 0,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 1,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.auth.session-after-logout",
+                "target": "http://localhost:5173/logout",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.auth.no-rate-limit",
+                "target": "http://localhost:5173/login",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "not_run"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5907,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": 0.07,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.93,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "incomplete"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5767,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": 0,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 1,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": true
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "completed"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.auth.session-after-logout",
+              "target": "http://localhost:5173/logout",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.auth.no-rate-limit",
+              "target": "http://localhost:5173/login",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5767,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": 0,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 1,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.auth.session-after-logout",
+                "target": "http://localhost:5173/logout",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.auth.no-rate-limit",
+                "target": "http://localhost:5173/login",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "not_run"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.6427,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": 0.33,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.67,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "incomplete"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5827,
+        "functional": 0.5,
+        "stability": 0.9667,
+        "a11y": 0.9,
+        "security": 0.03,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.97,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": true
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "completed"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.auth.session-after-logout",
+              "target": "http://localhost:5173/logout",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.auth.no-rate-limit",
+              "target": "http://localhost:5173/login",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5744,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": 0,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 1,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.auth.session-after-logout",
+                "target": "http://localhost:5173/logout",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.auth.no-rate-limit",
+                "target": "http://localhost:5173/login",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "not_run"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5884,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": 0.07,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.93,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "incomplete"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5744,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": 0,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 1,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": true
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "completed"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.auth.session-after-logout",
+              "target": "http://localhost:5173/logout",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.auth.no-rate-limit",
+              "target": "http://localhost:5173/login",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5744,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": 0,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 1,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.auth.session-after-logout",
+                "target": "http://localhost:5173/logout",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.auth.no-rate-limit",
+                "target": "http://localhost:5173/login",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "not_run"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.6404,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": 0.33,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.67,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "flaky"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": true,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "incomplete"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.5804,
+        "functional": 0.5,
+        "stability": 0.9574,
+        "a11y": 0.9,
+        "security": 0.03,
+        "notes": ["Functional score is capped at 0.5 because a p0 test failed or timed out."],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.97,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": true
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "completed"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.auth.session-after-logout",
+              "target": "http://localhost:5173/logout",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.auth.no-rate-limit",
+              "target": "http://localhost:5173/login",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.785,
+        "functional": 1,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": 0,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 1,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.auth.session-after-logout",
+                "target": "http://localhost:5173/logout",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.auth.no-rate-limit",
+                "target": "http://localhost:5173/login",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": false
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.7751,
+        "functional": 0.9403,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": 0.07,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.93,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "incomplete"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+              "target": "lodash",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+              "target": "semver",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+              "target": "cookie",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.errors.stack-trace",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.xss.reflected",
+              "target": "http://localhost:5173/search",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "probe.redirect.open",
+              "target": "http://localhost:5173/go",
+              "verification": "deterministic"
+            },
+            {
+              "source": "probe",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "probe.idor.id-manipulation",
+              "target": "http://localhost:5173/api/orders/{id}",
+              "verification": "unverified"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.7611,
+        "functional": 0.9403,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": 0,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 1,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-35jh-r3h4-6jhm",
+                "target": "lodash",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-c2qf-rxjj-qqgw",
+                "target": "semver",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "deps.advisory:GHSA-pxg6-pf52-xh8x",
+                "target": "cookie",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "probe.errors.stack-trace",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "probe.xss.reflected",
+                "target": "http://localhost:5173/search",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "probe.redirect.open",
+                "target": "http://localhost:5173/go",
+                "severity": "medium",
+                "penalty": 0.05
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 2,
+            "probesIncomplete": true
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.8391,
+        "functional": 0.9701,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": 0.33,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.67,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1
+          }
+        }
+      }
+    },
+    {
+      "input": {
+        "tests": [
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p0",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "failed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p1",
+            "status": "passed"
+          },
+          {
+            "priority": "p2",
+            "status": "passed"
+          }
+        ],
+        "pages": [
+          {
+            "id": "page-0",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-1",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-2",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-3",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": [
+              {
+                "ruleId": "serious-0",
+                "impact": "serious"
+              }
+            ]
+          },
+          {
+            "id": "page-4",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-5",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-6",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-7",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-8",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-9",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-10",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-11",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-12",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-13",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          },
+          {
+            "id": "page-14",
+            "pageError": false,
+            "axeStatus": "ok",
+            "axeViolations": []
+          }
+        ],
+        "security": {
+          "completed": true,
+          "probes": {
+            "status": "not_run"
+          },
+          "findings": [
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "critical",
+              "ruleId": "secrets.provider-token",
+              "target": "apps/api/src/payments/stripe.ts",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "sql.string-concat",
+              "target": "apps/api/src/orders/search.ts",
+              "verification": {
+                "kind": "llm",
+                "confidence": 0.91
+              }
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "high",
+              "ruleId": "exec.child-process-non-literal",
+              "target": "apps/api/src/admin/export.ts",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "headers.missing-csp",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "xss.dangerously-set-inner-html",
+              "target": "apps/web/src/components/ProductDescription.tsx",
+              "verification": "unverified"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "medium",
+              "ruleId": "code.eval-non-literal",
+              "target": "apps/web/src/lib/template.ts",
+              "verification": "rejected"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-x-content-type-options",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            },
+            {
+              "source": "scanner",
+              "category": "security",
+              "severity": "low",
+              "ruleId": "headers.missing-referrer-policy",
+              "target": "http://localhost:5173/",
+              "verification": "deterministic"
+            }
+          ]
+        }
+      },
+      "score": {
+        "overall": 0.8391,
+        "functional": 0.9701,
+        "stability": 1,
+        "a11y": 0.9,
+        "security": 0.33,
+        "notes": [],
+        "breakdown": {
+          "baseWeights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "weights": {
+            "functional": 0.4,
+            "stability": 0.25,
+            "a11y": 0.15,
+            "security": 0.2
+          },
+          "security": {
+            "completed": true,
+            "penalty": 0.67,
+            "counted": [
+              {
+                "ruleId": "secrets.provider-token",
+                "target": "apps/api/src/payments/stripe.ts",
+                "severity": "critical",
+                "penalty": 0.4
+              },
+              {
+                "ruleId": "sql.string-concat",
+                "target": "apps/api/src/orders/search.ts",
+                "severity": "high",
+                "penalty": 0.2
+              },
+              {
+                "ruleId": "headers.missing-csp",
+                "target": "http://localhost:5173/",
+                "severity": "medium",
+                "penalty": 0.05
+              },
+              {
+                "ruleId": "headers.missing-x-content-type-options",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              },
+              {
+                "ruleId": "headers.missing-referrer-policy",
+                "target": "http://localhost:5173/",
+                "severity": "low",
+                "penalty": 0.01
+              }
+            ],
+            "partial": true,
+            "unverifiedHigh": 1,
+            "probesIncomplete": false
+          }
+        }
+      }
     }
   ]
 }

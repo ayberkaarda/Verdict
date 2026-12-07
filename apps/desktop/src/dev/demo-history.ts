@@ -31,6 +31,7 @@ import type { RunState, TestRow } from '../engine/run-state';
 import type { RunStoreState } from '../engine/run-store';
 import { listItemFromRunState } from '../ui/history-view';
 import { DEMO_SPEC, demoResultId } from './demo-run';
+import { DEMO_PROBE_EXCHANGES } from './demo-probes';
 import { demoSecurityInfo } from './demo-security';
 import {
   CHECKOUT_OUTLINES,
@@ -1239,6 +1240,25 @@ export function createDemoHistoryBackend(
       return reply(found === undefined ? null : bundleOf(found.run, found.row));
     },
     async readEvidence(runId, evidenceId) {
+      // A probe finding's recorded exchange: only from a run that reported the finding.
+      const probeExchange = DEMO_PROBE_EXCHANGES[evidenceId];
+      if (probeExchange !== undefined) {
+        const findingId = evidenceId.split(':')[1] ?? '';
+        if (!(runOf(runId)?.findings.some((finding) => finding.id === findingId) ?? false)) {
+          return reply<EvidenceReadResult>({
+            ok: false,
+            code: 'not_found',
+            message: 'No such evidence in this run.',
+          });
+        }
+        const text = JSON.stringify(probeExchange);
+        return reply<EvidenceReadResult>({
+          ok: true,
+          evidenceId,
+          kind: 'http_response',
+          content: { type: 'text', text, truncated: false, bytes: text.length },
+        });
+      }
       const [resultId, key] = evidenceId.split('--');
       const found = resultId === undefined ? undefined : findRow(resultId);
       if (found?.run.runId !== runId || key === undefined) {

@@ -15,6 +15,12 @@ import {
   demoTrustStatus,
   type TimedEvent,
 } from './demo-run';
+import {
+  DEMO_REUSED_ADMIN,
+  type DemoProbeKind,
+  demoProbeKindFor,
+  demoProbeSummary,
+} from './demo-probes';
 import type { DemoAuditKind, DemoScanner } from './demo-security';
 
 /** Like the engine: an attach URL is shown without credentials, query or fragment. */
@@ -67,6 +73,12 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
   const started = new Map<string, number>();
   const targets = new Map<string, RunTarget>();
   const modes = new Map<string, RunMode>();
+  // Probe questions of the runs this backend plays: when PROBING starts (wall clock), and the
+  // answers given, by origin. Like the engine, an answer after PROBING + 2 s is refused.
+  const probing = new Map<
+    string,
+    { kind: DemoProbeKind; startsAt: number | null; answers: Map<string, boolean> }
+  >();
   let nextRun = options.firstRunId ?? 42;
   const audit = createDemoAudit({
     isTrusted: (path) => trusted.has(path),
@@ -84,6 +96,30 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       return 'ran';
     }
     return status.consent === null ? (options.audit ?? 'no_consent') : 'registry_changed';
+  };
+
+  // The recorded summary says the reused admin service was not answered; an accepted answer
+  // changes that origin's status only (it adds no request or finding).
+  const withAnswers = (runId: string, event: RunEventEnvelope['event']) => {
+    const state = probing.get(runId);
+    if (event.type !== 'run_finished' || state === undefined) {
+      return event;
+    }
+    const scanner = event.summary.scanner;
+    const answer = state.answers.get(DEMO_REUSED_ADMIN);
+    if (scanner?.probes === undefined || answer === undefined || state.kind !== 'managed') {
+      return event;
+    }
+    return {
+      ...event,
+      summary: {
+        ...event.summary,
+        scanner: {
+          ...scanner,
+          probes: demoProbeSummary(state.kind, answer ? 'answered' : 'declined'),
+        },
+      },
+    };
   };
 
   const emit = (envelope: RunEventEnvelope) => {
@@ -115,7 +151,9 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       const runId = String(nextRun);
       nextRun += 1;
       const startedAt = Date.now();
-      const pending = demoRunEvents({
+      const probes =
+        params.mode === 'deep' ? demoProbeKindFor(params.target, params.probeOrigins) : undefined;
+      const events = demoRunEvents({
         startedAt,
         target: displayTarget(params.target),
         planner: options.planner?.() ?? false,
@@ -124,9 +162,22 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
         openapi: params.target.kind === 'attach',
         visual: true,
         scanner: demoScannerFor(params.mode, params.target, auditKindOf(params.target)),
-      }).map(({ atMs, event }) =>
+        probes,
+      });
+      if (probes !== undefined) {
+        const start = events.find(
+          ({ event }) =>
+            event.type === 'phase' && event.phase === 'probing' && event.status === 'started',
+        );
+        probing.set(runId, {
+          kind: probes,
+          startsAt: start === undefined ? null : startedAt + start.atMs / speed,
+          answers: new Map(),
+        });
+      }
+      const pending = events.map(({ atMs, event }) =>
         setTimeout(() => {
-          emit({ runId, event: bindDemoEvent(event, runId) });
+          emit({ runId, event: withAnswers(runId, bindDemoEvent(event, runId)) });
         }, atMs / speed),
       );
       timers.set(runId, pending);
@@ -188,6 +239,36 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       }, 250);
       return Promise.resolve(true);
     },
+    answerProbeAuthorisation(runId, origin, authorise) {
+      const state = probing.get(runId);
+      const late =
+        state?.startsAt !== null &&
+        state !== undefined &&
+        Date.now() > state.startsAt + 2000 / speed;
+      if (
+        state === undefined ||
+        origin !== DEMO_REUSED_ADMIN ||
+        state.answers.has(origin) ||
+        !timers.has(runId) ||
+        late
+      ) {
+        return Promise.resolve(false);
+      }
+      state.answers.set(origin, authorise);
+      setTimeout(() => {
+        emit({
+          runId,
+          event: {
+            type: 'log',
+            level: 'info',
+            message: authorise
+              ? `security probes authorised for ${origin} in this run`
+              : `security probes declined for ${origin} in this run`,
+          },
+        });
+      }, 150);
+      return Promise.resolve(true);
+    },
     auditStatus(path) {
       return Promise.resolve(audit.status(path));
     },
@@ -226,16 +307,32 @@ export function playDemoRunFrom(
     audit?: DemoAuditKind;
     /** The scan runs out of its share of the budget. */
     incompleteScan?: boolean;
+    /** Deep: how PROBING ends (managed by default; attach kinds attach to the web app). */
+    probes?: DemoProbeKind;
   } = {},
 ): () => void {
   const startedAt = Date.now() - offsetMs;
   const runId = '42';
   const mode = variant.mode ?? 'quick';
-  const target: RunTarget =
-    variant.openapi === true
-      ? { kind: 'attach', url: 'http://localhost:5173', projectPath: DEMO_PROJECT_PATH }
-      : { kind: 'managed', projectPath: DEMO_PROJECT_PATH };
-  store.getState().begin({ runId, mode, target, startedAt });
+  const probes =
+    mode === 'deep'
+      ? (variant.probes ?? (variant.openapi === true ? 'not_authorised' : 'managed'))
+      : undefined;
+  const attach =
+    variant.openapi === true ||
+    probes === 'attach_authorised' ||
+    probes === 'not_authorised' ||
+    probes === 'declined';
+  const target: RunTarget = attach
+    ? { kind: 'attach', url: 'http://localhost:5173', projectPath: DEMO_PROJECT_PATH }
+    : { kind: 'managed', projectPath: DEMO_PROJECT_PATH };
+  store.getState().begin({
+    runId,
+    mode,
+    target,
+    startedAt,
+    ...(probes === 'attach_authorised' ? { probeOrigins: ['http://localhost:5173'] } : {}),
+  });
   const timers: ReturnType<typeof setTimeout>[] = [];
   const events =
     variant.events ??
@@ -248,6 +345,7 @@ export function playDemoRunFrom(
       openapi: variant.openapi === true,
       visual: true,
       scanner: demoScannerFor(mode, target, variant.audit, variant.incompleteScan === true),
+      probes,
     });
   for (const { atMs, event } of events) {
     const bound = bindDemoEvent(event, runId);
