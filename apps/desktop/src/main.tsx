@@ -5,7 +5,10 @@ import { type RunBackend, createEngineBackend, inDesktopShell } from './engine/r
 import { type HistoryBackend, createEngineHistoryBackend } from './engine/history-backend';
 import { createEngineProvidersBackend } from './engine/providers-backend';
 import { createProvidersStore, installProvidersStore } from './engine/providers-store';
+import { createProvisioningStore, installProvisioningStore } from './engine/provisioning-store';
 import { createRunStore, installRunStore } from './engine/run-store';
+import { createEngineSystemBackend, installSystemBackend } from './engine/system-backend';
+import { createShareStore, installShareStore } from './ui/share';
 import './index.css';
 
 async function boot(): Promise<{ run: RunBackend; history: HistoryBackend }> {
@@ -17,6 +20,10 @@ async function boot(): Promise<{ run: RunBackend; history: HistoryBackend }> {
   }
   installRunStore(createRunStore({ storage: window.localStorage }));
   installProvidersStore(createProvidersStore(createEngineProvidersBackend()));
+  const system = createEngineSystemBackend();
+  installSystemBackend(system);
+  installProvisioningStore(createProvisioningStore(system, { storage: window.localStorage }));
+  installShareStore(createShareStore(() => system, { storage: window.localStorage }));
   return { run: createEngineBackend(), history: createEngineHistoryBackend() };
 }
 
