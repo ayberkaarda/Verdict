@@ -7,6 +7,7 @@ import {
   VERIFY_THRESHOLD,
   fixed2,
   impactText,
+  verifierObservation,
 } from '../ui/security';
 import { SEVERITY_TEXT } from '../ui/status-style';
 import { CheckIcon, CodeIcon, CopyIcon, GlobeIcon, LockIcon, PackageIcon } from './icons';
@@ -179,33 +180,60 @@ function verificationMeta(row: SecurityRow): string {
     case 'deterministic':
       return 'rule match, no model call';
     case 'llm_confirmed':
-    case 'llm_rejected': {
-      const by = row.info?.verifiedBy;
-      return by === undefined
-        ? 'analyzer model'
-        : `analyzer · ${by.model} · ${String(by.contextLines)} lines of context`;
-    }
+    case 'llm_rejected':
+      return 'checked by the analyzer model';
     case 'unverified':
-      return row.confidence < VERIFY_THRESHOLD
-        ? `needs verification: below ${fixed2(VERIFY_THRESHOLD)}`
-        : 'not verified';
+      return 'no model call settled it';
   }
 }
 
-function verdictText(row: SecurityRow): string | null {
-  const rationale = row.info?.rationale;
-  if (rationale !== undefined) {
-    return rationale;
+/** The recorded verifier observation, or a fixed sentence for states that need no model. */
+function verdictText(row: SecurityRow, observation: string | null): string | null {
+  if (observation !== null) {
+    return observation;
   }
   switch (row.verification) {
     case 'deterministic':
       return 'The rule matches this exactly, so no model call was needed.';
     case 'unverified':
-      return 'No model call settled this one, so it is listed and not counted.';
+      return 'No model call settled this one (no model, no calls or no time left).';
     default:
-      return row.info?.hypothesis === undefined || row.info.hypothesis === ''
-        ? null
-        : row.info.hypothesis;
+      return null;
+  }
+}
+
+/** The footer: what the scorer's breakdown says this finding did to the security score. */
+function shareWords(row: SecurityRow): { amount: string; text: string; charged: boolean } {
+  switch (row.share.kind) {
+    case 'charged':
+      return {
+        amount: impactText(row.share.penalty),
+        text: `${SEVERITY_WEIGHT_WORD[row.severity]}, counted once for this rule and target`,
+        charged: true,
+      };
+    case 'covered':
+      return {
+        amount: '±0.00',
+        text: 'already counted once for this rule and target',
+        charged: false,
+      };
+    case 'not_counted':
+      return {
+        amount: '±0.00',
+        text:
+          row.verification === 'llm_rejected'
+            ? 'not counted: rejected by verification'
+            : row.verification === 'unverified'
+              ? 'not counted until verified'
+              : 'not counted by the scorer',
+        charged: false,
+      };
+    case 'unknown':
+      return {
+        amount: '—',
+        text: 'this run’s score did not record which findings counted',
+        charged: false,
+      };
   }
 }
 
@@ -221,8 +249,11 @@ export function SecurityFindingDetail({ row }: { row: SecurityRow }) {
   const secret = row.ruleId.startsWith('secrets.');
   const TargetIcon =
     row.kind === 'url' ? GlobeIcon : row.kind === 'package' ? PackageIcon : CodeIcon;
-  const verdict = verdictText(row);
-  const observations = info?.observations ?? [];
+  const observation = verifierObservation(info);
+  const verdict = verdictText(row, observation);
+  const observations = (info?.observations ?? []).filter((entry) => entry.text !== observation);
+  const modelChecked = row.verification === 'llm_confirmed' || row.verification === 'llm_rejected';
+  const footer = shareWords(row);
   return (
     <article aria-label={row.title} data-testid="security-detail">
       <Section>
@@ -248,16 +279,15 @@ export function SecurityFindingDetail({ row }: { row: SecurityRow }) {
 
       <Section>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <VerificationChip verification={row.verification} confidence={row.verifiedConfidence} />
+          <VerificationChip verification={row.verification} confidence={row.confidence} />
           <span className="text-small text-text-3">{verificationMeta(row)}</span>
         </div>
         <div className="mt-3.5 flex gap-4">
-          <Meter label="Scanner confidence" value={row.confidence} fill="bg-[#5C6673]" empty="–" />
           <Meter
-            label="Verified confidence"
-            value={row.verifiedConfidence}
-            fill={row.verification === 'llm_rejected' ? 'bg-[#5C6673]' : 'bg-accent'}
-            empty={row.verification === 'deterministic' ? 'not needed' : 'not run'}
+            label={modelChecked ? 'Confidence after verification' : 'Scanner confidence'}
+            value={row.confidence}
+            fill={row.verification === 'llm_confirmed' ? 'bg-accent' : 'bg-[#5C6673]'}
+            empty="not recorded"
           />
         </div>
         {verdict === null ? null : (
@@ -323,19 +353,11 @@ export function SecurityFindingDetail({ row }: { row: SecurityRow }) {
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line bg-bg-0 px-[18px] py-3 text-small">
         <span className="text-text-3">Security score</span>
         <span
-          className={`font-mono tabular-nums ${row.impact > 0 ? SEVERITY_TEXT[row.severity] : 'text-text-2'}`}
+          className={`font-mono tabular-nums ${footer.charged ? SEVERITY_TEXT[row.severity] : 'text-text-2'}`}
         >
-          {impactText(row.impact)}
+          {footer.amount}
         </span>
-        <span className="text-text-2">
-          {row.impact > 0
-            ? `${SEVERITY_WEIGHT_WORD[row.severity]}, counted once for this rule and target`
-            : row.counted
-              ? 'already counted once for this rule and target'
-              : row.verification === 'llm_rejected'
-                ? 'not counted: rejected by verification'
-                : 'not counted until verified'}
-        </span>
+        <span className="text-text-2">{footer.text}</span>
       </div>
     </article>
   );

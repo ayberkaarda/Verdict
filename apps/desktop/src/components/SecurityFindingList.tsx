@@ -1,11 +1,14 @@
 import { useId } from 'react';
 import type { Severity } from '../engine/history-types';
 import {
+  type FindingsLoad,
+  type ScoreShare,
   type SecurityCounts,
   type SecurityRow,
   type SeverityFilter,
   type StateFilter,
   VERIFY_CONTEXT_LINES,
+  VERIFY_THRESHOLD,
   fixed2,
   impactText,
 } from '../ui/security';
@@ -14,6 +17,28 @@ import { SeverityLabel } from './FindingBadges';
 import { CodeIcon, GlobeIcon, InfoIcon, PackageIcon, SearchIcon } from './icons';
 import { Panel } from './primitives';
 import { VerificationChip } from './VerificationChip';
+
+/** The Score column: the scorer's charge, or a dash with why not. */
+export function shareCell(share: ScoreShare): { text: string; label: string; charged: boolean } {
+  switch (share.kind) {
+    case 'charged':
+      return {
+        text: impactText(share.penalty),
+        label: `lowers security by ${fixed2(share.penalty)}`,
+        charged: true,
+      };
+    case 'covered':
+      return {
+        text: '±0.00',
+        label: 'counted once, on another finding with this rule and target',
+        charged: false,
+      };
+    case 'not_counted':
+      return { text: '—', label: 'not counted', charged: false };
+    case 'unknown':
+      return { text: '—', label: 'not recorded for this run', charged: false };
+  }
+}
 
 const COLUMNS = 'grid grid-cols-[92px_minmax(0,1fr)_48px_128px_52px] items-center gap-x-3.5';
 
@@ -68,6 +93,7 @@ export function TargetLine({ row }: { row: SecurityRow }) {
 export function SecurityFindingList({
   rows,
   total,
+  load = { status: 'ready' },
   counts,
   scope,
   severity,
@@ -82,6 +108,8 @@ export function SecurityFindingList({
   /** Rows after filtering. */
   rows: readonly SecurityRow[];
   total: number;
+  /** Whether the stored findings are complete, still loading, or could not be read. */
+  load?: FindingsLoad | undefined;
   counts: SecurityCounts;
   /** Right of the title: `SAST · dependency audit no consent`. */
   scope: string;
@@ -130,15 +158,16 @@ export function SecurityFindingList({
           ))}
           <span aria-hidden className="mx-2 h-5 w-px bg-line-2" />
           <Chip
-            label="Any state"
-            pressed={state === 'any'}
+            label="Not rejected"
+            count={counts.open}
+            pressed={state === 'open'}
             onClick={() => {
-              onState('any');
+              onState('open');
             }}
           />
           <Chip
             label="Counted"
-            count={counts.counted}
+            count={counts.counted ?? undefined}
             pressed={state === 'counted'}
             onClick={() => {
               onState('counted');
@@ -190,17 +219,27 @@ export function SecurityFindingList({
         <span>Verification</span>
         <span className="text-right">Score</span>
       </div>
+      {load.status === 'error' ? (
+        <p role="alert" className="border-b border-line px-4 py-3 text-small text-failed">
+          The stored findings could not be read: {load.message}
+        </p>
+      ) : null}
       {rows.length === 0 ? (
         <p className="px-4 py-6 text-small text-text-3">
-          {total === 0
-            ? 'The scanner reported no security findings.'
-            : 'No finding matches these filters.'}
+          {load.status === 'loading'
+            ? 'Loading the stored findings…'
+            : load.status === 'error'
+              ? 'Only the findings this window saw are listed.'
+              : total === 0
+                ? 'The scanner reported no security findings.'
+                : 'No finding matches these filters.'}
         </p>
       ) : (
         <ul data-testid="security-list">
           {rows.map((row) => {
             const selected = row.id === selectedId;
             const rejected = row.verification === 'llm_rejected';
+            const cell = shareCell(row.share);
             return (
               <li key={row.id} className="border-b border-line">
                 <button
@@ -222,23 +261,18 @@ export function SecurityFindingList({
                     </span>
                   </span>
                   <span
-                    className={`text-right font-mono text-mono tabular-nums ${row.confidence < 0.8 ? 'text-text-2' : 'text-text'}`}
+                    className={`text-right font-mono text-mono tabular-nums ${row.confidence === null || row.confidence < VERIFY_THRESHOLD ? 'text-text-2' : 'text-text'}`}
                   >
-                    {fixed2(row.confidence)}
+                    {row.confidence === null ? '–' : fixed2(row.confidence)}
                   </span>
                   <span>
-                    <VerificationChip
-                      verification={row.verification}
-                      confidence={row.verifiedConfidence}
-                    />
+                    <VerificationChip verification={row.verification} confidence={row.confidence} />
                   </span>
                   <span
-                    className={`text-right font-mono text-mono tabular-nums ${row.impact > 0 ? 'text-text' : 'text-text-3'}`}
-                    aria-label={
-                      row.impact > 0 ? `lowers security by ${fixed2(row.impact)}` : 'not counted'
-                    }
+                    className={`text-right font-mono text-mono tabular-nums ${cell.charged ? 'text-text' : 'text-text-3'}`}
+                    aria-label={cell.label}
                   >
-                    {row.impact > 0 ? impactText(row.impact) : '—'}
+                    {cell.text}
                   </span>
                 </button>
               </li>

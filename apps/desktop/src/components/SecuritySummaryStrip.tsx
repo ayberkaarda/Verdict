@@ -6,6 +6,7 @@ import {
   type SecurityCounts,
   type SecurityState,
   fixed2,
+  partialText,
   ruleFamilies,
 } from '../ui/security';
 import { BAND_FILL, scoreBand } from '../ui/status-style';
@@ -36,23 +37,32 @@ function Cell({
 /**
  * One panel of counters over the security section (DESIGN.md "SecuritySummaryStrip"): the
  * sub-score with its penalty, what counted, what did not, what the scan covered and the audit.
+ * Every number is recorded data (the scorer's breakdown, the scanner summary, the loaded
+ * findings); what was not recorded or has not loaded shows a dash, never a zero.
  */
 export function SecuritySummaryStrip({
   state,
   penalty,
+  counted,
+  partial,
   counts,
   unverifiedNote,
   scanner,
-  crawlResponses,
   scanMs,
   audit,
 }: {
   state: SecurityState;
-  penalty: number;
-  counts: SecurityCounts;
-  unverifiedNote: string;
+  /** The scorer's penalty (or the stored sub-score's complement); null when n/a. */
+  penalty: number | null;
+  /** Counted rule-and-target pairs from the scorer's breakdown; null when not recorded. */
+  counted: number | null;
+  /** Unverified high or critical findings marking the sub-score partial; null when it is not. */
+  partial: number | null;
+  /** Counts over the loaded findings; null while they load or could not be read. */
+  counts: SecurityCounts | null;
+  /** Why findings stayed unverified, when the run recorded it. */
+  unverifiedNote: string | null;
   scanner: ScannerSummary | undefined;
-  crawlResponses: number;
   /** SCANNING's duration, when it ran. */
   scanMs: number | null;
   audit: AuditBlockState;
@@ -60,13 +70,20 @@ export function SecuritySummaryStrip({
   const scored = state.kind === 'scored' ? state.value : null;
   const band = scoreBand(scored);
   const files = scanner?.sast.filesScanned ?? 0;
+  const skipped = scanner?.sast.filesSkipped ?? 0;
   const families = scanner === undefined ? 0 : ruleFamilies(scanner);
+  const headers = scanner?.headers.status;
   const covered = [
-    scanner?.headers.status === 'not_run'
-      ? null
-      : `plus ${String(crawlResponses)} crawl ${crawlResponses === 1 ? 'response' : 'responses'}`,
+    skipped === 0 ? null : `${skipped.toLocaleString('en-US')} skipped`,
+    headers === 'completed'
+      ? 'response headers checked'
+      : headers === 'incomplete'
+        ? 'response headers incomplete'
+        : null,
     scanMs === null ? null : clock(scanMs),
   ].filter((part): part is string => part !== null);
+  const unverified = scanner?.verification.unverified ?? counts?.unverified ?? null;
+  const rejected = scanner?.verification.rejected ?? counts?.rejected ?? null;
   const auditValue =
     audit.kind === 'ran' ? audit.chip : audit.kind === 'failed' ? 'Failed' : 'Not run';
   return (
@@ -76,14 +93,24 @@ export function SecuritySummaryStrip({
       className="grid grid-cols-[repeat(auto-fit,minmax(128px,1fr))] overflow-hidden rounded-panel border border-line bg-bg-1"
     >
       <div className="min-w-0 px-4 py-3">
-        <p className="text-small text-text-2">Security sub-score</p>
+        <p className="flex items-center gap-2 text-small text-text-2">
+          Security sub-score
+          {scored !== null && partial !== null ? (
+            <span
+              className="inline-flex h-[18px] items-center rounded-chip bg-warn/14 px-1.5 text-[11px] font-semibold text-warn"
+              data-testid="security-partial"
+            >
+              Partial
+            </span>
+          ) : null}
+        </p>
         <p className="mt-1 flex items-baseline gap-2">
           <span
             className={`text-[24px] leading-7 font-semibold tabular-nums ${scored === null ? 'text-text-3' : 'text-text'}`}
           >
             {scored === null ? (state.kind === 'scanning' ? 'scanning' : 'n/a') : scoreText(scored)}
           </span>
-          {scored === null ? null : (
+          {scored === null || penalty === null ? null : (
             <span className="text-small text-text-2">
               penalty <span className="font-mono">{fixed2(penalty)}</span>
             </span>
@@ -97,30 +124,46 @@ export function SecuritySummaryStrip({
             />
           )}
         </div>
+        {scored === null || partial === null ? null : (
+          <p className="mt-1.5 text-small text-warn">{partialText(partial)}</p>
+        )}
       </div>
       <Cell
-        value={String(counts.counted)}
+        value={counted === null ? '–' : String(counted)}
+        valueClass={counted === null ? 'text-text-3' : 'text-text'}
         label="counted in the score"
-        note="deterministic or verified ≥ 0.8"
+        note={counted === null ? 'not recorded for this run' : 'deterministic or verified ≥ 0.8'}
       />
       <Cell
-        value={String(counts.unverified)}
-        valueClass={counts.unverified > 0 ? 'text-warn' : 'text-text-3'}
+        value={unverified === null ? '–' : String(unverified)}
+        valueClass={unverified !== null && unverified > 0 ? 'text-warn' : 'text-text-3'}
         label="unverified, not counted"
-        note={counts.unverified > 0 ? unverifiedNote : 'nothing waits for verification'}
+        note={
+          unverified === null
+            ? 'not recorded for this run'
+            : unverified === 0
+              ? 'nothing waits for verification'
+              : (unverifiedNote ?? undefined)
+        }
       />
       <Cell
-        value={String(counts.rejected)}
-        valueClass={counts.rejected > 0 ? 'text-text' : 'text-text-3'}
+        value={rejected === null ? '–' : String(rejected)}
+        valueClass={rejected !== null && rejected > 0 ? 'text-text' : 'text-text-3'}
         label="rejected by verification"
         note="kept for review"
       />
       <Cell
-        value={scanner?.sast.status === 'not_run' ? '–' : files.toLocaleString('en-US')}
+        value={
+          scanner === undefined || scanner.sast.status === 'not_run'
+            ? '–'
+            : files.toLocaleString('en-US')
+        }
         label={
-          scanner?.sast.status === 'not_run'
-            ? 'no project folder scanned'
-            : `files scanned, ${String(families)} rule ${families === 1 ? 'family' : 'families'}`
+          scanner === undefined
+            ? 'no scanner record'
+            : scanner.sast.status === 'not_run'
+              ? 'no project folder scanned'
+              : `files scanned, ${String(families)} rule ${families === 1 ? 'family' : 'families'}`
         }
         note={covered.length === 0 ? undefined : covered.join(' · ')}
       />
