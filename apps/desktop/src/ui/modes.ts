@@ -22,6 +22,8 @@ export interface ModeInfo {
   adaptRoundMs: number;
   /** SCANNING's share of the budget (SPEC §3.1); 0 when the mode has no scanner. */
   scanMs: number;
+  /** PROBING's share of the budget (SPEC §3.1, §9.7); 0 when the mode has no security probes. */
+  probeMs: number;
 }
 
 export const MODES: readonly ModeInfo[] = [
@@ -38,6 +40,7 @@ export const MODES: readonly ModeInfo[] = [
     adds: 'Crawl, smoke and planned tests, then one analysis.',
     adaptRoundMs: 0,
     scanMs: 0,
+    probeMs: 0,
   },
   {
     mode: 'standard',
@@ -52,6 +55,7 @@ export const MODES: readonly ModeInfo[] = [
     adds: 'Up to 2 adaptive rounds after the first analysis, then SAST.',
     adaptRoundMs: 90_000,
     scanMs: 90_000,
+    probeMs: 0,
   },
   {
     mode: 'deep',
@@ -63,9 +67,10 @@ export const MODES: readonly ModeInfo[] = [
     available: true,
     adaptiveRounds: 5,
     addOns: '+ SAST, security probes',
-    adds: 'Up to 5 adaptive rounds after the first analysis, then SAST and security probes.',
+    adds: 'Up to 5 adaptive rounds, SAST, then active security probes against this run’s loopback origins.',
     adaptRoundMs: 120_000,
     scanMs: 180_000,
+    probeMs: 90_000,
   },
 ];
 
@@ -101,6 +106,8 @@ export const PHASE_SLOTS: readonly PhaseSlot[] = [
   { phase: 'running', label: 'Run', quickBudgetMs: 120_000 },
   { phase: 'analyzing', label: 'Analyze', quickBudgetMs: 45_000, role: 'analyzer' },
   { phase: 'scanning', label: 'Scan', quickBudgetMs: 30_000 },
+  // Deep only: PROBING has its own share (`ModeInfo.probeMs`); other modes show no segment.
+  { phase: 'probing', label: 'Probe', quickBudgetMs: 0 },
   { phase: 'reporting', label: 'Report', quickBudgetMs: 20_000 },
 ];
 
