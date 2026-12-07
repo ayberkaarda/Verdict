@@ -21,7 +21,7 @@ import {
   type PageErrorRecord,
   type TransportFailureRecord,
 } from './observer.js';
-import { BrowserPoolClosedError, type BrowserPool } from './pool.js';
+import { BrowserPoolClosedError, type BrowserPool, type StorageState } from './pool.js';
 import { installVitalsCollector, readVitals, type Vitals } from './vitals.js';
 
 // Crawler (SPEC §3.2): breadth-first from the start URL over same-origin links, at most
@@ -41,7 +41,11 @@ export interface CrawlOptions {
   readonly redactor: Redactor;
   readonly signal: AbortSignal;
   readonly onPage: (page: CrawledPage) => void;
-  readonly storageState?: string;
+  /**
+   * A logged-in state: a saved file, or the state itself (session-only credentials keep it in
+   * memory, never on disk).
+   */
+  readonly storageState?: string | StorageState;
   /** Navigation timeout per page (default 15 000 ms). */
   readonly navigationTimeoutMs?: number;
   /**
