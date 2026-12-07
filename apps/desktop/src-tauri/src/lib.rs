@@ -88,6 +88,16 @@ fn e2e_webview_arguments(port: Option<std::ffi::OsString>) -> Option<String> {
     (port != 0).then(|| format!("{WRY_DEFAULT_BROWSER_ARGS} --remote-debugging-port={port}"))
 }
 
+/// The extra browser arguments the main window is created with. A release build (`e2e` off)
+/// never sets any, whatever the environment requests, so it passes no debugging flag; only the
+/// E2E build turns a valid `VERDICT_E2E_CDP_PORT` into a remote-debugging port.
+fn main_window_browser_arguments(e2e: bool, port: Option<std::ffi::OsString>) -> Option<String> {
+    if !e2e {
+        return None;
+    }
+    e2e_webview_arguments(port)
+}
+
 /// The answer to every permission request from the webview (camera, microphone, geolocation,
 /// notifications and anything else): denied (SPEC §4.3).
 #[must_use]
@@ -261,14 +271,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let mut builder = WebviewWindowBuilder::from_config(&handle, &window_config)?
         // The E2E build never shows its window.
         .visible(window_config.visible && !cfg!(feature = "e2e"));
-    if cfg!(feature = "e2e") {
-        // Passed to WebView2 directly: an elevated host ignores the environment overrides.
-        if let Some(arguments) = e2e_webview_arguments(std::env::var_os(E2E_CDP_PORT_VAR)) {
-            builder = builder.additional_browser_args(&arguments);
-        }
-        if let Some(profile) = std::env::var_os(E2E_WEBVIEW_DATA_DIR_VAR) {
-            builder = builder.data_directory(PathBuf::from(profile));
-        }
+    // Passed to WebView2 directly: an elevated host ignores the environment overrides.
+    if let Some(arguments) =
+        main_window_browser_arguments(cfg!(feature = "e2e"), std::env::var_os(E2E_CDP_PORT_VAR))
+    {
+        builder = builder.additional_browser_args(&arguments);
+    }
+    if cfg!(feature = "e2e")
+        && let Some(profile) = std::env::var_os(E2E_WEBVIEW_DATA_DIR_VAR)
+    {
+        builder = builder.data_directory(PathBuf::from(profile));
     }
     builder
         // Installed at creation, before any content can ask.
@@ -365,6 +377,53 @@ mod tests {
             );
         }
         assert_eq!(e2e_webview_arguments(None), None);
+    }
+
+    #[test]
+    fn a_release_build_never_passes_a_debugging_argument() {
+        for request in [Some("9333"), Some("--remote-debugging-port=9333"), None] {
+            assert_eq!(
+                main_window_browser_arguments(false, request.map(Into::into)),
+                None,
+                "{request:?}"
+            );
+        }
+        // The E2E build keeps its CDP port.
+        assert_eq!(
+            main_window_browser_arguments(true, Some("9333".into())),
+            e2e_webview_arguments(Some("9333".into()))
+        );
+    }
+
+    /// The window and bundle configuration a release is built from (`tauri.conf.json` plus the
+    /// overlay `tauri.bundle.conf.json`) never asks WebView2 for extra arguments or devtools,
+    /// and the shell does not enable Tauri's `devtools` feature.
+    #[test]
+    fn the_release_configuration_requests_no_webview_debugging() {
+        for (name, source) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            (
+                "tauri.bundle.conf.json",
+                include_str!("../tauri.bundle.conf.json"),
+            ),
+        ] {
+            let config: Value = serde_json::from_str(source).unwrap();
+            for window in config["app"]["windows"].as_array().into_iter().flatten() {
+                assert!(
+                    window.get("additionalBrowserArgs").is_none(),
+                    "{name}: a window sets browser arguments"
+                );
+                assert_ne!(window.get("devtools"), Some(&Value::Bool(true)), "{name}");
+            }
+            assert!(!source.contains("remote-debugging"), "{name}");
+            assert!(!source.contains(WEBVIEW2_ARGUMENTS_VAR), "{name}");
+        }
+        let manifest = include_str!("../Cargo.toml");
+        let tauri = manifest
+            .lines()
+            .find(|line| line.starts_with("tauri = "))
+            .unwrap();
+        assert!(!tauri.contains("devtools"), "{tauri}");
     }
 
     const ENV_HELPER: &str = "VERDICT_SANITIZE_ENV_HELPER";
