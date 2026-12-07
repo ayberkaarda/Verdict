@@ -10,6 +10,10 @@
 // Yarn classic audits always contact its built-in registry, whatever is configured, so it is
 // audited only when nothing points it elsewhere: any other configured registry is unresolved.
 //
+// Project configuration that changes how the package manager connects (a proxy, TLS settings, a
+// source address) refuses the audit: the consented request would otherwise go through a host the
+// project chose, whatever registry is pinned.
+//
 // A registry value is taken literally: `${VAR}` interpolation, credentials, query and fragment
 // are refused, so nothing from the host environment ends up in a request URL. Files outside the
 // workspace are read read-only, at most 256 KB, and only their `registry` key is used. Scoped
@@ -149,6 +153,58 @@ export function yarnrcRegistry(text: string): Lookup {
     }
   }
   return found;
+}
+
+/** npm, pnpm and Yarn classic keys that route or secure the package manager's connections. */
+const CONNECTION_KEY =
+  /^(?:https?[-_]?proxy|proxy|no[-_]?proxy|strict[-_]?ssl|cafile|ca|cert|key|local[-_]?address)(?:\[\])?$/i;
+/** The same keys as top-level `pnpm-workspace.yaml` settings (camelCase or dashed). */
+const WORKSPACE_CONNECTION_KEY =
+  /^["']?(https?-?proxy|proxy|no-?proxy|strict-?ssl|cafile|ca|cert|key|local-?address)["']?[ \t]*:/im;
+
+/** The first top-level `.npmrc` key that changes how the package manager connects, if any. */
+export function npmrcConnectionKey(text: string): string | null {
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^\[.*\]$/.test(line)) return null;
+    const equals = line.indexOf('=');
+    if (line.startsWith(';') || line.startsWith('#') || equals < 0) continue;
+    const key = unquote(line.slice(0, equals));
+    if (CONNECTION_KEY.test(key)) return key;
+  }
+  return null;
+}
+
+/** The first `.yarnrc` key (`key value`) that changes how Yarn classic connects, if any. */
+export function yarnrcConnectionKey(text: string): string | null {
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#')) continue;
+    const key = unquote(/^("[^"]*"|\S+)/.exec(line)?.[1] ?? '').replace(/^--/, '');
+    if (CONNECTION_KEY.test(key)) return key;
+  }
+  return null;
+}
+
+/** Why the project's own configuration routes the audit elsewhere; null when it does not. */
+async function projectConnectionSettings(
+  paths: PathPolicy,
+  pm: ResolveAuditRegistryInput['pm'],
+): Promise<string | null> {
+  const files: [string, (text: string) => string | null][] = [['.npmrc', npmrcConnectionKey]];
+  if (pm === 'yarn') files.push(['.yarnrc', yarnrcConnectionKey]);
+  if (pm === 'pnpm') {
+    files.push(['pnpm-workspace.yaml', (text) => WORKSPACE_CONNECTION_KEY.exec(text)?.[1] ?? null]);
+  }
+  for (const [name, find] of files) {
+    const file = await readProjectFile(paths, name);
+    if ('error' in file) return file.error;
+    const key = file.text === null ? null : find(file.text);
+    if (key !== null) {
+      return `${name} in the project sets ${key}, which changes where the audit connects`;
+    }
+  }
+  return null;
 }
 
 /** Reads a file read-only with a size cap; null when it does not exist. */
@@ -302,6 +358,10 @@ async function resolveConfigured(
   const platform = input.platform ?? process.platform;
   const readUser = input.readUserFile ?? readUserFileCapped;
   const home = input.homeDir ?? os.homedir();
+
+  // 0. Project settings that would send the audit through a host of the project's choosing.
+  const connection = await projectConnectionSettings(paths, pm);
+  if (connection !== null) return { ok: false, reason: connection };
 
   // 1. Environment.
   const envNames =
