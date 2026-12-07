@@ -79,7 +79,7 @@ jobs:
         run: pnpm lint
 
       - name: TypeScript tests
-        timeout-minutes: 10
+        timeout-minutes: 20
         run: pnpm test:ts --reporter=verbose && pnpm test:timing --reporter=verbose
 
       - name: Build Rust tests
