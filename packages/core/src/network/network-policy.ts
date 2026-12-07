@@ -53,6 +53,10 @@ import { cookieHeader, parseSetCookie } from './set-cookie.js';
 //   sets are stored under the name, so the jar behaves as if the name had been fetched;
 // - the `blocked_requests` log holds URLs without credentials, redacted as a whole and then
 //   capped; the full targets of checked redirects stay in memory for `gotoFollowingRedirects`.
+// Probe contexts (SPEC §9.7) add two checks on every hop, redirect hops included: with
+// `loopbackOnly` a host that is not a loopback literal, `localhost` or a name pinned to a loopback
+// address is aborted (`origin_not_allowed`), and a `requestGuard` that answers `false` aborts the
+// request (`external_method_not_allowed`).
 // WebSockets are routed too: OriginSet origins pass through, all others are closed. Playwright
 // only routes WebSockets of documents, so workers are disabled: every fulfilled document carries
 // `Content-Security-Policy: worker-src 'none'`, which local-scheme children (about:blank,
@@ -218,6 +222,21 @@ function hostnameOf(url: string): string {
   return (hostname.startsWith('[') ? hostname.slice(1, -1) : hostname).toLowerCase();
 }
 
+function isLoopbackLiteral(host: string): boolean {
+  if (host === '::1' || host === '0:0:0:0:0:0:0:1') return true;
+  const v4 = host.startsWith('::ffff:') ? host.slice('::ffff:'.length) : host;
+  return isIP(v4) === 4 && v4.startsWith('127.');
+}
+
+/** `true` for a loopback literal, `localhost`, or a name pinned to a loopback address. */
+function isLoopbackHost(url: string, pins: ReadonlyMap<string, string>): boolean {
+  const host = hostnameOf(url).replace(/\.$/, '');
+  if (host === '') return false;
+  if (isLoopbackLiteral(host) || host === 'localhost') return true;
+  const pinned = pins.get(host);
+  return pinned !== undefined && isLoopbackLiteral(pinned.toLowerCase());
+}
+
 function hostPinMap(pins: Readonly<Record<string, string>> | undefined): Map<string, string> {
   const map = new Map<string, string>();
   for (const [host, address] of Object.entries(pins ?? {})) {
@@ -333,6 +352,8 @@ export async function installNetworkPolicy(
   const { originSet, allowlist, onBlocked, redact } = options;
   const timeout = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const pins = hostPinMap(options.hostPins);
+  const loopbackOnly = options.loopbackOnly === true;
+  const guard = options.requestGuard;
   const blocked: BlockedRequest[] = [];
   const full = new WeakMap<BlockedRequest, { url: string; redirectTo?: string }>();
   let disposed = false;
@@ -373,7 +394,9 @@ export async function installNetworkPolicy(
     await route.abort('blockedbyclient');
   };
 
-  const isAllowed = (url: string): boolean => originSet.has(url) || (allowlist?.has(url) ?? false);
+  const isAllowed = (url: string): boolean =>
+    (originSet.has(url) || (allowlist?.has(url) ?? false)) &&
+    (!loopbackOnly || isLoopbackHost(url, pins));
 
   /** A hop to a pinned host: fetched from the pinned address in a fresh request context. */
   const fetchPinned = async (hop: Hop, address: string, origin: boolean): Promise<HopResult> => {
@@ -578,6 +601,23 @@ export async function installNetworkPolicy(
       body: req.postDataBuffer(),
     };
     for (let redirects = 0; ; redirects += 1) {
+      if (
+        guard !== undefined &&
+        !guard({
+          method: hop.method.toUpperCase(),
+          url: hop.url,
+          resourceType: req.resourceType(),
+          isNavigation: req.isNavigationRequest(),
+        })
+      ) {
+        await block(
+          route,
+          req,
+          'external_method_not_allowed',
+          redirects === 0 ? undefined : hop.url,
+        );
+        return;
+      }
       if (!originSet.has(hop.url) && !isBodylessRead(hop)) {
         await block(
           route,
@@ -632,7 +672,7 @@ export async function installNetworkPolicy(
     () => true,
     (ws: WebSocketRoute) => {
       const url = ws.url();
-      if (originSet.has(url)) {
+      if (originSet.has(url) && (!loopbackOnly || isLoopbackHost(url, pins))) {
         ws.connectToServer();
         return;
       }
