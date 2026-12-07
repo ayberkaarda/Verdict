@@ -1163,6 +1163,213 @@ export const RunExportSchema = z.object({
   ),
 });
 
+// Report sharing (SPEC §9.8): a read-only bundle of one run for people without Verdict, built on
+// the JSON export. It never carries evidence (files or inline values: screenshots, ARIA snapshots,
+// console, stderr, HTTP exchanges) or raw logs; findings cite evidence ids that are not included.
+
+const ExportShape = RunExportSchema.shape;
+
+/** The `report.json` of a shared report: the run export without evidence or screenshot names. */
+export const SharedReportSchema = z.strictObject({
+  format: z.literal('verdict.report'),
+  version: z.literal(1),
+  sharedAt: HistoryEpoch,
+  engineVersion: z.string(),
+  run: ExportShape.run,
+  pages: z.array(ExportShape.pages.element.omit({ screenshot: true }).strict()),
+  specs: ExportShape.specs,
+  results: ExportShape.results,
+  findings: ExportShape.findings,
+});
+export type SharedReport = z.infer<typeof SharedReportSchema>;
+
+/** The files of a shared report, always these two names. */
+export const ReportShareFileNameSchema = z.enum(['report.html', 'report.json']);
+
+export const ReportShareFileSchema = z.object({
+  name: ReportShareFileNameSchema,
+  /** Absolute path of the written file, inside `directory`. */
+  path: z.string(),
+  bytes: z.int().nonnegative(),
+});
+export type ReportShareFile = z.infer<typeof ReportShareFileSchema>;
+
+/**
+ * A built share bundle, or why none was written. `not_found`: no such run. `invalid_destination`:
+ * the destination is not an existing, writable folder reached without a link or junction.
+ * `write_failed`: writing failed; nothing partial is left behind.
+ */
+export const ReportShareResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    /** The new folder the bundle was written to, created inside the destination. */
+    directory: z.string(),
+    files: z.array(ReportShareFileSchema).length(2),
+  }),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum(['not_found', 'invalid_destination', 'write_failed']),
+    message: z.string(),
+  }),
+]);
+export type ReportShareResult = z.infer<typeof ReportShareResultSchema>;
+
+// Trust and consent history (SPEC §4.9): an append-only record of every trust, consent and
+// approval decision. Entries name what was decided about (a canonical folder, an origin, or both)
+// and never carry a secret, a script body or a prompt.
+
+export const ConsentHistoryKindSchema = z.enum([
+  'workspace_trust',
+  'cloud_consent',
+  'audit_consent',
+  'mcp_approval',
+  'probe_authorisation',
+]);
+export type ConsentHistoryKind = z.infer<typeof ConsentHistoryKindSchema>;
+
+/**
+ * `granted` and `revoked` for stored grants (workspace trust, cloud and audit consent);
+ * `granted` and `declined` for one-run decisions (MCP approvals, probe authorisations).
+ */
+export const ConsentDecisionSchema = z.enum(['granted', 'revoked', 'declined']);
+export type ConsentDecision = z.infer<typeof ConsentDecisionSchema>;
+
+/** What an MCP client's user approved or declined through elicitation (SPEC §4.8). */
+export const McpApprovalActionSchema = z.enum([
+  'managed_launch',
+  'deep_run',
+  'risky_script',
+  'reuse_listener',
+]);
+export type McpApprovalAction = z.infer<typeof McpApprovalActionSchema>;
+
+const STORED_GRANT_KINDS: ReadonlySet<string> = new Set([
+  'workspace_trust',
+  'cloud_consent',
+  'audit_consent',
+]);
+
+export const ConsentHistoryEntrySchema = z
+  .object({
+    id: HistoryIdSchema,
+    /** Epoch ms of the decision. */
+    at: HistoryEpoch,
+    kind: ConsentHistoryKindSchema,
+    decision: ConsentDecisionSchema,
+    /** Canonical folder: workspace trust, audit consent, MCP approvals of a project. */
+    path: z.string().nullable(),
+    /**
+     * WHATWG origin: cloud consent (provider), audit consent (registry), probe authorisation and
+     * MCP approvals of an attached origin.
+     */
+    origin: z.string().nullable(),
+    /** MCP approvals only: what was approved or declined. */
+    action: McpApprovalActionSchema.nullable(),
+    /** The run the decision was made for (one-run decisions), when there was one. */
+    runId: HistoryIdSchema.nullable(),
+  })
+  .superRefine((entry, ctx) => {
+    const issue = (message: string, path: string): void => {
+      ctx.addIssue({ code: 'custom', message, path: [path] });
+    };
+    if (entry.path === null && entry.origin === null) {
+      issue('an entry names a folder or an origin', 'origin');
+    }
+    const stored = STORED_GRANT_KINDS.has(entry.kind);
+    if (stored && entry.decision === 'declined') {
+      issue('a stored grant is granted or revoked', 'decision');
+    }
+    if (!stored && entry.decision === 'revoked') {
+      issue('a one-run decision is granted or declined', 'decision');
+    }
+    if ((entry.kind === 'mcp_approval') !== (entry.action !== null)) {
+      issue('only MCP approvals name an action, and they always do', 'action');
+    }
+  });
+export type ConsentHistoryEntry = z.infer<typeof ConsentHistoryEntrySchema>;
+
+/** `consentHistory.list` paging, newest first: `<at>:<id>` of the last entry of the page. */
+export const ConsentHistoryCursorSchema = RunListCursorSchema;
+
+// First-run provisioning (SPEC §1.2): host prerequisites for managed launch and the Playwright
+// Chromium the app downloads into its data directory. Detection looks outside any project folder.
+
+export const HostToolNameSchema = z.enum(['node', 'npm', 'pnpm', 'yarn', 'bun']);
+export type HostToolName = z.infer<typeof HostToolNameSchema>;
+
+/** One host tool: where it was found and its version, or that it is missing. */
+export const HostToolStatusSchema = z.discriminatedUnion('found', [
+  z.object({
+    name: HostToolNameSchema,
+    found: z.literal(true),
+    /** Absolute path of the executable that would be used. */
+    path: z.string(),
+    /** As the tool reports it (`22.11.0`); null when it could not be read. */
+    version: z.string().nullable(),
+  }),
+  z.object({ name: HostToolNameSchema, found: z.literal(false) }),
+]);
+export type HostToolStatus = z.infer<typeof HostToolStatusSchema>;
+
+/**
+ * The browser runs use. `app_data`: in the app data directory; `env`: a pre-provisioned
+ * `PLAYWRIGHT_BROWSERS_PATH` (§11.3), never downloaded into.
+ */
+export const BrowserStatusSchema = z.object({
+  state: z.enum(['installed', 'missing', 'downloading']),
+  location: z.enum(['app_data', 'env']),
+  /** The Chromium version the pinned Playwright needs. */
+  expectedVersion: z.string(),
+  /** The installed version; null unless `installed`. */
+  installedVersion: z.string().nullable(),
+  /** The download in progress, when `downloading`. */
+  downloadId: ContractIdSchema.nullable(),
+});
+export type BrowserStatus = z.infer<typeof BrowserStatusSchema>;
+
+export const ProvisioningStatusSchema = z.object({
+  /** Node, then each package manager, in `HostToolNameSchema` order. */
+  tools: z.array(HostToolStatusSchema),
+  browser: BrowserStatusSchema,
+  /** Node and at least one package manager were found: managed launch is possible. */
+  managedLaunch: z.boolean(),
+  /** Epoch ms of the detection. */
+  checkedAt: HistoryEpoch,
+});
+export type ProvisioningStatus = z.infer<typeof ProvisioningStatusSchema>;
+
+export const BrowserDownloadPhaseSchema = z.enum([
+  'resolving',
+  'downloading',
+  'extracting',
+  'verifying',
+  'done',
+  'failed',
+  'cancelled',
+]);
+export type BrowserDownloadPhase = z.infer<typeof BrowserDownloadPhaseSchema>;
+
+/** Starting the browser download: the download to follow, or why none started. */
+export const BrowserInstallResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    /** Progress arrives as `engine.provisioning.progress` with this id; null when installed. */
+    downloadId: ContractIdSchema.nullable(),
+    /** The expected version was already installed; nothing is downloaded. */
+    alreadyInstalled: z.boolean(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    /**
+     * `env_managed`: `PLAYWRIGHT_BROWSERS_PATH` is set and Verdict does not write there.
+     * `not_writable`: the app data directory cannot be written.
+     */
+    code: z.enum(['env_managed', 'not_writable']),
+    message: z.string(),
+  }),
+]);
+export type BrowserInstallResult = z.infer<typeof BrowserInstallResultSchema>;
+
 /** One operation of an OpenAPI approval checklist (SPEC §9.4): method + path. */
 export const OpenApiChecklistEntrySchema = z.object({
   /** `GET /items/{id}`: the identity an approval stores. */
@@ -1315,14 +1522,21 @@ const RunStartFields = {
   probeDeclined: ProbeOriginList.optional(),
 };
 
-/** A refused run (untrusted folder, non-loopback URL, bad target) starts nothing. */
+/**
+ * Why a run start was refused; nothing was started. `node_missing`: a managed launch needs Node
+ * on the host and none was found (SPEC §1.2); attach runs are never refused for it.
+ */
+export const RunRefusalCodeSchema = z.enum([
+  'workspace_untrusted',
+  'non_loopback_refused',
+  'invalid_target',
+  'node_missing',
+]);
+
+/** A refused run (untrusted folder, non-loopback URL, bad target, no Node) starts nothing. */
 const RunStartResultSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), runId: ContractIdSchema }),
-  z.object({
-    ok: z.literal(false),
-    code: z.enum(['workspace_untrusted', 'non_loopback_refused', 'invalid_target']),
-    message: z.string(),
-  }),
+  z.object({ ok: z.literal(false), code: RunRefusalCodeSchema, message: z.string() }),
 ]);
 
 /**
@@ -1551,6 +1765,47 @@ export const contract = Object.freeze({
     result: z.object({ consents: z.array(AuditConsentInfoSchema) }),
     exposure: 'renderer',
   }),
+  /**
+   * The trust and consent history (SPEC §4.9), newest first, optionally of one kind. Read-only:
+   * entries are appended by the decisions themselves and never edited or deleted here.
+   */
+  'engine.consentHistory.list': defineMethod('engine.consentHistory.list', {
+    params: z.strictObject({
+      kind: ConsentHistoryKindSchema.optional(),
+      limit: z.int().min(1).max(200).default(50),
+      cursor: ConsentHistoryCursorSchema.optional(),
+    }),
+    result: z.object({
+      entries: z.array(ConsentHistoryEntrySchema),
+      nextCursor: ConsentHistoryCursorSchema.nullable(),
+    }),
+    exposure: 'renderer',
+  }),
+  /**
+   * Host prerequisites and the browser (SPEC §1.2), detected afresh on every call. Contacts
+   * nothing; runs only the fixed version commands of the tools it finds.
+   */
+  'engine.provisioning.status': defineMethod('engine.provisioning.status', {
+    params: z.strictObject({}),
+    result: ProvisioningStatusSchema,
+    exposure: 'renderer',
+  }),
+  /**
+   * Starts downloading the Chromium the pinned Playwright needs into the app data directory
+   * (SPEC §1.2, §11.3) and returns at once; progress arrives as `engine.provisioning.progress`.
+   * While a download runs, the call returns that download's id instead of starting another.
+   */
+  'engine.provisioning.browser.install': defineMethod('engine.provisioning.browser.install', {
+    params: z.strictObject({}),
+    result: BrowserInstallResultSchema,
+    exposure: 'renderer',
+  }),
+  /** Stops a download and removes its partial files; `false` when it is unknown or finished. */
+  'engine.provisioning.browser.cancel': defineMethod('engine.provisioning.browser.cancel', {
+    params: z.strictObject({ downloadId: ContractIdSchema }),
+    result: z.object({ cancelled: z.boolean() }),
+    exposure: 'renderer',
+  }),
   /** Built-in profiles first, then custom ones. */
   'engine.providers.list': defineMethod('engine.providers.list', {
     params: z.strictObject({}),
@@ -1686,6 +1941,15 @@ export const contract = Object.freeze({
     result: RunExportSchema.nullable(),
     exposure: 'renderer',
   }),
+  /**
+   * Writes a read-only redacted report of the run (SPEC §9.8): `report.html` and `report.json`
+   * in a new folder created inside `destination`, an existing folder. Never evidence or logs.
+   */
+  'engine.runs.share': defineMethod('engine.runs.share', {
+    params: z.strictObject({ runId: HistoryIdSchema, destination: FolderParam }),
+    result: ReportShareResultSchema,
+    exposure: 'renderer',
+  }),
   /** Findings of a run, most severe first. */
   'engine.findings.list': defineMethod('engine.findings.list', {
     params: z.strictObject({ runId: HistoryIdSchema }),
@@ -1749,12 +2013,7 @@ export const contract = Object.freeze({
       z.object({ ok: z.literal(true), runId: ContractIdSchema }),
       z.object({
         ok: z.literal(false),
-        code: z.enum([
-          'workspace_untrusted',
-          'non_loopback_refused',
-          'invalid_target',
-          'not_confirmed',
-        ]),
+        code: z.enum([...RunRefusalCodeSchema.options, 'not_confirmed']),
         message: z.string(),
       }),
     ]),
