@@ -1,5 +1,6 @@
 import type { Page, Response } from 'playwright';
 import { destinationOrigin, type BlockedRequest, type OriginSet } from '../network/index.js';
+import type { CapturedForm, CapturedQueryLink, CapturedSessionLink } from '../probes/types.js';
 import type { SecurityHeaderSnapshot } from '../scanner/types.js';
 import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
@@ -38,6 +39,12 @@ export interface CrawlOptions {
   readonly storageState?: string;
   /** Navigation timeout per page (default 15 000 ms). */
   readonly navigationTimeoutMs?: number;
+  /**
+   * Record forms, same-origin query links and the session-ending links the crawl skips on each
+   * page (`CrawledPage.forms`, `queryLinks`, `sessionLinks`) for the security probes. Default
+   * false.
+   */
+  readonly captureSurface?: boolean;
 }
 
 export interface CrawledPage {
@@ -79,6 +86,12 @@ export interface CrawledPage {
    * `null` off the app or without a response; absent from producers that do not set it.
    */
   readonly documentTarget?: string | null;
+  /** Forms on the page (no input values); present with `captureSurface`. */
+  readonly forms?: readonly CapturedForm[];
+  /** Same-origin links with a query string; present with `captureSurface`. */
+  readonly queryLinks?: readonly CapturedQueryLink[];
+  /** Logout links and forms the crawl did not follow; present with `captureSurface`. */
+  readonly sessionLinks?: readonly CapturedSessionLink[];
 }
 
 export interface CrawlResult {
