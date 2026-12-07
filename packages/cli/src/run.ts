@@ -12,12 +12,14 @@ import {
 } from '@verdict/core';
 import {
   RunModeSchema,
+  SeverityValues,
   type RunEvent,
   type TestPriority,
   type RunSummary,
   type RunTarget,
   type WorkspaceTrustStatus,
 } from '@verdict/shared';
+import { auditConsentCheck, parseAuditConsentFlags } from './audit.js';
 import { openDataDirDatabase } from './db-check.js';
 import { buildAuthStage } from './auth.js';
 import { buildLlmStage, childEnvironment, type LlmFlags } from './llm.js';
@@ -89,6 +91,8 @@ export interface RunCommandOptions {
   readonly analyzer?: string | undefined;
   /** `--allow-cloud-provider <origin>`, repeatable; each grants exactly one origin. */
   readonly allowCloudProvider?: readonly string[] | undefined;
+  /** `--allow-audit-registry <origin>`, repeatable; applies only to this run. */
+  readonly allowAuditRegistry?: readonly string[] | undefined;
   /** `--no-llm`: smoke tests only. */
   readonly noLlm?: boolean | undefined;
   /**
@@ -193,6 +197,8 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
       `--reuse-unidentified takes service=<name> or port=<n>, one listener each; got "${reuse}"`,
     );
   }
+  const auditConsents = parseAuditConsentFlags(options.allowAuditRegistry);
+  if ('error' in auditConsents) return fail(auditConsents.error);
   const projectPath = options.path === undefined ? undefined : resolve(options.path);
   let target: RunTarget =
     options.attach === undefined
@@ -317,7 +323,12 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     // The project's own processes get the user's environment without Verdict's own variables.
     const launchEnv = childEnvironment(env);
     const baseStages =
-      io.engine?.stages ?? (io.createStages ?? createDefaultStages)({ db, env: launchEnv });
+      io.engine?.stages ??
+      (io.createStages ?? createDefaultStages)({
+        db,
+        env: launchEnv,
+        scanner: { auditConsents: auditConsentCheck(db, auditConsents) },
+      });
     const stages = {
       ...baseStages,
       ...(llm.stage === undefined || baseStages.llm !== undefined ? {} : { llm: llm.stage }),
@@ -372,6 +383,16 @@ export async function runCommand(options: RunCommandOptions, io: RunCommandIo): 
     io.signal?.addEventListener('abort', cancel, { once: true });
     const summary = await whenDone(runId);
     io.signal?.removeEventListener('abort', cancel);
+    const audit = summary.scanner?.audit;
+    if (
+      audit?.status === 'not_run' &&
+      (audit.reason === 'no_consent' || audit.reason === 'registry_changed')
+    ) {
+      line(
+        stderr,
+        `verdict: warning: dependency audit not run (${audit.reason}); run again with --allow-audit-registry ${audit.registryOrigin ?? '<origin>'}`,
+      );
+    }
     if (!options.json) printSummary(stdout, summary);
     return runExitCode(summary, failedPriorities, failOn);
   } catch (error) {
@@ -605,6 +626,22 @@ function printSummary(out: Writable, summary: RunSummary): void {
     line(out, `  regression: ${parts.join(', ')}`);
   }
   const findings = summary.findings ?? [];
+  const scanner = summary.scanner;
+  if (scanner !== undefined) {
+    const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+    for (const finding of findings) {
+      if (finding.source === 'scanner' && finding.category === 'security') {
+        counts[finding.severity]++;
+      }
+    }
+    const severities = SeverityValues.map((severity) => `${String(counts[severity])} ${severity}`);
+    const audit = scanner.audit;
+    const reason = audit.reason === undefined ? '' : ` (${audit.reason})`;
+    line(
+      out,
+      `  scanner: ${scanner.status}, ${String(scanner.sast.filesScanned)} file(s) scanned, findings (${severities.join(', ')}), audit ${audit.status}${reason}`,
+    );
+  }
   if (findings.length > 0) {
     line(out, `  ${String(findings.length)} finding(s):`);
     for (const finding of findings) {

@@ -2,13 +2,22 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createEngineHandlers } from '@verdict/core';
-import { CLI_VERSION, createProgram } from '@verdict/cli';
+import {
+  AuditConsentStore,
+  createDefaultStages,
+  createEngineHandlers,
+  DbSettingsStore,
+} from '@verdict/core';
+import { CLI_VERSION, createProgram, openDataDirDatabase } from '@verdict/cli';
 import * as consoleGuard from '../src/console-guard.js';
 
 vi.mock('@verdict/core', async (importOriginal) => {
   const core = await importOriginal<typeof import('@verdict/core')>();
-  return { ...core, createEngineHandlers: vi.fn(core.createEngineHandlers) };
+  return {
+    ...core,
+    createDefaultStages: vi.fn(core.createDefaultStages),
+    createEngineHandlers: vi.fn(core.createEngineHandlers),
+  };
 });
 
 vi.mock('../src/engine.js', async (importOriginal) => {
@@ -21,6 +30,69 @@ describe('@verdict/cli', () => {
     const program = createProgram();
     expect(program.name()).toBe('verdict');
     expect(program.version()).toBe(CLI_VERSION);
+  });
+
+  it('documents and collects repeated audit registry flags for run', async () => {
+    const program = createProgram();
+    const run = program.commands.find((command) => command.name() === 'run');
+    if (run === undefined) throw new Error('missing run command');
+    expect(run.helpInformation()).toContain('--allow-audit-registry <origin>');
+    const origins = ['https://registry.example.test', 'http://localhost:4873'];
+    run.action(() => undefined);
+    await program.parseAsync(
+      ['run', '.', ...origins.flatMap((origin) => ['--allow-audit-registry', origin])],
+      { from: 'user' },
+    );
+    expect(run.opts<{ allowAuditRegistry: string[] }>().allowAuditRegistry).toEqual(origins);
+  });
+
+  it('passes repeated MCP launch flags and stored consent to the scanner stage', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verdict-mcp-options-'));
+    const redirect = vi
+      .spyOn(consoleGuard, 'redirectConsoleToStderr')
+      .mockImplementation(() => undefined);
+    const stages = vi.mocked(createDefaultStages);
+    try {
+      const db = openDataDirDatabase(dir);
+      try {
+        new AuditConsentStore(new DbSettingsStore(db)).grant({
+          projectPath: dir,
+          registryOrigin: 'https://stored.example.test',
+          packageManager: 'npm',
+        });
+      } finally {
+        db.close();
+      }
+      const program = createProgram();
+      const mcp = program.commands.find((command) => command.name() === 'mcp');
+      expect(mcp?.helpInformation()).toContain('--allow-audit-registry <origin>');
+      stages.mockImplementationOnce(({ scanner }) => {
+        const consents = scanner?.auditConsents;
+        expect(consents?.isConsented(dir, 'https://launch.example.test:443')).toBe(true);
+        expect(consents?.isConsented(dir, 'http://localhost:4873')).toBe(true);
+        expect(consents?.isConsented(dir, 'https://stored.example.test:443')).toBe(true);
+        expect(consents?.isConsented(dir, 'https://launch.example.test:8443')).toBe(false);
+        throw new Error('stop MCP startup test');
+      });
+      await expect(
+        program.parseAsync(
+          [
+            'mcp',
+            '--data-dir',
+            dir,
+            '--no-llm',
+            '--allow-audit-registry',
+            'https://LAUNCH.example.test/',
+            '--allow-audit-registry',
+            'http://localhost:4873',
+          ],
+          { from: 'user' },
+        ),
+      ).rejects.toThrow('stop MCP startup test');
+    } finally {
+      redirect.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('registers desktop stdio with OpenAPI answer mode', async () => {
