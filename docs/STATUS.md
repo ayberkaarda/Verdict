@@ -2,19 +2,19 @@
 
 ## Current phase
 
-Phase 6 — done (active security probes, loopback only).
+Phase 7 — in progress (Verdict's own end-to-end tests, packaging, first-run provisioning, trust and consent history, report sharing).
 
 ## Open pull request
 
-Phase 6 pull request (being opened).
+None.
 
 ## Last CI result
 
-green on Windows and Ubuntu, CI and E2E (Phase 5, PR #9).
+green on Windows and Ubuntu, CI and E2E (Phase 6, PR #10).
 
 ## Next step
 
-Phase 7 (Verdict's own end-to-end tests, installers, first-run provisioning, trust and consent history, report sharing).
+Phase 7 planning: end-to-end suite design, packaging, first-run provisioning, trust and consent history, report sharing.
 
 ## Phase log
 
@@ -26,8 +26,8 @@ Phase 7 (Verdict's own end-to-end tests, installers, first-run provisioning, tru
 | 3 | done | #7 | failure grouping per server endpoint, known-failure catalog, browser and server stack mapping (response-time correlation, declared and undeclared proxies), LLM analyzer with evidence-cited findings, deterministic critic with patch verification, test detail bundle UI, kept/retired spec lifecycle with immutable revisions and fingerprints, kept specs first and in the generator prompt, History diff, flaky retry that keeps an interrupted first failure, digest-matched self-heal with approval, eval harness v1 |
 | 4 | done | #8 | Standard mode with adaptive rounds (8 specs per round, gate, reserved analysis calls), OpenAPI smoke with origin-bound `api_get` and per-origin approval, visual regression with approved baselines, `verdict export` to `.spec.ts`, `verdict mcp` with root and origin grants, CLI exit codes with `--fail-on`, desktop Standard mode, approval dialog and baseline review, eval harness v2 (`openapi`, `visual`, `exit-codes` scenarios) |
 | 5 | done | #9 | SAST rules with a seeded fixture and safe look-alikes, response-header and CORS rules, opt-in dependency audit with per-registry consent and a hardened spawn, LLM verification of low-confidence findings, partial security score, four-weight health score with a scorer-produced breakdown, scanner summary persisted for reload, CLI `--allow-audit-registry`, desktop security view and consent dialog, eval `scanner` and `scanner-quick` |
-| 6 | done | — | Six Deep-mode probes; loopback scope enforced by the probe runner, SafeHttpClient and NetworkPolicy; per-run native shell confirmation for attached/reused desktop targets, launch-flag authority for MCP; fixture and hardened-twin evaluation scenarios. |
-| 7 | planned | — | — |
+| 6 | done | #10 | Six Deep-mode probes; loopback scope enforced by the probe runner, SafeHttpClient and NetworkPolicy; per-run native shell confirmation for attached/reused desktop targets, launch-flag authority for MCP; fixture and hardened-twin evaluation scenarios. |
+| 7 | in progress | — | — |
 
 ## Known follow-ups
 
