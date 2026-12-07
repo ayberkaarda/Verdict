@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+import type { Page, Response } from 'playwright';
 import { destinationOrigin, type BlockedRequest, type OriginSet } from '../network/index.js';
 import type { SecurityHeaderSnapshot } from '../scanner/types.js';
 import type { Redactor } from '../security/index.js';
@@ -191,12 +191,14 @@ async function visitPage(
 
         let status: number | null = null;
         let navigationError: string | null = null;
+        let documentHeaders: SecurityHeaderSnapshot | null = null;
         try {
           const response = await navigate(page, policy, url, {
             waitUntil: 'load',
             timeout: opts.navigationTimeoutMs ?? DEFAULT_NAVIGATION_TIMEOUT_MS,
           });
           status = response?.status() ?? null;
+          if (response !== null) documentHeaders = await snapshotHeaders(response, redact);
         } catch (error) {
           if (signal.aborted || pool.closed) throw new CancelledError();
           navigationError = redact(errorMessage(error));
@@ -245,6 +247,7 @@ async function visitPage(
           // The policy redacts each URL as a whole before it caps it.
           blocked: [...policy.blocked],
           durationMs: Date.now() - started,
+          documentHeaders,
         };
         return { page: crawled, links, finalKey: onApp ? crawlKey(finalUrl, origin) : null };
       },
@@ -283,6 +286,7 @@ async function visitPage(
       screenshotPath: null,
       blocked: [],
       durationMs: Date.now() - started,
+      documentHeaders: null,
     };
     opts.onPage(page);
     return { page, links: [], finalKey: null };
@@ -313,4 +317,46 @@ async function readTitle(page: Page, redact: (text: string) => string): Promise<
   } catch {
     return null;
   }
+}
+
+const MAX_HEADER_VALUE = 512;
+/** The directive the network policy appends to every document to disable workers. */
+const POLICY_WORKER_CSP = "worker-src 'none'";
+
+/** The page's own CSP: the policy's injected directive is not the application's. */
+function withoutPolicyCsp(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (value === POLICY_WORKER_CSP) return undefined;
+  const suffix = `, ${POLICY_WORKER_CSP}`;
+  return value.endsWith(suffix) ? value.slice(0, -suffix.length) : value;
+}
+
+/**
+ * Allowlisted security headers of a main-document response. Values go through the run redactor
+ * and are capped; nothing else (cookies, authorization) is ever read into the snapshot.
+ */
+async function snapshotHeaders(
+  response: Response,
+  redact: (text: string) => string,
+): Promise<SecurityHeaderSnapshot> {
+  let headers: Record<string, string>;
+  try {
+    headers = await response.allHeaders();
+  } catch {
+    headers = response.headers();
+  }
+  const read = (name: string): string | null => {
+    const value =
+      name === 'content-security-policy' ? withoutPolicyCsp(headers[name]) : headers[name];
+    return value === undefined ? null : redact(value).slice(0, MAX_HEADER_VALUE);
+  };
+  return {
+    contentSecurityPolicy: read('content-security-policy'),
+    xFrameOptions: read('x-frame-options'),
+    xContentTypeOptions: read('x-content-type-options'),
+    strictTransportSecurity: read('strict-transport-security'),
+    referrerPolicy: read('referrer-policy'),
+    accessControlAllowOrigin: read('access-control-allow-origin'),
+    accessControlAllowCredentials: read('access-control-allow-credentials'),
+  };
 }
