@@ -71,7 +71,12 @@ export function probeBrowserArgs(pins: Readonly<Record<string, string>> | undefi
     }
     rules.push(`MAP ${host} ${isIP(address) === 6 ? `[${address}]` : address}`);
   }
-  rules.push('MAP * ~NOTFOUND', 'EXCLUDE localhost');
+  // Chromium checks exclusions before every MAP rule: a pinned `localhost` must not be excluded,
+  // or the browser would resolve it again instead of using its pin.
+  rules.push('MAP * ~NOTFOUND');
+  if (!Object.keys(pins ?? {}).some((host) => host.toLowerCase() === 'localhost')) {
+    rules.push('EXCLUDE localhost');
+  }
   return [
     `--host-resolver-rules=${rules.join(', ')}`,
     '--dns-prefetch-disable',
