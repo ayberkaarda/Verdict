@@ -194,12 +194,16 @@ describe('#7 #8 #9 launches and decisions', () => {
     await backend.cancelRun(runId);
   });
 
-  it('answers the run’s question with the pre-run decline, once, for that origin only', async () => {
+  it('gives the pre-run decline to the engine at the start, never as an in-run answer', async () => {
     const answers: [string, string, boolean][] = [];
+    const starts: (readonly string[] | undefined)[] = [];
     const base = createDemoBackend({ speed: 1000 });
     const backend: RunBackend = {
       ...base,
-      startRun: () => Promise.resolve({ ok: true, runId: '77' }),
+      startRun: (_params, options) => {
+        starts.push(options?.probeDeclined);
+        return Promise.resolve({ ok: true, runId: '77' });
+      },
       answerProbeAuthorisation: (runId, origin, authorise) => {
         answers.push([runId, origin, authorise]);
         return Promise.resolve(true);
@@ -229,11 +233,12 @@ describe('#7 #8 #9 launches and decisions', () => {
           Date.now(),
         );
     };
-    ask('http://localhost:5173');
+    expect(starts).toEqual([['http://localhost:5173']]);
     ask('http://localhost:5173');
     ask(DEMO_REUSED_ADMIN);
     await Promise.resolve();
-    expect(answers).toEqual([['77', 'http://localhost:5173', false]]);
+    // The engine records the declined origin without asking; the renderer sends no answer.
+    expect(answers).toEqual([]);
     // The declined origin never opens the dialog; the other one does.
     const run = runStore().getState().current;
     const next = openProbeRequest(

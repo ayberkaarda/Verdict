@@ -2,7 +2,7 @@
  * Development-only backend for the headless preview: answers the run API from the fixture in
  * `demo-run.ts` and plays its event stream on timers. Not used inside the desktop shell.
  */
-import type { RunBackend } from '../engine/run-backend';
+import { ProbeConfirmationCancelledError, type RunBackend } from '../engine/run-backend';
 import type { RunEventEnvelope, RunMode, RunTarget } from '../engine/run-events';
 import type { RunStoreState } from '../engine/run-store';
 import type { StoreApi } from 'zustand/vanilla';
@@ -45,6 +45,12 @@ export interface DemoBackendOptions {
   noAuditConsents?: boolean;
   /** northwind-shop's registry changed since its audit consent. */
   registryChanged?: boolean;
+  /**
+   * Stands in for the desktop shell's native probe confirmation, asked for every grant (pre-run
+   * `probeOrigins` and an in-run authorisation) with the origins and the run (`null`: a new
+   * run). Default: confirmed. `false` cancels like the native dialog: nothing is authorised.
+   */
+  confirmProbes?: (origins: readonly string[], runId: string | null) => boolean;
 }
 
 /** What SCANNING reports for a demo run: none in Quick, no folder to audit when attached. */
@@ -62,6 +68,7 @@ export function demoScannerFor(
 
 export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend {
   const speed = options.speed ?? 1;
+  const confirmProbes = options.confirmProbes ?? (() => true);
   const trusted = new Set<string>([
     DEMO_PROJECT_PATH,
     'D:\\work\\pocket-ledger',
@@ -141,6 +148,13 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       return Promise.resolve(demoTrustStatus(shown.canonicalPath, trusted));
     },
     startRun(params) {
+      if (
+        params.probeOrigins !== undefined &&
+        params.probeOrigins.length > 0 &&
+        !confirmProbes(params.probeOrigins, null)
+      ) {
+        return Promise.reject(new ProbeConfirmationCancelledError());
+      }
       if (params.target.kind === 'managed' && !trusted.has(params.target.projectPath)) {
         return Promise.resolve({
           ok: false,
@@ -240,6 +254,9 @@ export function createDemoBackend(options: DemoBackendOptions = {}): RunBackend 
       return Promise.resolve(true);
     },
     answerProbeAuthorisation(runId, origin, authorise) {
+      if (authorise && !confirmProbes([origin], runId)) {
+        return Promise.reject(new ProbeConfirmationCancelledError());
+      }
       const state = probing.get(runId);
       const late =
         state?.startsAt !== null &&

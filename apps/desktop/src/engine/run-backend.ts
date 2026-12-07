@@ -23,7 +23,16 @@ export interface RunBackend {
    * the folder changed since the prompt was built, so the prompt is shown again.
    */
   trust(shown: WorkspaceTrustStatus): Promise<WorkspaceTrustStatus>;
-  startRun(params: RunStartParams): Promise<RunStartResult>;
+  /**
+   * Starts a run. Non-empty `params.probeOrigins` are probe grants: the desktop shell asks the
+   * user to confirm them in a native dialog first, and a cancelled dialog rejects with
+   * {@link ProbeConfirmationCancelledError} (nothing started). `probeDeclined`: loopback origins
+   * the user declined probes for; the run records them declined and never asks about them.
+   */
+  startRun(
+    params: RunStartParams,
+    options?: { probeDeclined?: readonly string[] | undefined },
+  ): Promise<RunStartResult>;
   cancelRun(runId: string): Promise<void>;
   /**
    * Answers the run's "model unreachable" question: `true` continues without a model, `false`
@@ -41,9 +50,12 @@ export interface RunBackend {
     operations: readonly string[] | null,
   ): Promise<boolean>;
   /**
-   * Answers a run's probe authorisation request (SPEC §4.6) for exactly `origin` of `runId`:
-   * `true` lets this run probe it, `false` declines. Nothing is stored. Resolves `false` when the
-   * run no longer waits for that origin (answered, withdrawn or finished).
+   * Answers a run's probe authorisation request (SPEC §4.3, §4.6) for exactly `origin` of
+   * `runId`: `true` lets this run probe it, `false` declines. Nothing is stored. An
+   * authorisation is confirmed by the user in the shell's native dialog first; a cancelled
+   * dialog rejects with {@link ProbeConfirmationCancelledError} and the question stays open.
+   * Resolves `false` when the run no longer waits for that origin (answered, withdrawn or
+   * finished).
    */
   answerProbeAuthorisation(runId: string, origin: string, authorise: boolean): Promise<boolean>;
   /**
@@ -64,6 +76,17 @@ export interface RunBackend {
   listAuditConsents(): Promise<AuditConsentInfo[]>;
   /** Subscribes to run events of every run; returns the unsubscribe function. */
   onRunEvent(handler: (envelope: RunEventEnvelope) => void): () => void;
+}
+
+/**
+ * The user cancelled the shell's native probe confirmation: nothing was authorised or started, and
+ * an in-run question is still open.
+ */
+export class ProbeConfirmationCancelledError extends Error {
+  constructor() {
+    super('Probes were not authorised: the confirmation was cancelled.');
+    this.name = 'ProbeConfirmationCancelledError';
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -116,8 +139,28 @@ export function createEngineBackend(): RunBackend {
         }),
       );
     },
-    async startRun(params) {
-      return readStartResult(await engineCallUnchecked('engine.run.start', params));
+    async startRun(params, options = {}) {
+      const { probeOrigins, ...start } = params;
+      const probeDeclined =
+        options.probeDeclined === undefined || options.probeDeclined.length === 0
+          ? {}
+          : { probeDeclined: [...options.probeDeclined] };
+      if (probeOrigins === undefined || probeOrigins.length === 0) {
+        return readStartResult(
+          await engineCallUnchecked('engine.run.start', { ...start, ...probeDeclined }),
+        );
+      }
+      // Probe grants go through the shell's native confirmation; the renderer cannot send them
+      // to the engine itself.
+      const result = await engineCall('shell.run.startWithProbes', {
+        ...start,
+        ...probeDeclined,
+        probeOrigins: [...probeOrigins],
+      });
+      if (!result.ok && result.code === 'not_confirmed') {
+        throw new ProbeConfirmationCancelledError();
+      }
+      return readStartResult(result);
     },
     async cancelRun(runId) {
       await engineCallUnchecked('engine.run.cancel', { runId });
@@ -135,11 +178,22 @@ export function createEngineBackend(): RunBackend {
       return accepted;
     },
     async answerProbeAuthorisation(runId, origin, authorise) {
-      const { accepted } = await engineCall('engine.run.probeAuthorisation.answer', {
+      if (!authorise) {
+        const { accepted } = await engineCall('engine.run.probeAuthorisation.answer', {
+          runId,
+          origin,
+          authorise: false,
+        });
+        return accepted;
+      }
+      // Only the shell's native dialog can authorise: it names this run and origin.
+      const { confirmed, accepted } = await engineCall('shell.probeAuthorisation.confirm', {
         runId,
         origin,
-        authorise,
       });
+      if (!confirmed) {
+        throw new ProbeConfirmationCancelledError();
+      }
       return accepted;
     },
     async auditStatus(path) {

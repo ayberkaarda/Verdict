@@ -34,7 +34,9 @@ export function canStartRun(): boolean {
  * Starts a run and follows it. The start time is taken before the call, so early events fit.
  * Every launch goes through here: it refuses while a run is live or another start is in flight.
  * `probeDeclined`: loopback origins the user chose "Not this run" for before the start; the
- * decision is kept with the run and given as the answer when the run asks about that origin.
+ * engine records them declined without asking, and the decision is kept with the run.
+ * `params.probeOrigins` are grants: the shell confirms them in a native dialog first, and a
+ * cancelled dialog rejects with `ProbeConfirmationCancelledError` (nothing started).
  */
 export async function startRun(
   backend: RunBackend,
@@ -47,7 +49,9 @@ export async function startRun(
   starting = true;
   try {
     const requestedAt = Date.now();
-    const result = await backend.startRun(params);
+    const result = await backend.startRun(params, {
+      probeDeclined: options.probeDeclined,
+    });
     if (!result.ok) {
       throw new Error(result.message);
     }
@@ -65,7 +69,6 @@ export async function startRun(
       startedAt: requestedAt,
       probeOrigins: params.probeOrigins,
     });
-    followProbeDeclines(backend, runId, options.probeDeclined ?? []);
     return runId;
   } finally {
     starting = false;
@@ -76,7 +79,9 @@ export async function startRun(
  * Answers a run's probe authorisation request for exactly `origin` of `runId` (SPEC §4.6) and
  * keeps the outcome with the run. The engine's `accepted: false` means it no longer waits (the
  * question was answered, withdrawn or the run ended): recorded as "no longer pending", never as
- * an outcome the engine did not report. The only renderer call that grants or declines probes.
+ * an outcome the engine did not report. The only renderer call that grants or declines probes
+ * during a run: a grant is confirmed in the shell's native dialog, and a cancelled dialog rejects
+ * with `ProbeConfirmationCancelledError` while the question stays open.
  */
 export async function answerProbeQuestion(
   backend: RunBackend,
@@ -93,41 +98,6 @@ export async function answerProbeQuestion(
       accepted ? (authorise ? 'authorised' : 'declined') : 'no_longer_pending',
     );
   return accepted;
-}
-
-/**
- * The engine has no start parameter for a declined origin yet, so it asks during the run: the
- * decision made before the start answers that question (once, bound to the run and origin).
- */
-function followProbeDeclines(backend: RunBackend, runId: string, declined: readonly string[]) {
-  if (declined.length === 0) {
-    return;
-  }
-  const keys = new Set(declined.map(originKey));
-  const answered = new Set<string>();
-  let stop: () => void = () => undefined;
-  const check = () => {
-    const run = runStore().getState().current;
-    if (run?.runId !== runId || run.status !== 'running') {
-      stop();
-      return;
-    }
-    for (const entry of run.probes?.requests ?? []) {
-      const key = originKey(entry.request.origin);
-      if (keys.has(key) && !answered.has(key)) {
-        answered.add(key);
-        void backend.answerProbeAuthorisation(runId, entry.request.origin, false).catch(() => {
-          // The question stays open and is withdrawn when probing starts: still not probed.
-        });
-      }
-    }
-  };
-  stop = runStore().subscribe(check);
-  check();
-}
-
-function originKey(origin: string): string {
-  return origin.replace(/\/+$/, '');
 }
 
 /**
