@@ -1,6 +1,7 @@
 import { posix } from 'node:path';
 import type { DirectoryEntry, PathPolicy } from '../../policy/path-policy.js';
-import type { SastInput, SastLimits, SastResult, ScanCandidate } from '../types.js';
+import { CandidateBuffer, MAX_SAST_SECRETS, registerSecret } from '../limits.js';
+import type { SastInput, SastLimits, SastResult } from '../types.js';
 import type { SourceFile } from './rules.js';
 import { createScannerWorker } from './worker-client.js';
 
@@ -57,14 +58,17 @@ function sourceKind(filename: string): SourceFile['kind'] | undefined {
 
 type SourceEntry = Omit<SourceFile, 'content'>;
 
-async function readDirectory(paths: PathPolicy, directory: string): Promise<DirectoryEntry[]> {
+async function readDirectory(
+  paths: PathPolicy,
+  directory: string,
+): Promise<DirectoryEntry[] | null> {
   try {
-    if (paths.relative(await paths.resolve(directory)) !== directory) return [];
+    if (paths.relative(await paths.resolve(directory)) !== directory) return null;
     const entries = await paths.readDir(directory);
-    if (paths.relative(await paths.resolve(directory)) !== directory) return [];
+    if (paths.relative(await paths.resolve(directory)) !== directory) return null;
     return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -72,6 +76,7 @@ async function* eligibleFiles(
   input: SastInput,
   ignore: ReadonlySet<string>,
   maxDepth: number,
+  skip: () => void,
   directory = '',
   depth = 0,
   inTestDir = false,
@@ -80,19 +85,33 @@ async function* eligibleFiles(
   const stopped = (): boolean => input.signal.aborted;
   if (stopped()) return;
   const entries = await readDirectory(input.paths, directory);
+  if (entries === null) {
+    skip();
+    return;
+  }
   for (const entry of entries) {
     if (stopped()) return;
     const name = entry.name.toLowerCase();
     const path = directory === '' ? entry.name : `${directory}/${entry.name}`;
-    if (entry.kind === 'directory' && depth < maxDepth && !ignore.has(name)) {
+    if (entry.kind === 'directory') {
+      // Apply ignored names to children of the workspace, never to the workspace root.
+      if (ignore.has(name)) continue;
+      if (depth >= maxDepth) {
+        skip();
+        continue;
+      }
       yield* eligibleFiles(
         input,
         ignore,
         maxDepth,
+        skip,
         path,
         depth + 1,
         inTestDir || TEST_DIRS.has(name),
       );
+    } else if (entry.kind === 'symlink') {
+      // Directory entries cannot distinguish a file link from a junction without following it.
+      skip();
     } else if (entry.kind === 'file') {
       const kind = sourceKind(name);
       if (kind !== undefined) {
@@ -137,11 +156,19 @@ async function readSource(
 }
 
 /** Walks the project through PathPolicy and scans bounded batches in a cancellable worker. */
-export async function runSast(input: SastInput): Promise<SastResult> {
+export async function runSast(
+  input: SastInput,
+): Promise<SastResult & { readonly candidateLimitHit: boolean; readonly secretLimitHit: boolean }> {
   const { signal, limits = SAST_LIMITS } = input;
-  const candidates: ScanCandidate[] = [];
+  const candidates = new CandidateBuffer();
   const secretValues = new Set<string>();
   let filesScanned = 0;
+  let codeFilesScanned = 0;
+  // Code the rules may have missed: a link or unreadable directory (it can hide source), the depth
+  // cap, or a non-test code file that was not read or not analysed. Other skipped files (an
+  // oversized JSON file, a binary key) are counted but leave the result complete.
+  let coverageGap = false;
+  let secretLimitHit = false;
   let filesSkipped = 0;
   let filesRead = 0;
   let bytesRead = 0;
@@ -155,9 +182,14 @@ export async function runSast(input: SastInput): Promise<SastResult> {
     if (batch.length === 0 || signal.aborted) return;
     worker ??= createScannerWorker(signal);
     const result = await worker.scan(batch);
-    candidates.push(...result.candidates);
-    for (const value of result.secretValues) secretValues.add(value);
+    for (const candidate of result.candidates) candidates.add(candidate);
+    if (result.secretLimitHit) secretLimitHit = true;
+    for (const value of result.secretValues) {
+      if (!registerSecret(secretValues, value, MAX_SAST_SECRETS)) secretLimitHit = true;
+    }
     filesScanned += result.filesScanned;
+    codeFilesScanned += result.codeFilesScanned;
+    if (result.codeFilesSkipped > 0) coverageGap = true;
     filesSkipped += result.filesSkipped;
     batch.length = 0;
     batchBytes = 0;
@@ -171,7 +203,11 @@ export async function runSast(input: SastInput): Promise<SastResult> {
 
   try {
     const ignore = new Set(limits.ignoreDirs.map((name) => name.toLowerCase()));
-    for await (const entry of eligibleFiles(input, ignore, limits.maxDepth)) {
+    const skip = (): void => {
+      filesSkipped += 1;
+      coverageGap = true;
+    };
+    for await (const entry of eligibleFiles(input, ignore, limits.maxDepth, skip)) {
       // A cap counts as hit only when another eligible file is left over, so a project with
       // exactly `maxFiles` files (or bytes) still completes.
       limitHit = reachedLimit();
@@ -187,6 +223,7 @@ export async function runSast(input: SastInput): Promise<SastResult> {
       );
       if (file.kind !== 'read') {
         filesSkipped += 1;
+        if (entry.kind === 'code' && !entry.test) coverageGap = true;
         if (file.kind === 'bytes') {
           limitHit = 'bytes';
           break;
@@ -209,12 +246,22 @@ export async function runSast(input: SastInput): Promise<SastResult> {
     input.registerSecrets([...secretValues]);
   }
   const aborted = signal.aborted;
+  const incomplete =
+    aborted ||
+    workerFailed ||
+    limitHit !== undefined ||
+    coverageGap ||
+    codeFilesScanned === 0 ||
+    candidates.limitHit ||
+    secretLimitHit;
   return {
-    status: aborted || workerFailed || limitHit !== undefined ? 'incomplete' : 'completed',
+    status: incomplete ? 'incomplete' : 'completed',
     filesScanned,
     filesSkipped: filesSkipped + batch.length,
     ...(limitHit === undefined ? {} : { limitHit }),
-    candidates,
+    candidates: [...candidates.values()],
+    candidateLimitHit: candidates.limitHit,
+    secretLimitHit,
     aborted,
   };
 }

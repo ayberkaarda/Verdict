@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_SAST_SECRETS, MAX_SECRET_LENGTH } from '../../../src/scanner/limits.js';
 import { scanBatch } from '../../../src/scanner/sast/scan-file.js';
 import { MAX_CANDIDATE_OCCURRENCES } from '../../../src/scanner/types.js';
 
@@ -125,5 +126,22 @@ describe('SAST rules', () => {
     ]);
     expect(JSON.stringify(result.candidates)).not.toContain(credential);
     expect(JSON.stringify(result.candidates)).not.toContain('invalid.fixture.material');
+  });
+
+  it('bounds the distinct literals returned from a batch by count and length', () => {
+    const tokens = Array.from({ length: MAX_SAST_SECRETS + 1 }, (_, i) =>
+      ['sk', 'fake', 'fixture', 'bounded', 'Q8w6E4r2T9y7', String(i)].join('-'),
+    );
+    const tooLong = `sk-${'a'.repeat(MAX_SECRET_LENGTH)}`;
+    const result = scanBatch([
+      {
+        kind: 'code',
+        path: 'tokens.test.js',
+        test: true,
+        content: [tooLong, ...tokens].map((value) => `// ${value}`).join('\n'),
+      },
+    ]);
+    expect(result.secretLimitHit).toBe(true);
+    expect(result.secretValues).toEqual(tokens.slice(0, MAX_SAST_SECRETS));
   });
 });

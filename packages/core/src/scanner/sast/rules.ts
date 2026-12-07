@@ -93,6 +93,10 @@ export interface SourceFile {
 export interface ScanBatchResult {
   readonly candidates: ScanCandidate[];
   readonly secretValues: string[];
+  readonly secretLimitHit: boolean;
+  readonly codeFilesScanned: number;
+  /** Non-test code files the rules could not analyse (NUL bytes, parse failure). */
+  readonly codeFilesSkipped: number;
   readonly filesScanned: number;
   readonly filesSkipped: number;
 }

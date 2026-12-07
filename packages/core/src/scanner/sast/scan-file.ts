@@ -1,4 +1,5 @@
 import { parseSource } from '../../project/ast-helpers.js';
+import { MAX_SAST_SECRETS, registerSecret } from '../limits.js';
 import {
   MAX_CANDIDATE_OCCURRENCES,
   VERIFY_CONFIDENCE_THRESHOLD,
@@ -91,20 +92,29 @@ function toCandidate(
   return { ...base, kind: 'secret', ruleId: first.ruleId, secret: first.secret.metadata };
 }
 
-function matchesInFile(file: SourceFile, starts: readonly number[]): RuleMatch[] {
+function matchesInFile(file: SourceFile, starts: readonly number[]) {
   const matches = textSecrets(file.content);
-  if (file.test || file.kind === 'key') return matches;
-  if (file.kind === 'config') return matches.concat(configSecrets(file.content));
+  if (file.kind === 'key') return { matches, parsed: true };
+  if (file.kind === 'config') {
+    return {
+      matches: file.test ? matches : matches.concat(configSecrets(file.content)),
+      parsed: true,
+    };
+  }
   const ast = parseSource(file.path, file.content);
-  if (ast === undefined) return matches;
+  if (ast === undefined) return { matches, parsed: false };
+  if (file.test) return { matches, parsed: true };
   try {
-    return matches.concat(
-      astMatches(ast, ({ loc }) => (starts[loc.start.line - 1] ?? 0) + loc.start.column),
-    );
+    return {
+      matches: matches.concat(
+        astMatches(ast, ({ loc }) => (starts[loc.start.line - 1] ?? 0) + loc.start.column),
+      ),
+      parsed: true,
+    };
   } catch (error) {
     // An unusually deep expression can exceed the parser visitor's stack.
     if (!(error instanceof RangeError)) throw error;
-    return matches;
+    return { matches, parsed: false };
   }
 }
 
@@ -112,14 +122,32 @@ export function scanBatch(files: readonly SourceFile[]): ScanBatchResult {
   const candidates: ScanCandidate[] = [];
   const secretValues = new Set<string>();
   let filesScanned = 0;
+  let codeFilesScanned = 0;
+  let codeFilesSkipped = 0;
+  let secretLimitHit = false;
   for (const file of files) {
-    if (file.content.includes('\0')) continue;
-    filesScanned += 1;
+    const code = file.kind === 'code' && !file.test;
+    if (file.content.includes('\0')) {
+      if (code) codeFilesSkipped += 1;
+      continue;
+    }
     const starts = lineStarts(file.content);
-    const matches = matchesInFile(file, starts).sort((a, b) => a.offset - b.offset);
+    const { matches, parsed } = matchesInFile(file, starts);
+    if (parsed) {
+      filesScanned += 1;
+      if (code) codeFilesScanned += 1;
+    } else if (code) {
+      codeFilesSkipped += 1;
+    }
+    matches.sort((a, b) => a.offset - b.offset);
     const groups = new Map<RuleId, [RuleMatch, ...RuleMatch[]]>();
     for (const match of matches) {
-      if (match.secret !== undefined) secretValues.add(match.secret.value);
+      if (
+        match.secret !== undefined &&
+        !registerSecret(secretValues, match.secret.value, MAX_SAST_SECRETS)
+      ) {
+        secretLimitHit = true;
+      }
       const group = groups.get(match.ruleId);
       if (group === undefined) groups.set(match.ruleId, [match]);
       else group.push(match);
@@ -129,6 +157,9 @@ export function scanBatch(files: readonly SourceFile[]): ScanBatchResult {
   return {
     candidates,
     secretValues: [...secretValues],
+    secretLimitHit,
+    codeFilesScanned,
+    codeFilesSkipped,
     filesScanned,
     filesSkipped: files.length - filesScanned,
   };

@@ -55,14 +55,75 @@ describe('SAST workspace walk', () => {
       limits: { ...SAST_LIMITS, maxDepth: 1, maxFileBytes: 80 },
     });
 
-    expect(result.status).toBe('completed');
+    expect(result.status).toBe('incomplete');
     expect(result.filesScanned).toBe(4);
-    expect(result.filesSkipped).toBe(2);
+    expect(result.filesSkipped).toBe(4);
     expect(result.candidates.map(({ target }) => target)).toEqual([
       '.env.example',
       'root.ts',
       'sub/one.ts',
     ]);
+  }, 20_000);
+
+  it('counts invalid and binary code while retaining secret findings from unparsed text', async () => {
+    const token = ['sk', 'fake', 'fixture', 'parse', 'token', '0001'].join('-');
+    await Promise.all([
+      put('clean.ts', 'export {};'),
+      put('syntax.ts', `// ${token}\nconst =`),
+      put('tests/syntax.test.ts', 'const ='),
+      put('binary.js', 'eval(value); // \0'),
+    ]);
+    const result = await runSast({
+      paths: await PathPolicy.create(root),
+      signal: new AbortController().signal,
+      registerSecrets,
+    });
+    expect(result).toMatchObject({ status: 'incomplete', filesScanned: 1, filesSkipped: 3 });
+    expect(result.candidates.map(({ target }) => target)).toEqual(['syntax.ts']);
+  }, 20_000);
+
+  it('counts skipped non-code files without marking the scan incomplete', async () => {
+    await Promise.all([
+      put('index.ts', 'export {};'),
+      put('data/large.json', `{"items":"${'x'.repeat(200)}"}`),
+      put('certs/server.key', 'binary\0key'),
+    ]);
+    const input = {
+      paths: await PathPolicy.create(root),
+      signal: new AbortController().signal,
+      registerSecrets,
+      limits: { ...SAST_LIMITS, maxFileBytes: 100 },
+    };
+    expect(await runSast(input)).toMatchObject({
+      status: 'completed',
+      filesScanned: 1,
+      filesSkipped: 2,
+    });
+    // An oversized code file is a coverage gap.
+    await put('src/large.js', `// ${'x'.repeat(200)}`);
+    expect(await runSast(input)).toMatchObject({ status: 'incomplete', filesSkipped: 3 });
+  }, 20_000);
+
+  it('requires ordinary code coverage and scans a workspace whose own name is ignored', async () => {
+    await Promise.all([
+      put('dist/package.json', '{}'),
+      put('dist/tests/sample.ts', 'export {};'),
+      put('dist/dist/ignored.ts', 'eval(value);'),
+    ]);
+    const input = {
+      paths: await PathPolicy.create(join(root, 'dist')),
+      signal: new AbortController().signal,
+      registerSecrets,
+    };
+    expect(await runSast(input)).toMatchObject({
+      status: 'incomplete',
+      filesScanned: 2,
+      filesSkipped: 0,
+    });
+    await put('dist/index.ts', 'eval(value);');
+    const result = await runSast(input);
+    expect(result).toMatchObject({ status: 'completed', filesScanned: 3, filesSkipped: 0 });
+    expect(result.candidates.map(({ target }) => target)).toEqual(['index.ts']);
   }, 20_000);
 
   it('returns the sorted prefix and marks an exact file or byte cap incomplete', async () => {
