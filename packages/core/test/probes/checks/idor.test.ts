@@ -85,7 +85,7 @@ describe('IDOR probe', () => {
     expect(run.requests).toHaveLength(2);
   });
 
-  it('is not run without credentials or when the login fails', async () => {
+  it('is not run without credentials and incomplete when the login fails', async () => {
     const anonymous = harness('idor', {
       surface: surfaceOf({ pages: [crawlPage(`${ORIGIN}/orders/1`)], loginSpec: LOGIN_SPEC }),
       app: () => html('x'),
@@ -100,10 +100,8 @@ describe('IDOR probe', () => {
       app: () => html('x'),
       browser: { loginFails: 'login_failed' },
     });
-    expect(await idorCheck.run(failing.context)).toMatchObject({
-      status: 'not_run',
-      reason: 'login_failed',
-    });
+    // A login that was tried and failed leaves the probe uncovered: incomplete, not not_run.
+    expect(await idorCheck.run(failing.context)).toEqual({ status: 'incomplete', candidates: [] });
     const noIds = harness('idor', {
       surface: surfaceOf({
         pages: [crawlPage(`${ORIGIN}/account`)],
@@ -115,5 +113,127 @@ describe('IDOR probe', () => {
     });
     expect(await idorCheck.run(noIds.context)).toMatchObject({ reason: 'no_targets' });
     expect(noIds.logins.count).toBe(0);
+  });
+});
+
+describe('IDOR probe: owner-specific signal and login denial', () => {
+  it('keeps a neighbour unverified when only an unrelated email differs', async () => {
+    const run = harness('idor', {
+      surface,
+      app: (url, sid) => {
+        const match = /^\/orders\/(\d+)$/.exec(url.pathname);
+        if (match === null) return html('home');
+        if (sid === null) return redirectTo('/login');
+        const id = Number(match[1]);
+        if (id < 1 || id > 3) return html('Not found', 404, 'Not found');
+        // A support contact that differs per page, but no owner field.
+        const contact = id === 3 ? 'help-eu@example.test' : 'help@example.test';
+        return html(`<p>Item: socks</p><footer>${contact}</footer>`, 200, `Order ${String(id)}`);
+      },
+      browser: {},
+    });
+    const outcome = await idorCheck.run(run.context);
+    expect(outcome.candidates).toHaveLength(1);
+    expect(outcome.candidates[0]).toMatchObject({ verification: 'unverified', confidence: 0.6 });
+  });
+
+  it('reads the owner field of JSON records', async () => {
+    const run = harness('idor', {
+      surface: surfaceOf({
+        pages: [crawlPage(`${ORIGIN}/api/orders/1`)],
+        loginSpec: LOGIN_SPEC,
+        hasCredentials: true,
+      }),
+      app: (url, sid) => {
+        if (sid === null) return { status: 401, headers: { 'content-type': 'application/json' } };
+        const id = Number(url.pathname.split('/').pop());
+        if (id !== 1 && id !== 2) return { status: 404 };
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            id,
+            owner: id === 1 ? 'alice@example.test' : 'bob@example.test',
+            support: 'help@example.test',
+          }),
+        };
+      },
+      browser: {},
+    });
+    const outcome = await idorCheck.run(run.context);
+    expect(outcome.candidates[0]).toMatchObject({
+      target: `${ORIGIN}/api/orders/{id}`,
+      verification: 'deterministic',
+    });
+  });
+
+  it('does not count a redirect elsewhere than the login as anonymous denial', async () => {
+    const run = harness('idor', {
+      surface,
+      app: (url, sid) => {
+        if (sid === null) return redirectTo('/');
+        return orders({ owners: true, checkOwner: false })(url, sid);
+      },
+      browser: {},
+    });
+    expect((await idorCheck.run(run.context)).candidates).toHaveLength(0);
+  });
+});
+
+describe('IDOR probe: no values of other users, no state-changing GETs', () => {
+  it('stores only the structure of the neighbour record', async () => {
+    const secretItem = 'Rain jacket of Bob';
+    const run = harness('idor', {
+      surface: surfaceOf({
+        pages: [crawlPage(`${ORIGIN}/api/orders/1`)],
+        loginSpec: LOGIN_SPEC,
+        hasCredentials: true,
+      }),
+      app: (url, sid) => {
+        if (sid === null) return redirectTo('/login');
+        const id = Number(url.pathname.split('/').pop());
+        if (id !== 1 && id !== 2) return { status: 404 };
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(
+            id === 1
+              ? { id, owner: 'alice@example.test', item: 'Socks' }
+              : { id, owner: 'bob@example.test', item: secretItem },
+          ),
+        };
+      },
+      browser: {},
+    });
+    const outcome = await idorCheck.run(run.context);
+    expect(outcome.candidates).toHaveLength(1);
+    const published = JSON.stringify(outcome.candidates);
+    expect(published).not.toContain('bob@example.test');
+    expect(published).not.toContain(secretItem);
+    const neighbour = outcome.candidates[0]?.exchanges[2];
+    expect(neighbour?.bodyExcerpt).toContain('json:{id,item,owner}');
+    expect(neighbour?.bodyExcerpt).toContain('"ownerField":"owner"');
+  });
+
+  it('never replays a state-changing GET on other ids', async () => {
+    const run = harness('idor', {
+      surface: surfaceOf({
+        pages: [
+          crawlPage(`${ORIGIN}/orders/12/cancel`),
+          crawlPage(`${ORIGIN}/cart/remove/3`),
+          crawlPage(`${ORIGIN}/items/5?action=archive`),
+        ],
+        loginSpec: LOGIN_SPEC,
+        hasCredentials: true,
+      }),
+      app: () => html('ok'),
+      browser: {},
+    });
+    expect(await idorCheck.run(run.context)).toMatchObject({
+      status: 'not_run',
+      reason: 'no_targets',
+    });
+    expect(run.requests).toEqual([]);
+    expect(run.logins.count).toBe(0);
   });
 });

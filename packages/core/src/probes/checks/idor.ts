@@ -2,25 +2,30 @@
 // test account, takes up to four URLs with a numeric id segment the user reached, and for each
 // one whose anonymous request is refused while the user's own request succeeds, requests up to
 // three neighbouring ids (+1, -1, +2, -2) the user did not reach. A neighbour served with the same
-// shape (JSON keys or page title) is reported: deterministic (0.85) only with an ownership signal
-// (the own response names the user and the neighbour's does not, or the neighbour names a
-// different email-like owner), otherwise unverified (0.6, not scored). Target: the path with the
-// id segment templated as `{id}`.
+// shape (JSON keys or page title) is reported: deterministic (0.85) only with an owner-specific
+// signal (an owner field of the record, such as `owner`, `userId` or a labelled `Owner:` value,
+// names the logged-in user in the own record and someone else under the same field in the
+// neighbour), otherwise unverified (0.6, not scored). An email elsewhere in the page is no signal.
+// Anonymous access must be denied with 401, 403 or a redirect to the login route. Target: the path
+// with the id segment templated as `{id}`.
 
 import { idorCandidate } from '../limits.js';
 import type {
   ProbeCheck,
   ProbeCheckContext,
+  ProbeExchange,
   ProbeIdentity,
   ProbeResponse,
   ProbeSession,
 } from '../types.js';
 import {
-  emailsIn,
   ensureBudget,
   guarded,
+  loginNotDone,
+  isStateChanging,
   notRun,
-  refusesAnonymous,
+  ownerFields,
+  deniesAnonymous,
   servesContent,
   shapeOf,
   tryGet,
@@ -69,11 +74,55 @@ function withId(target: IdUrl, id: number): URL {
   return url;
 }
 
-/** The ownership signal of a neighbour response (see the module comment). */
-function ownershipSignal(own: string, neighbour: string, identity: ProbeIdentity): boolean {
-  if (identity.mentions(own) && !identity.mentions(neighbour)) return true;
-  const ownEmails = emailsIn(own);
-  return [...emailsIn(neighbour)].some((email) => !ownEmails.has(email));
+/**
+ * The owner-specific signal: the name of an owner field present in both records that names the
+ * logged-in user in the own record and another, non-empty owner in the neighbour's; null without.
+ */
+function ownershipSignal(
+  own: ProbeResponse,
+  neighbour: ProbeResponse,
+  identity: ProbeIdentity,
+): string | null {
+  const mine = ownerFields(own);
+  const theirs = ownerFields(neighbour);
+  for (const [field, value] of mine) {
+    if (!identity.mentions(value)) continue;
+    const other = theirs.get(field);
+    if (other !== undefined && other !== value && !identity.mentions(other)) return field;
+  }
+  return null;
+}
+
+/**
+ * The neighbour's exchange holds structure only (SPEC §9.7): the record shape, the owner field's
+ * name and the ownership proof, never another user's values. Built from the response here, so its
+ * body never reaches the evidence.
+ */
+function neighbourExchange(
+  context: ProbeCheckContext<'idor'>,
+  url: URL,
+  response: ProbeResponse,
+  ownerField: string | null,
+): ProbeExchange {
+  const contentType = response.headers['content-type'];
+  const record = {
+    note: 'Structure only: the values of this record belong to another user and are not stored.',
+    shape: shapeOf(response).replace(/^title:.*$/, 'html page (title withheld)'),
+    ownerField,
+    ownership:
+      ownerField === null
+        ? 'no owner field found'
+        : `the "${ownerField}" field differs from the logged-in identity`,
+  };
+  return context.exchange({
+    probe: 'idor',
+    method: 'GET',
+    url: url.href,
+    status: response.status,
+    headers: contentType === undefined ? {} : { 'content-type': contentType },
+    body: JSON.stringify(record),
+    durationMs: response.durationMs,
+  });
 }
 
 async function probeTarget(
@@ -82,11 +131,12 @@ async function probeTarget(
   ownIds: ReadonlySet<number> | undefined,
   own: ProbeSession,
   who: ProbeIdentity,
+  loginPath: string | null,
 ): Promise<ReturnType<typeof idorCandidate> | null> {
   const mine = await tryGet(context, target.url.href, { session: own });
   if (mine === null || !servesContent(mine)) return null;
   const anonymous = await tryGet(context, target.url.href);
-  if (anonymous === null || !refusesAnonymous(anonymous)) return null;
+  if (anonymous === null || !deniesAnonymous(anonymous, loginPath)) return null;
   const shape = shapeOf(mine);
   const neighbours = [1, -1, 2, -2]
     .map((delta) => target.id + delta)
@@ -99,7 +149,8 @@ async function probeTarget(
     const otherText = other.text();
     // The user's own record under another id is not an IDOR.
     if (who.mentions(otherText)) continue;
-    const ownership = ownershipSignal(mine.text(), otherText, who);
+    const ownerField = ownershipSignal(mine, other, who);
+    const ownership = ownerField !== null;
     const path = target.template.slice(target.url.origin.length);
     return idorCandidate(
       {
@@ -121,13 +172,17 @@ async function probeTarget(
           {
             text: context.redact(
               ownership
-                ? `A neighbouring id the user never reached answered status ${String(other.status)} with the same shape and a different owner.`
-                : `A neighbouring id the user never reached answered status ${String(other.status)} with the same shape; no ownership signal.`,
+                ? `A neighbouring id the user never reached answered status ${String(other.status)} with the same shape; its "${ownerField}" field names another owner (values withheld).`
+                : `A neighbouring id the user never reached answered status ${String(other.status)} with the same shape; no owner field (values withheld).`,
             ),
             exchanges: [2],
           },
         ],
-        exchanges: [mine.exchange, anonymous.exchange, other.exchange],
+        exchanges: [
+          mine.exchange,
+          anonymous.exchange,
+          neighbourExchange(context, url, other, ownerField),
+        ],
       },
       ownership,
     );
@@ -159,7 +214,8 @@ export const idorCheck: ProbeCheck<'idor'> = {
         }
       }
       for (const url of candidates) {
-        if (!context.scope.has(url)) continue;
+        // A GET that may change state is never replayed on other ids.
+        if (!context.scope.has(url) || isStateChanging(url)) continue;
         const target = idUrlOf(url);
         if (target === null) continue;
         const ids = reached.get(target.template) ?? new Set<number>();
@@ -173,7 +229,7 @@ export const idorCheck: ProbeCheck<'idor'> = {
 
       ensureBudget(context);
       const login = await context.browser.login();
-      if (!login.ok) return notRun(login.reason);
+      if (!login.ok) return loginNotDone(context, login.reason);
       const { session, identity } = login;
 
       const targets = [...byTemplate.values()]
@@ -186,6 +242,7 @@ export const idorCheck: ProbeCheck<'idor'> = {
           reached.get(target.template),
           session,
           identity,
+          surface.loginSpec.path,
         );
         if (candidate !== null) found.push(candidate);
       }
