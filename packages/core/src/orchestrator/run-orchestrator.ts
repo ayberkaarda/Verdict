@@ -272,6 +272,26 @@ interface Preflight {
   readonly secrets: readonly string[];
   /** `RunOptions.probeOrigins`, normalised and checked loopback (SPEC §4.6). */
   readonly probeOrigins: readonly string[];
+  /** `RunOptions.probeDeclined`, normalised and checked loopback (SPEC §4.6). */
+  readonly probeDeclined: readonly string[];
+}
+
+/** Probe origins given at the start, normalised; a malformed or non-loopback one refuses the run. */
+function probeOriginList(entries: readonly string[] | undefined): string[] {
+  const origins: string[] = [];
+  for (const entry of entries ?? []) {
+    let origin: string;
+    try {
+      origin = normaliseProbeOrigin(entry);
+    } catch (error) {
+      throw new RunRefusedError(
+        'invalid_target',
+        error instanceof ProbeOriginError ? error.message : message(error),
+      );
+    }
+    if (!origins.includes(origin)) origins.push(origin);
+  }
+  return origins;
 }
 
 export class RunOrchestrator {
@@ -366,20 +386,9 @@ export class RunOrchestrator {
 
   private async preflight(options: RunOptions, prompts: RunPrompts): Promise<Preflight> {
     const { target } = options;
-    // Probe pre-authorisations are checked first: a malformed or non-loopback one refuses the run.
-    const probeOrigins: string[] = [];
-    for (const entry of options.probeOrigins ?? []) {
-      let origin: string;
-      try {
-        origin = normaliseProbeOrigin(entry);
-      } catch (error) {
-        throw new RunRefusedError(
-          'invalid_target',
-          error instanceof ProbeOriginError ? error.message : message(error),
-        );
-      }
-      if (!probeOrigins.includes(origin)) probeOrigins.push(origin);
-    }
+    // Probe grants and declines are checked first: a malformed or non-loopback one refuses the run.
+    const probeOrigins = probeOriginList(options.probeOrigins);
+    const probeDeclined = probeOriginList(options.probeDeclined);
     const projectPath = target.projectPath;
     let paths: PathPolicy | undefined;
     if (projectPath !== undefined) {
@@ -449,7 +458,7 @@ export class RunOrchestrator {
         }
       }
     }
-    return { paths, attach, secrets, probeOrigins };
+    return { paths, attach, secrets, probeOrigins, probeDeclined };
   }
 
   /** The project a run belongs to. Attach runs without a folder are grouped by their origin. */
@@ -711,6 +720,7 @@ class RunExecution {
       stage,
       work: this.work,
       preAuthorised: this.init.preflight.probeOrigins,
+      preDeclined: this.init.preflight.probeDeclined,
       ...(authorise === undefined
         ? {}
         : {

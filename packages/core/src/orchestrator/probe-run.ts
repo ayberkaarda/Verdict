@@ -75,6 +75,11 @@ export interface ProbeRunHost {
   readonly work: AbortSignal;
   /** Origins authorised before the run (`RunOptions.probeOrigins`, normalised, loopback). */
   readonly preAuthorised: readonly string[];
+  /**
+   * Origins declined before the run (`RunOptions.probeDeclined`, normalised, loopback): recorded
+   * `declined` without asking. Declining wins over being managed or pre-authorised.
+   */
+  readonly preDeclined?: readonly string[];
   /** Asks about one attached or reused origin; absent: such origins are not probed. */
   readonly authorise?: AuthoriseProbes;
   /** The current run redactor. */
@@ -222,6 +227,7 @@ export class ProbeRun {
     const attached = canonicalSet(input.attached);
     const reused = canonicalSet(input.reused);
     const preAuthorised = canonicalSet(this.host.preAuthorised);
+    const preDeclined = canonicalSet(this.host.preDeclined ?? []);
     const proxied = new Map<string, readonly string[]>();
     for (const entry of input.proxied ?? []) {
       const origin = canonical(entry.origin);
@@ -232,6 +238,13 @@ export class ProbeRun {
       if (origin === null || this.decisions.has(origin)) continue;
       if (!isProbeLoopbackHost(new URL(origin).hostname, input.hostPins)) {
         this.decisions.set(origin, 'non_loopback');
+      } else if (preDeclined.has(origin)) {
+        // Declined before the run: never asked, never probed.
+        this.decisions.set(origin, 'declined');
+        this.host.log(
+          'info',
+          `security probes will not run against ${origin}: they were declined for this run`,
+        );
       } else if (managed.has(origin) && !proxied.has(origin)) {
         this.decisions.set(origin, 'managed');
       } else if (preAuthorised.has(origin)) {
