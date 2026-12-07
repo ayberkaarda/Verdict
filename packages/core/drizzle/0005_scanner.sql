@@ -31,6 +31,7 @@ CREATE TABLE `__new_findings` (
 	CONSTRAINT "findings_verification_check" CHECK("__new_findings"."verification" in ('deterministic', 'llm_confirmed', 'llm_rejected', 'unverified')),
 	CONSTRAINT "findings_confidence_check" CHECK("__new_findings"."confidence" between 0 and 1),
 	CONSTRAINT "findings_scanner_target_check" CHECK("__new_findings"."source" not in ('scanner', 'probe') or ("__new_findings"."rule_id" is not null and "__new_findings"."target" is not null)),
+	CONSTRAINT "findings_security_key_check" CHECK("__new_findings"."category" <> 'security' or "__new_findings"."source" not in ('scanner', 'probe') or (length(trim("__new_findings"."rule_id")) > 0 and length(trim("__new_findings"."target")) > 0)),
 	CONSTRAINT "findings_runner_owner_check" CHECK("__new_findings"."source" <> 'runner' or "__new_findings"."result_id" is not null),
 	CONSTRAINT "findings_visual_owner_check" CHECK("__new_findings"."source" <> 'visual' or ("__new_findings"."page_id" is not null and "__new_findings"."result_id" is null))
 );

@@ -71,8 +71,8 @@ export const runMapper = defineMapper(RunSchema, {
     partial: r.partial,
     score: fromNullableJson(r.scoreJson),
     metrics: fromNullableJson(r.metricsJson),
-    // SQL NULL reads back as absent: runs without a scanner summary keep their shape.
-    scanner: r.scannerJson === null ? undefined : fromJson(r.scannerJson),
+    // The domain schema drops a NULL summary: absence is the canonical form.
+    scanner: fromNullableJson(r.scannerJson),
   }),
 });
 

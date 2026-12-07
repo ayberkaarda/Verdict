@@ -21,7 +21,7 @@ import {
   type DatabaseService,
   type RowMapper,
 } from '@verdict/core';
-import type { Finding, Run } from '@verdict/shared';
+import { FindingSchema, RunSchema, type Finding, type Run } from '@verdict/shared';
 import * as f from './fixtures.js';
 
 /** A SAST finding the verifier confirmed (category `security`, Phase 5). */
@@ -127,6 +127,37 @@ describe('row mappers: domain -> row -> domain', () => {
     expect(JSON.parse(runMapper.toRow(scannedRun).scannerJson ?? 'null')).toEqual(
       scannedRun.scanner,
     );
+  });
+
+  it('canonicalises an absent or explicit-null verification and scanner summary to absence', () => {
+    for (const input of [f.llmFinding, { ...f.llmFinding, verification: null }]) {
+      const reloaded = findingMapper.fromRow(findingMapper.toRow(input));
+      expect(reloaded).toStrictEqual(f.llmFinding);
+      expect(reloaded).not.toHaveProperty('verification');
+      expect(JSON.stringify(reloaded)).toBe(JSON.stringify(f.llmFinding));
+    }
+    expect(FindingSchema.parse({ ...f.llmFinding, verification: null })).toStrictEqual(
+      f.llmFinding,
+    );
+    for (const input of [f.run, { ...f.run, scanner: null }]) {
+      const reloaded = runMapper.fromRow(runMapper.toRow(input));
+      expect(reloaded).toStrictEqual(f.run);
+      expect(reloaded).not.toHaveProperty('scanner');
+    }
+    expect(RunSchema.parse({ ...f.run, scanner: null })).toStrictEqual(f.run);
+    expect(runMapper.fromRow(runMapper.toRow(scannedRun))).toStrictEqual(scannedRun);
+    expect(findingMapper.fromRow(findingMapper.toRow(securityFinding))).toStrictEqual(
+      securityFinding,
+    );
+  });
+
+  it('refuses a security finding without nonblank score keys', () => {
+    expect(() => findingMapper.toRow({ ...securityFinding, target: ' ' })).toThrow();
+    expect(() => findingMapper.toRow({ ...securityFinding, ruleId: '' })).toThrow();
+    // Legacy a11y scanner findings keep their looser keys.
+    expect(() =>
+      findingMapper.toRow({ ...f.scannerFinding, category: 'a11y', target: ' ' }),
+    ).not.toThrow();
   });
 
   it('rejects a stored scanner summary or verification outside the schema', () => {

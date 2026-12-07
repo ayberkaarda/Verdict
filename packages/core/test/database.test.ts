@@ -205,6 +205,7 @@ describe('DatabaseService', () => {
         'findings_verification_check',
         'findings_confidence_check',
         'findings_scanner_target_check',
+        'findings_security_key_check',
         'findings_runner_owner_check',
         'findings_visual_owner_check',
       ]) {
@@ -223,6 +224,17 @@ describe('DatabaseService', () => {
       expect(() => insert.run('f-new', run.id, 'unverified')).not.toThrow();
       expect(() => insert.run('f-null', run.id, null)).not.toThrow();
       expect(() => insert.run('f-bad', run.id, 'llm')).toThrow(/CHECK/);
+      const keyed = sqlite.prepare(
+        `insert into findings (id, run_id, source, severity, confidence, category, title,
+           observations_json, hypothesis, recommendation, reproduction_steps_json, patch_status,
+           files_json, critic_json, group_key, rule_id, target)
+         values (?, ?, 'scanner', 'high', 1, ?, 't', '[]', '', '', '[]', 'none', '[]', 'null',
+           'g', ?, ?)`,
+      );
+      expect(() => keyed.run('f-blank-rule', run.id, 'security', ' ', 'src/a.ts')).toThrow(/CHECK/);
+      expect(() => keyed.run('f-blank-target', run.id, 'security', 'r', '')).toThrow(/CHECK/);
+      // Legacy a11y scanner findings keep their looser keys.
+      expect(() => keyed.run('f-a11y', run.id, 'a11y', ' ', ' ')).not.toThrow();
       expect(() => insert.run('f-orphan', 'no-such-run', 'unverified')).toThrow(/FOREIGN KEY/);
       // Deleting the run still cascades to its findings after the rebuild.
       sqlite.prepare('delete from runs where id = ?').run(run.id);

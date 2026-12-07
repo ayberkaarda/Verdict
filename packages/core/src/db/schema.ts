@@ -350,6 +350,11 @@ export const findings = sqliteTable(
       'findings_scanner_target_check',
       sql`${t.source} not in ('scanner', 'probe') or (${t.ruleId} is not null and ${t.target} is not null)`,
     ),
+    // Security findings of the scanner or a probe are scored by (rule_id, target): both nonblank.
+    check(
+      'findings_security_key_check',
+      sql`${t.category} <> 'security' or ${t.source} not in ('scanner', 'probe') or (length(trim(${t.ruleId})) > 0 and length(trim(${t.target})) > 0)`,
+    ),
     check('findings_runner_owner_check', sql`${t.source} <> 'runner' or ${t.resultId} is not null`),
     check(
       'findings_visual_owner_check',

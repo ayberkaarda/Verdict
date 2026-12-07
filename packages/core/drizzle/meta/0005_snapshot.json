@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "27d3cf19-4db3-4f0a-89fe-440e7b380338",
+  "id": "5c207254-61d3-41f4-aeb0-be95ae1602df",
   "prevId": "0efd7c7a-b30c-4c4e-af86-de4b9663282f",
   "tables": {
     "ai_runs": {
@@ -516,6 +516,10 @@
         "findings_scanner_target_check": {
           "name": "findings_scanner_target_check",
           "value": "\"findings\".\"source\" not in ('scanner', 'probe') or (\"findings\".\"rule_id\" is not null and \"findings\".\"target\" is not null)"
+        },
+        "findings_security_key_check": {
+          "name": "findings_security_key_check",
+          "value": "\"findings\".\"category\" <> 'security' or \"findings\".\"source\" not in ('scanner', 'probe') or (length(trim(\"findings\".\"rule_id\")) > 0 and length(trim(\"findings\".\"target\")) > 0)"
         },
         "findings_runner_owner_check": {
           "name": "findings_runner_owner_check",

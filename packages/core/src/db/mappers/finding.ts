@@ -72,7 +72,7 @@ export const findingMapper = defineMapper(FindingSchema, {
     groupKey: r.groupKey,
     ruleId: r.ruleId,
     target: r.target,
-    // SQL NULL reads back as absent, so findings of other sources keep their shape.
-    verification: r.verification ?? undefined,
+    // The domain schema drops a NULL verification: absence is the canonical form.
+    verification: r.verification,
   }),
 });
