@@ -7,7 +7,7 @@
 import type { ProbeId } from '@verdict/shared';
 import { PROBE_CHECKS, type ProbeCheckMap } from './checks/index.js';
 import { abortReason, stopReasonOf } from './checks/shared.js';
-import { PROBE_ORDER, redactProbeText } from './limits.js';
+import { createProbeExchange, PROBE_ORDER, redactProbeText } from './limits.js';
 import { createNonce } from './markers.js';
 import type {
   ProbeCheckBudget,
@@ -60,6 +60,7 @@ async function runOne<P extends ProbeId>(
     budget: checkBudget(input, probe),
     nonce: createNonce,
     redact: (text, maxChars) => redactProbeText(text, input.redactor, maxChars),
+    exchange: (record) => createProbeExchange(record, input.redactor),
     log: (level, text) => {
       input.log(level, text);
     },
@@ -70,10 +71,11 @@ async function runOne<P extends ProbeId>(
   } catch (error) {
     const reason = stopReasonOf(error, input.budget.signal);
     if (reason !== null) return { status: 'incomplete', reason, candidates: [] };
-    // A defect in one check must not end PROBING; the probe reports nothing.
+    // A defect in one check must not end PROBING, but its targets were not covered: incomplete
+    // without a stop reason (the security score shows partial).
     const name = error instanceof Error ? error.name : 'Error';
     input.log('error', redactProbeText(`probe ${probe} failed (${name})`, input.redactor));
-    return { status: 'completed', candidates: [] };
+    return { status: 'incomplete', candidates: [] };
   }
 }
 
@@ -112,11 +114,13 @@ export async function runProbes(
     input.log(
       'info',
       redactProbeText(
-        `probe ${id} ${outcome.status}${outcome.status === 'completed' ? '' : ` (${outcome.reason})`}: ${String(requests)} request(s), ${String(outcome.candidates.length)} finding(s)`,
+        `probe ${id} ${outcome.status}${outcome.status === 'completed' ? '' : ` (${outcome.reason ?? 'not covered'})`}: ${String(requests)} request(s), ${String(outcome.candidates.length)} finding(s)`,
         input.redactor,
       ),
     );
-    if (outcome.status !== 'incomplete') continue;
+    // An incomplete probe without a stop reason (not covered) stops nothing; the orchestrator's
+    // summary marks PROBING incomplete from the probe itself.
+    if (outcome.status !== 'incomplete' || outcome.reason === undefined) continue;
     incomplete = worse(incomplete, outcome.reason);
     if (outcome.reason !== 'budget') halt = outcome.reason;
   }

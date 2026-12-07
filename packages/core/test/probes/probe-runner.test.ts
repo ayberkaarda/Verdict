@@ -208,7 +208,11 @@ describe('runProbes', () => {
       },
     });
     budget.dispose();
-    expect(result.status).toBe('completed');
+    // Its targets were not covered: incomplete without a stop reason, the others unaffected.
+    const idor = result.probes.find((probe) => probe.id === 'idor');
+    expect(idor).toMatchObject({ status: 'incomplete', candidates: [] });
+    expect(idor !== undefined && 'reason' in idor).toBe(false);
+    expect(result.probes.filter((probe) => probe.status === 'completed')).toHaveLength(5);
     expect(logs.some((line) => line.includes('probe idor failed (TypeError)'))).toBe(true);
   });
 });

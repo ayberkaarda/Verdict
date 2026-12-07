@@ -537,7 +537,11 @@ export type ProbeCheckOutcome =
   | { readonly status: 'completed'; readonly candidates: readonly ProbeCandidate[] }
   | {
       readonly status: 'incomplete';
-      readonly reason: ProbeStopReason;
+      /**
+       * Why it stopped early; absent when it ran to the end without covering its targets (every
+       * request failed in transport, or the check failed unexpectedly).
+       */
+      readonly reason?: ProbeStopReason;
       readonly candidates: readonly ProbeCandidate[];
     }
   | {
@@ -558,6 +562,11 @@ export interface ProbeCheckContext<P extends ProbeId = ProbeId> {
   nonce(): string;
   /** Redacts and caps text for an observation or a log line (default cap 300 characters). */
   redact(text: string, maxChars?: number): RedactedText;
+  /**
+   * Builds a redacted exchange from data the check derived itself (`createProbeExchange` with the
+   * run redactor), e.g. a structure-only record of another user's response (IDOR).
+   */
+  exchange(input: ProbeExchangeInput): ProbeExchange;
   log(level: LogLevel, text: RedactedText): void;
 }
 

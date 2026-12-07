@@ -122,6 +122,8 @@ export interface FakeBrowserOptions {
   /** Called when the browser logs the session out. */
   readonly onLogout?: (sessionId: string) => void;
   readonly logoutActions?: number;
+  /** The logout does not complete. */
+  readonly logoutFails?: boolean;
   readonly attempt?: (index: number) => FakeReply;
 }
 
@@ -142,6 +144,8 @@ export function harness<P extends ProbeId>(
     readonly app: FakeApp;
     readonly browser?: FakeBrowserOptions | null;
     readonly cap?: number;
+    /** URLs whose request fails in transport (no response). */
+    readonly transportFails?: (url: URL) => boolean;
   },
 ): Harness<P> {
   const requests: string[] = [];
@@ -164,6 +168,9 @@ export function harness<P extends ProbeId>(
         return Promise.reject(new ProbeRefusedError('not_in_origin_set', 'out of scope'));
       }
       debit();
+      if (input.transportFails?.(parsed) === true) {
+        return Promise.reject(new Error('connect ECONNREFUSED'));
+      }
       const sid = options?.session?.id ?? null;
       requests.push(`GET ${parsed.href}${sid === null ? '' : ` [${sid}]`}`);
       return Promise.resolve(fakeResponse(probe, parsed, input.app(parsed, sid)));
@@ -205,6 +212,9 @@ export function harness<P extends ProbeId>(
       logout: (current) => {
         debit();
         options.onLogout?.(current.id);
+        if (options.logoutFails === true) {
+          return Promise.resolve({ ok: false, reason: 'no_logout' });
+        }
         return Promise.resolve({ ok: true, exchange: null });
       },
       attemptSyntheticLogin: (): Promise<ProbeLoginAttempt> => {
@@ -251,6 +261,7 @@ export function harness<P extends ProbeId>(
       return nonce.toString(16).padStart(12, '0');
     },
     redact: (text, maxChars) => redactProbeText(text, redactor, maxChars),
+    exchange: (record) => createProbeExchange(record, redactor),
     log: (_level, text: RedactedText) => {
       logs.push(text);
     },
