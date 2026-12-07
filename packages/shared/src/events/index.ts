@@ -4,6 +4,7 @@ import {
   LlmRoleSchema,
   OpenApiApprovalRequestSchema,
   RunTargetSchema,
+  ScannerSummarySchema,
   type ContractRunModeSchema,
 } from '../contract/methods.js';
 import { FindingSchema, IdSchema, TimestampSchema } from '../domain/entities.js';
@@ -12,6 +13,7 @@ import {
   AxeStatusSchema,
   FindingCategorySchema,
   FindingSourceSchema,
+  FindingVerificationSchema,
   LogLevelSchema,
   PatchStatusSchema,
   PhaseEventStatusSchema,
@@ -196,6 +198,10 @@ export const FindingSummarySchema = z.object({
   patchStatus: PatchStatusSchema,
   resultId: IdSchema.nullable(),
   target: z.string().nullable(),
+  /** Scanner and probe rule (`secrets.private-key`, `deps.advisory:<id>`); absent from older producers. */
+  ruleId: z.string().nullable().optional(),
+  /** Scanner and probe findings: how the finding was confirmed; absent otherwise. */
+  verification: FindingVerificationSchema.nullable().optional(),
 });
 export type FindingSummary = z.infer<typeof FindingSummarySchema>;
 
@@ -326,6 +332,8 @@ export const RunSummarySchema = z.object({
   openapi: OpenApiSummarySchema.optional(),
   /** Visual regression; absent when the run had no kept page to check. */
   visual: VisualSummarySchema.optional(),
+  /** SCANNING (SPEC §4.7): `not_run` with `quick_mode` for Quick; absent from older producers. */
+  scanner: ScannerSummarySchema.optional(),
 });
 export type RunSummary = z.infer<typeof RunSummarySchema>;
 

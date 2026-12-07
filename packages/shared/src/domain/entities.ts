@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ScannerSummarySchema } from '../contract/methods.js';
 import {
   AiRunPurposeSchema,
   AxeImpactSchema,
@@ -7,6 +8,7 @@ import {
   EvidenceOwnerKindSchema,
   FindingCategorySchema,
   FindingSourceSchema,
+  FindingVerificationSchema,
   PatchStatusSchema,
   RunEventTypeSchema,
   RunModeSchema,
@@ -76,6 +78,11 @@ export const RunSchema = z.object({
   partial: z.boolean(),
   score: JsonValueSchema.nullable(),
   metrics: JsonValueSchema.nullable(),
+  /**
+   * What SCANNING did (`runs.scanner_json`). Absent until the run finishes and for runs stored
+   * before the scanner existed; the mapper reads SQL NULL back as absent.
+   */
+  scanner: ScannerSummarySchema.nullable().optional(),
 });
 export type Run = z.infer<typeof RunSchema>;
 
@@ -242,6 +249,12 @@ export const FindingSchema = z
     groupKey: z.string(),
     ruleId: z.string().nullable(),
     target: z.string().nullable(),
+    /**
+     * Scanner and probe findings: how the finding was confirmed (SPEC §7). Absent (or null) for
+     * other sources and for rows stored before the column existed; the mapper reads SQL NULL back
+     * as absent.
+     */
+    verification: FindingVerificationSchema.nullable().optional(),
   })
   .superRefine((finding, ctx) => {
     if (
