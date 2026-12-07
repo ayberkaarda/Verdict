@@ -1,7 +1,12 @@
 import { createInterface } from 'node:readline/promises';
 import { Command, CommanderError, Option } from 'commander';
 import { createEngineHandlers, ENGINE_VERSION, exportSpecs } from '@verdict/core';
-import { ENGINE_EVENT_METHOD, encodeFrame, type RunEvent } from '@verdict/shared';
+import {
+  ENGINE_EVENT_METHOD,
+  encodeFrame,
+  PROVISIONING_PROGRESS_METHOD,
+  type RunEvent,
+} from '@verdict/shared';
 import { redirectConsoleToStderr } from './console-guard.js';
 import { checkDatabase, openDataDirDatabase } from './db-check.js';
 import { runEngine, STDIO_LLM_FALLBACK, warnNoFallbackAnswer } from './engine.js';
@@ -145,6 +150,14 @@ export function createProgram(): Command {
                     method: ENGINE_EVENT_METHOD,
                     params: { runId, seq, event },
                   }),
+                );
+              },
+            },
+            provisioning: {
+              // Browser download progress is a notification too (SPEC §1.2).
+              onProgress: (params) => {
+                process.stdout.write(
+                  encodeFrame({ jsonrpc: '2.0', method: PROVISIONING_PROGRESS_METHOD, params }),
                 );
               },
             },
