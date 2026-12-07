@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppShell } from './app/AppShell';
 import { BackendContext } from './app/backend';
 import { HistoryContext } from './app/history';
@@ -28,6 +28,7 @@ import { HistoryScreen } from './screens/HistoryScreen';
 import { RunViewScreen } from './screens/RunViewScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { TestDetailScreen } from './screens/TestDetailScreen';
+import { statusRetryDelay } from './ui/provisioning';
 
 const UNAVAILABLE: StatusView = { label: 'Unavailable', tone: 'failed', busy: false };
 const PREVIEW: StatusView = { label: 'Preview', tone: 'neutral', busy: false, detail: 'demo data' };
@@ -123,6 +124,8 @@ export function App({ backend, history }: { backend: RunBackend; history: Histor
   );
   const runLive = useRunStore((state) => state.current?.status === 'running');
   const setup = useProvisioning((state) => state.setup);
+  const checkState = useProvisioning((state) => state.check);
+  const checkTick = useProvisioning((state) => state.status === null);
 
   // Host tools and the browser (SPEC §1.2): checked at start and again whenever the engine
   // (re)starts without an answer yet. A missing browser opens the first-run screen.
@@ -137,6 +140,29 @@ export function App({ backend, history }: { backend: RunBackend; history: Histor
       void provisioning.refresh();
     }
   }, [engineState, engineInstance]);
+
+  // The first status call can fail while the engine stays up (timeout, a slow tool probe):
+  // retry with a bounded backoff so the first-run gate still appears.
+  const retries = useRef(0);
+  useEffect(() => {
+    if (checkState !== 'error' || !checkTick || setup !== 'pending') {
+      if (checkState === 'ready') {
+        retries.current = 0;
+      }
+      return undefined;
+    }
+    const delay = statusRetryDelay(retries.current);
+    if (delay === null) {
+      return undefined;
+    }
+    const timer = setTimeout(() => {
+      retries.current += 1;
+      void provisioningStore().getState().refresh();
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [checkState, checkTick, setup]);
 
   // Provider settings feed the top bar on every screen; the preview may have loaded them already.
   useEffect(() => {
