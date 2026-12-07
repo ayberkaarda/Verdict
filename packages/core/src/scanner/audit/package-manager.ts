@@ -27,6 +27,8 @@ export type PackageManagerDetection =
       readonly packageManager: Exclude<AuditPackageManager, 'bun'>;
       /** Lockfile relative to the workspace root (`/` separators). */
       readonly lockfile: string;
+      /** package.json names the manager (`packageManager`), so corepack would pick its version. */
+      readonly declared: boolean;
     }
   | {
       readonly status: 'unsupported';
@@ -134,5 +136,5 @@ export async function detectPackageManager(paths: PathPolicy): Promise<PackageMa
       name === null ? 'no lockfile at the project root' : `no ${name} lockfile at the project root`,
     );
   }
-  return { status: 'supported', packageManager: name, lockfile };
+  return { status: 'supported', packageManager: name, lockfile, declared: declared !== null };
 }
