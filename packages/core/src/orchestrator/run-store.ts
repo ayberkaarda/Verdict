@@ -16,6 +16,7 @@ import type {
   RunPhase,
   RunStatus,
   RunTarget,
+  ScannerSummary,
   SpecStatus,
   TestResultStatus,
   TestSpec,
@@ -88,6 +89,8 @@ export interface RunFinish {
   readonly partial: boolean;
   readonly score: unknown;
   readonly metrics: unknown;
+  /** What SCANNING did (`runs.scanner_json`); omitted or null: the run did not scan. */
+  readonly scanner?: ScannerSummary | null;
 }
 
 export class RunStore {
@@ -375,6 +378,7 @@ export class RunStore {
         groupKey: finding.groupKey,
         ruleId: finding.ruleId,
         target: finding.target,
+        verification: finding.verification ?? null,
       })
       .run();
   }
@@ -389,6 +393,10 @@ export class RunStore {
         partial: finish.partial,
         scoreJson: finish.score === null ? null : JSON.stringify(finish.score),
         metricsJson: JSON.stringify(finish.metrics),
+        scannerJson:
+          finish.scanner === undefined || finish.scanner === null
+            ? null
+            : JSON.stringify(finish.scanner),
       })
       .where(eq(runs.id, runId))
       .run();
