@@ -261,7 +261,7 @@ describe('probe run options and events', () => {
       kind: 'attached',
       probes: [{ id: 'idor', title: 'IDOR (id manipulation)', maxRequests: 24 }],
       methods: ['GET', 'HEAD', 'POST'],
-      loginAttempts: 20,
+      loginAttempts: 0,
       answerByMs: 30_000,
     };
     const event = { type: 'log', level: 'info', message: 'probe?', probeAuthorisation };

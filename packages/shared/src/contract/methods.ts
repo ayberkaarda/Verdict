@@ -473,9 +473,64 @@ export const AuditSummarySchema = z
 // Probes (SPEC §4.6, §9.7): what the PROBING phase of a Deep run did, carried inside the scanner
 // summary (`runs.scanner_json`). A `not_run` part always names its reason.
 
+/** Requests each probe may send at most (core's `PROBE_CAPS` is this object). */
+export const PROBE_REQUEST_CAPS = {
+  verbose_errors: 12,
+  reflected_xss: 16,
+  open_redirect: 16,
+  idor: 24,
+  auth_bypass: 24,
+  rate_limit: 20,
+} as const satisfies Readonly<Record<z.infer<typeof ContractProbeIdSchema>, number>>;
+
+/** Requests (HTTP, navigations, form submits) over all probes and origins of one run. */
+export const PROBE_MAX_REQUESTS = 150;
+
+/** Failed logins of the synthetic user sent by the rate-limit probe. */
+export const PROBE_LOGIN_ATTEMPTS = 20;
+
+/** Probes that submit the app's own login (and logout) forms, and so need POST. */
+export const PROBE_LOGIN_PROBES = [
+  'idor',
+  'auth_bypass',
+  'rate_limit',
+] as const satisfies readonly z.infer<typeof ContractProbeIdSchema>[];
+
+// The contract compiles without DOM or Node types; every runtime it loads in has the WHATWG URL.
+const WhatwgUrl = (
+  globalThis as unknown as {
+    URL: new (input: string) => { readonly protocol: string; readonly origin: string };
+  }
+).URL;
+
+/**
+ * The canonical form (`new URL(value).origin`) of an http(s) origin, or null. Probe origins are
+ * compared in this form, so `http://localhost:80` and `http://localhost` are one origin.
+ */
+export function canonicalProbeOrigin(value: string): string | null {
+  let url: { readonly protocol: string; readonly origin: string };
+  try {
+    url = new WhatwgUrl(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  return url.origin;
+}
+
+/** Origins that may be probed: managed, or authorised before or during the run. */
+const ELIGIBLE_ORIGIN_STATUSES: ReadonlySet<string> = new Set([
+  'managed',
+  'pre_authorised',
+  'answered',
+]);
+
 /** One origin of the run and how it was decided for probing; only in-scope origins are probed. */
 export const ProbeOriginDecisionSchema = z.object({
-  origin: z.string(),
+  /** An http(s) origin; compared in its canonical form. */
+  origin: z.string().refine((value) => canonicalProbeOrigin(value) !== null, {
+    error: 'not an http(s) origin',
+  }),
   status: ContractProbeOriginStatusSchema,
 });
 
@@ -486,11 +541,31 @@ export const ProbeResultSummarySchema = z
     status: ContractScannerStatusSchema,
     /** Required when `not_run`; may explain `incomplete` (`budget`, `deadline`, `cancelled`). */
     reason: ContractProbeNotRunReasonSchema.optional(),
-    /** HTTP requests, navigations and form submits charged to the probe. */
+    /**
+     * HTTP requests, navigations and form submits charged to the probe, at most its cap. A probe
+     * that did not run may still have spent some (a failed probe login).
+     */
     requests: HistoryCount,
+    /** Findings reported; zero when the probe did not run. */
     findings: HistoryCount,
   })
-  .superRefine(reasonWhenNotRun);
+  .superRefine(reasonWhenNotRun)
+  .superRefine((probe, ctx) => {
+    if (probe.requests > PROBE_REQUEST_CAPS[probe.id]) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a probe sends no more than its cap',
+        path: ['requests'],
+      });
+    }
+    if (probe.status === 'not_run' && probe.findings !== 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'a probe that did not run reports no finding',
+        path: ['findings'],
+      });
+    }
+  });
 
 /** PROBING as a whole. Incomplete probes mark the security score partial; `not_run` never does. */
 export const ProbeSummarySchema = z
@@ -501,66 +576,49 @@ export const ProbeSummarySchema = z
      * explain `incomplete` (`budget`, `deadline`, `cancelled`).
      */
     reason: ContractProbeNotRunReasonSchema.optional(),
-    /** Every origin of the run with its probe decision. */
+    /** Every origin of the run with its probe decision, each canonical origin once. */
     origins: z.array(ProbeOriginDecisionSchema),
     /** One entry per probe, in run order; empty when PROBING did not start. */
     probes: z.array(ProbeResultSummarySchema),
-    /** Requests sent over all probes and origins (one shared cap). */
+    /** Requests sent over all probes and origins, at most `PROBE_MAX_REQUESTS`. */
     requests: HistoryCount,
   })
   .superRefine(reasonWhenNotRun)
   .superRefine((summary, ctx) => {
+    const issue = (message: string, path: (string | number)[]): void => {
+      ctx.addIssue({ code: 'custom', message, path });
+    };
     const ids = new Set<string>();
     let charged = 0;
     for (const [index, probe] of summary.probes.entries()) {
-      if (ids.has(probe.id)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'a probe is listed once',
-          path: ['probes', index],
-        });
-      }
+      if (ids.has(probe.id)) issue('a probe is listed once', ['probes', index]);
       ids.add(probe.id);
       charged += probe.requests;
       if (probe.status === 'incomplete' && summary.status !== 'incomplete') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'an incomplete probe makes the probe phase incomplete',
-          path: ['status'],
-        });
+        issue('an incomplete probe makes the probe phase incomplete', ['status']);
       }
       if (summary.status === 'not_run' && probe.status !== 'not_run') {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'no probe ran when the probe phase did not run',
-          path: ['probes', index, 'status'],
-        });
+        issue('no probe ran when the probe phase did not run', ['probes', index, 'status']);
       }
     }
-    if (charged > summary.requests) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'per-probe requests exceed the total',
-        path: ['requests'],
-      });
+    if (charged > summary.requests) issue('per-probe requests exceed the total', ['requests']);
+    if (summary.requests > PROBE_MAX_REQUESTS) {
+      issue('probes send no more than the shared request cap', ['requests']);
     }
     if (summary.status === 'not_run' && summary.requests !== 0) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'a probe phase that did not run sent no request',
-        path: ['requests'],
-      });
+      issue('a probe phase that did not run sent no request', ['requests']);
     }
     const origins = new Set<string>();
+    let eligible = false;
     for (const [index, decision] of summary.origins.entries()) {
-      if (origins.has(decision.origin)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'an origin is listed once',
-          path: ['origins', index, 'origin'],
-        });
-      }
-      origins.add(decision.origin);
+      const canonical = canonicalProbeOrigin(decision.origin);
+      if (canonical === null) continue;
+      if (origins.has(canonical)) issue('an origin is listed once', ['origins', index, 'origin']);
+      origins.add(canonical);
+      if (ELIGIBLE_ORIGIN_STATUSES.has(decision.status)) eligible = true;
+    }
+    if (!eligible && (summary.status !== 'not_run' || summary.requests > 0)) {
+      issue('probes ran only against a managed or authorised origin', ['origins']);
     }
   });
 export type ProbeOriginDecision = z.infer<typeof ProbeOriginDecisionSchema>;
@@ -1154,26 +1212,55 @@ export const ProbeMethodSchema = z.enum(['GET', 'HEAD', 'POST']);
 /**
  * A run asks to authorise active security probes against an attached or reused loopback service
  * (SPEC §4.6). It is carried by a `log` event; the answer is
- * `engine.run.probeAuthorisation.answer`. The authorisation covers this run only.
+ * `engine.run.probeAuthorisation.answer`. The authorisation covers this run only. The disclosure
+ * must match the probes it lists (core's `buildProbeAuthorisationRequest` derives it): each cap
+ * is the probe's cap, POST is listed exactly when a login probe is, and the 20 synthetic login
+ * attempts exactly when the rate-limit probe is.
  */
-export const ProbeAuthorisationRequestSchema = z.object({
-  /** The loopback origin the probes would send requests to. */
-  origin: z.string(),
-  /** The run attached to the service, or found it already running and reused it. */
-  kind: z.enum(['attached', 'reused']),
-  /** The probes that would run, with their request caps (all share the run's request cap). */
-  probes: z.array(
-    z.object({ id: ContractProbeIdSchema, title: z.string(), maxRequests: HistoryCount }),
-  ),
-  methods: z.array(ProbeMethodSchema),
-  /** Failed logins of a synthetic `@example.invalid` user sent by the rate-limit probe. */
-  loginAttempts: HistoryCount,
-  /**
-   * Estimated milliseconds until PROBING starts; an unanswered request is withdrawn shortly after.
-   * Absent when no estimate exists (front ends then show no countdown).
-   */
-  answerByMs: z.number().nonnegative().optional(),
-});
+export const ProbeAuthorisationRequestSchema = z
+  .object({
+    /** The loopback origin the probes would send requests to. */
+    origin: z.string().refine((value) => canonicalProbeOrigin(value) === value, {
+      error: 'not a canonical http(s) origin',
+    }),
+    /** The run attached to the service, or found it already running and reused it. */
+    kind: z.enum(['attached', 'reused']),
+    /** The probes that would run, with their request caps (all share the run's request cap). */
+    probes: z
+      .array(z.object({ id: ContractProbeIdSchema, title: z.string(), maxRequests: HistoryCount }))
+      .min(1),
+    methods: z.array(ProbeMethodSchema),
+    /** Failed logins of a synthetic `@example.invalid` user sent by the rate-limit probe. */
+    loginAttempts: HistoryCount,
+    /**
+     * Estimated milliseconds until PROBING starts; an unanswered request is withdrawn shortly
+     * after. Absent when no estimate exists (front ends then show no countdown).
+     */
+    answerByMs: z.number().nonnegative().optional(),
+  })
+  .superRefine((request, ctx) => {
+    const issue = (message: string, path: (string | number)[]): void => {
+      ctx.addIssue({ code: 'custom', message, path });
+    };
+    const ids = new Set<string>();
+    for (const [index, probe] of request.probes.entries()) {
+      if (ids.has(probe.id)) issue('a probe is listed once', ['probes', index]);
+      ids.add(probe.id);
+      if (probe.maxRequests !== PROBE_REQUEST_CAPS[probe.id]) {
+        issue('a probe is listed with its own cap', ['probes', index, 'maxRequests']);
+      }
+    }
+    const methods = new Set(request.methods);
+    if (methods.size !== request.methods.length) issue('a method is listed once', ['methods']);
+    const login = PROBE_LOGIN_PROBES.some((id) => ids.has(id));
+    if (!methods.has('GET') || !methods.has('HEAD') || methods.has('POST') !== login) {
+      issue('methods are GET and HEAD, plus POST exactly when a login probe runs', ['methods']);
+    }
+    const attempts = ids.has('rate_limit') ? PROBE_LOGIN_ATTEMPTS : 0;
+    if (request.loginAttempts !== attempts) {
+      issue('login attempts are listed exactly when the rate-limit probe runs', ['loginAttempts']);
+    }
+  });
 export type ProbeAuthorisationRequest = z.infer<typeof ProbeAuthorisationRequestSchema>;
 
 /** A PNG of a visual check (SPEC §9.5), base64-encoded. */

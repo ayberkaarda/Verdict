@@ -321,6 +321,94 @@ describe('engine contract', () => {
     ).toBe(false);
   });
 
+  it('refuses impossible probe summaries: counts, caps, eligible origins, canonical origins', () => {
+    const managed = { origin: 'http://localhost:3000', status: 'managed' };
+    const summary = {
+      status: 'completed',
+      origins: [managed],
+      probes: [{ id: 'verbose_errors', status: 'completed', requests: 12, findings: 1 }],
+      requests: 12,
+    };
+    expect(ProbeSummarySchema.safeParse(summary).success).toBe(true);
+    const bad = (value: unknown): boolean => !ProbeSummarySchema.safeParse(value).success;
+    // A probe never exceeds its own cap, nor the run the shared cap.
+    expect(
+      bad({ ...summary, probes: [{ ...summary.probes[0], requests: 13 }], requests: 13 }),
+    ).toBe(true);
+    expect(bad({ ...summary, requests: 151 })).toBe(true);
+    // A probe that did not run reports no finding (it may have spent requests on a login).
+    const failedLogin = { id: 'idor', status: 'not_run', reason: 'login_failed', requests: 2 };
+    expect(bad({ ...summary, probes: [{ ...failedLogin, findings: 1 }], requests: 2 })).toBe(true);
+    expect(bad({ ...summary, probes: [{ ...failedLogin, findings: 0 }], requests: 2 })).toBe(false);
+    // Requests or a run phase need a managed or authorised origin.
+    const declined = [{ origin: 'http://localhost:3000', status: 'declined' }];
+    expect(bad({ ...summary, origins: declined })).toBe(true);
+    expect(bad({ ...summary, origins: [], probes: [], requests: 0 })).toBe(true);
+    expect(
+      bad({
+        status: 'not_run',
+        reason: 'not_authorised',
+        origins: declined,
+        probes: [],
+        requests: 0,
+      }),
+    ).toBe(false);
+    // Origins compare canonically: a default port is the same origin; a non-URL is refused.
+    expect(
+      bad({
+        ...summary,
+        origins: [managed, { origin: 'HTTP://LOCALHOST:80', status: 'declined' }],
+      }),
+    ).toBe(false);
+    expect(
+      bad({
+        ...summary,
+        origins: [
+          { origin: 'http://localhost', status: 'managed' },
+          { origin: 'http://localhost:80', status: 'declined' },
+        ],
+      }),
+    ).toBe(true);
+    expect(bad({ ...summary, origins: [managed, { origin: 'nope', status: 'declined' }] })).toBe(
+      true,
+    );
+  });
+
+  it('refuses an authorisation request that understates what the probes do', () => {
+    const all = [
+      { id: 'verbose_errors', title: 'Verbose errors', maxRequests: 12 },
+      { id: 'idor', title: 'IDOR', maxRequests: 24 },
+      { id: 'rate_limit', title: 'Login rate limit', maxRequests: 20 },
+    ];
+    const request = {
+      origin: 'http://127.0.0.1:3000',
+      kind: 'attached',
+      probes: all,
+      methods: ['GET', 'HEAD', 'POST'],
+      loginAttempts: 20,
+    };
+    const ok = (value: unknown): boolean =>
+      ProbeAuthorisationRequestSchema.safeParse(value).success;
+    expect(ok(request)).toBe(true);
+    // The rate-limit probe means POST and 20 login attempts, with its own cap.
+    expect(ok({ ...request, methods: ['GET', 'HEAD'] })).toBe(false);
+    expect(ok({ ...request, loginAttempts: 0 })).toBe(false);
+    expect(ok({ ...request, probes: [...all.slice(0, 2), { ...all[2], maxRequests: 0 }] })).toBe(
+      false,
+    );
+    // Without login probes there is no POST and no login attempt.
+    const readOnly = { ...request, probes: [all[0]], methods: ['GET', 'HEAD'], loginAttempts: 0 };
+    expect(ok(readOnly)).toBe(true);
+    expect(ok({ ...readOnly, methods: ['GET', 'HEAD', 'POST'] })).toBe(false);
+    expect(ok({ ...readOnly, loginAttempts: 20 })).toBe(false);
+    expect(ok({ ...readOnly, methods: ['GET'] })).toBe(false);
+    expect(ok({ ...readOnly, methods: ['GET', 'HEAD', 'HEAD'] })).toBe(false);
+    // An empty or repeated probe list, or a non-canonical origin, is refused.
+    expect(ok({ ...readOnly, probes: [] })).toBe(false);
+    expect(ok({ ...readOnly, probes: [all[0], all[0]] })).toBe(false);
+    expect(ok({ ...readOnly, origin: 'http://127.0.0.1:3000/' })).toBe(false);
+  });
+
   it('validates the probe authorisation request and the answer method', () => {
     const request = {
       origin: 'http://127.0.0.1:3000',
