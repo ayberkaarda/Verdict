@@ -30,6 +30,7 @@ import { Presence } from '../motion/Presence';
 import { prefersReducedMotion } from '../motion/reduced-motion';
 import { ViewTransition } from '../motion/ViewTransition';
 import { PingScreen } from '../PingScreen';
+import { TrustHistoryPanel } from '../components/TrustHistoryPanel';
 import {
   GROUP_LABEL,
   type ProfileGroup,
@@ -52,6 +53,7 @@ const SECTIONS = [
   { id: 'settings-projects', label: 'Projects' },
   { id: 'settings-api', label: 'API operations' },
   { id: 'settings-engine', label: 'Engine' },
+  { id: 'settings-trust', label: 'Trust and consent' },
 ] as const;
 
 type SectionId = (typeof SECTIONS)[number]['id'];
@@ -156,6 +158,13 @@ export function SettingsScreen({ onPingReply }: { onPingReply: (ok: boolean) => 
               <div className="max-w-[560px]">
                 <PingScreen onReply={onPingReply} />
               </div>
+            </section>
+            <section
+              id="settings-trust"
+              aria-label="Trust and consent"
+              className="mt-12 scroll-mt-6 border-t border-line pt-8"
+            >
+              <TrustHistoryPanel />
             </section>
           </div>
         </div>
