@@ -1,0 +1,259 @@
+import { useId } from 'react';
+import type { Severity } from '../engine/history-types';
+import {
+  type SecurityCounts,
+  type SecurityRow,
+  type SeverityFilter,
+  type StateFilter,
+  VERIFY_CONTEXT_LINES,
+  fixed2,
+  impactText,
+} from '../ui/security';
+import { SEVERITY_LABEL, SEVERITY_ORDER } from '../ui/status-style';
+import { SeverityLabel } from './FindingBadges';
+import { CodeIcon, GlobeIcon, InfoIcon, PackageIcon, SearchIcon } from './icons';
+import { Panel } from './primitives';
+import { VerificationChip } from './VerificationChip';
+
+const COLUMNS = 'grid grid-cols-[92px_minmax(0,1fr)_48px_128px_52px] items-center gap-x-3.5';
+
+function Chip({
+  pressed,
+  onClick,
+  label,
+  count,
+}: {
+  pressed: boolean;
+  onClick: () => void;
+  label: string;
+  count?: number | undefined;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={`filter-chip inline-flex h-7 items-center gap-1.5 rounded-control border px-2.5 text-[13px] ${
+        pressed ? 'border-line-2 bg-bg-3 font-semibold text-text' : 'border-transparent text-text-2'
+      }`}
+    >
+      {label}
+      {count === undefined ? null : (
+        <span className="text-text-3 tabular-nums">{String(count)}</span>
+      )}
+    </button>
+  );
+}
+
+/** `rule  <icon> path:48:7`: the path may shorten, the position never does. */
+export function TargetLine({ row }: { row: SecurityRow }) {
+  const Icon = row.kind === 'url' ? GlobeIcon : row.kind === 'package' ? PackageIcon : CodeIcon;
+  return (
+    <span className="flex min-w-0 items-center gap-2 font-mono text-[11px] leading-4 text-text-3">
+      <span className="shrink-0 text-text-2">{row.ruleId}</span>
+      <Icon aria-hidden className="size-3 shrink-0" />
+      <span className="flex min-w-0">
+        <span className="truncate">{row.path}</span>
+        {row.position === '' ? null : <span className="shrink-0">{row.position}</span>}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The run's security findings (DESIGN.md "SecurityFindingList"): severity and verification
+ * filters, a search over rule, file and URL, and one selectable row per finding with its
+ * confidence, verification state and what it takes off the score.
+ */
+export function SecurityFindingList({
+  rows,
+  total,
+  counts,
+  scope,
+  severity,
+  state,
+  query,
+  selectedId,
+  onSeverity,
+  onState,
+  onQuery,
+  onSelect,
+}: {
+  /** Rows after filtering. */
+  rows: readonly SecurityRow[];
+  total: number;
+  counts: SecurityCounts;
+  /** Right of the title: `SAST · dependency audit no consent`. */
+  scope: string;
+  severity: SeverityFilter;
+  state: StateFilter;
+  query: string;
+  selectedId: string | null;
+  onSeverity: (value: SeverityFilter) => void;
+  onState: (value: StateFilter) => void;
+  onQuery: (value: string) => void;
+  onSelect: (id: string) => void;
+}) {
+  const titleId = useId();
+  const searchId = useId();
+  return (
+    <Panel
+      title={
+        <>
+          Security findings
+          <span className="text-small font-normal text-text-3 tabular-nums">{String(total)}</span>
+        </>
+      }
+      titleId={titleId}
+      right={<span className="truncate text-small text-text-3">{scope}</span>}
+    >
+      <div className="border-b border-line px-4 py-3">
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filters">
+          <Chip
+            label="All"
+            count={counts.total}
+            pressed={severity === 'all'}
+            onClick={() => {
+              onSeverity('all');
+            }}
+          />
+          {SEVERITY_ORDER.map((entry: Severity) => (
+            <Chip
+              key={entry}
+              label={SEVERITY_LABEL[entry]}
+              count={counts.severity[entry]}
+              pressed={severity === entry}
+              onClick={() => {
+                onSeverity(entry);
+              }}
+            />
+          ))}
+          <span aria-hidden className="mx-2 h-5 w-px bg-line-2" />
+          <Chip
+            label="Any state"
+            pressed={state === 'any'}
+            onClick={() => {
+              onState('any');
+            }}
+          />
+          <Chip
+            label="Counted"
+            count={counts.counted}
+            pressed={state === 'counted'}
+            onClick={() => {
+              onState('counted');
+            }}
+          />
+          <Chip
+            label="Unverified"
+            count={counts.unverified}
+            pressed={state === 'unverified'}
+            onClick={() => {
+              onState('unverified');
+            }}
+          />
+          <Chip
+            label="Rejected"
+            count={counts.rejected}
+            pressed={state === 'rejected'}
+            onClick={() => {
+              onState('rejected');
+            }}
+          />
+        </div>
+        <label htmlFor={searchId} className="relative mt-2.5 block">
+          <span className="sr-only">Search findings</span>
+          <SearchIcon
+            aria-hidden
+            className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-text-3"
+          />
+          <input
+            id={searchId}
+            type="search"
+            value={query}
+            placeholder="Rule, file or URL"
+            onChange={(event) => {
+              onQuery(event.target.value);
+            }}
+            className="field h-[30px] pl-8 font-sans text-[13px]"
+            data-testid="security-search"
+          />
+        </label>
+      </div>
+      <div
+        aria-hidden
+        className={`${COLUMNS} border-b border-line bg-bg-2 px-4 py-2 text-label font-semibold tracking-[0.04em] text-text-3 uppercase`}
+      >
+        <span>Severity</span>
+        <span>Finding · rule · target</span>
+        <span className="text-right">Conf.</span>
+        <span>Verification</span>
+        <span className="text-right">Score</span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="px-4 py-6 text-small text-text-3">
+          {total === 0
+            ? 'The scanner reported no security findings.'
+            : 'No finding matches these filters.'}
+        </p>
+      ) : (
+        <ul data-testid="security-list">
+          {rows.map((row) => {
+            const selected = row.id === selectedId;
+            const rejected = row.verification === 'llm_rejected';
+            return (
+              <li key={row.id} className="border-b border-line">
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => {
+                    onSelect(row.id);
+                  }}
+                  data-finding={row.id}
+                  className={`security-row ${COLUMNS} w-full px-4 py-[9px] text-left ${selected ? 'bg-bg-3 shadow-[inset_2px_0_0_var(--color-accent)]' : ''}`}
+                >
+                  <SeverityLabel severity={row.severity} />
+                  <span className="min-w-0">
+                    <span className={`block truncate ${rejected ? 'text-text-2' : 'text-text'}`}>
+                      {row.title}
+                    </span>
+                    <span className="mt-0.5 block">
+                      <TargetLine row={row} />
+                    </span>
+                  </span>
+                  <span
+                    className={`text-right font-mono text-mono tabular-nums ${row.confidence < 0.8 ? 'text-text-2' : 'text-text'}`}
+                  >
+                    {fixed2(row.confidence)}
+                  </span>
+                  <span>
+                    <VerificationChip
+                      verification={row.verification}
+                      confidence={row.verifiedConfidence}
+                    />
+                  </span>
+                  <span
+                    className={`text-right font-mono text-mono tabular-nums ${row.impact > 0 ? 'text-text' : 'text-text-3'}`}
+                    aria-label={
+                      row.impact > 0 ? `lowers security by ${fixed2(row.impact)}` : 'not counted'
+                    }
+                  >
+                    {row.impact > 0 ? impactText(row.impact) : '—'}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="flex gap-2 px-4 py-3 text-small text-text-3">
+        <InfoIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+        <span>
+          Findings under 0.8 confidence are checked by the analyzer model with{' '}
+          {String(VERIFY_CONTEXT_LINES)} lines of context on each side, while model calls remain.
+          Each rule and target counts once.
+        </span>
+      </p>
+    </Panel>
+  );
+}
