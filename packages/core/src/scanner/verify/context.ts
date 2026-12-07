@@ -28,6 +28,43 @@ export function escapeMarkup(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
+/** A project-derived string as one redacted JSON string: no raw newline can start a new prompt line. */
+export function quoted(redactor: Redactor, text: string): string {
+  return JSON.stringify(redactor.redact(text));
+}
+
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
+const PEM_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
+const KEY_WITHHELD = '[private key line withheld]';
+
+/** Replaces every line of a private-key block (BEGIN through END, or to EOF) in place. */
+function withholdPrivateKeys(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  let inside = false;
+  for (const line of lines) {
+    if (!inside && PEM_BEGIN.test(line)) inside = true;
+    if (inside) {
+      out.push(KEY_WITHHELD);
+      if (PEM_END.test(line)) inside = false;
+    } else {
+      out.push(line);
+    }
+  }
+  return out;
+}
+
+/**
+ * Redacts the whole file as one text (so multi-line patterns are caught) with line numbers kept.
+ * If masking changed the line count, every line is redacted on its own after private-key blocks
+ * were withheld, which keeps the numbering at the cost of some multi-line context.
+ */
+function redactLines(text: string, redactor: Redactor): string[] {
+  const original = withholdPrivateKeys(splitLines(text));
+  const whole = splitLines(redactor.redact(original.join('\n')));
+  if (whole.length === original.length) return whole;
+  return original.map((line) => redactor.redact(line));
+}
+
 function wrap(body: string, truncated: boolean): VerifyContext {
   return { text: `${OPEN}\n${body}\n${CLOSE}`, truncated };
 }
@@ -36,15 +73,15 @@ export function secretMetadata(candidate: SecretScanCandidate, redactor: Redacto
   const location = candidate.locations[0];
   const rows: string[] = ['Secret-like literal (the value is withheld).'];
   if (location !== undefined) {
-    rows.push(`Position: ${redactor.redact(location.path)}:${String(location.line)}`);
+    rows.push(`Position: ${quoted(redactor, location.path)}, line ${String(location.line)}`);
   }
   const secret = candidate.secret;
   rows.push(
-    `Assigned to: ${secret.identifier === null ? 'no identifier' : redactor.redact(secret.identifier)}`,
+    `Assigned to: ${secret.identifier === null ? 'no identifier' : quoted(redactor, secret.identifier)}`,
     `Length: ${String(secret.length)} characters`,
     `Entropy: ${secret.entropy.toFixed(2)} bits per character`,
     `Character classes: ${secret.charClasses.length === 0 ? 'none' : secret.charClasses.join(', ')}`,
-    `Provider format: ${secret.provider === null ? 'none recognized' : redactor.redact(secret.provider)}`,
+    `Provider format: ${secret.provider === null ? 'none recognized' : quoted(redactor, secret.provider)}`,
   );
   return wrap(escapeMarkup(rows.join('\n')), false);
 }
@@ -77,9 +114,7 @@ export async function buildVerifyContext(
   } catch {
     return wrap('The source file could not be read.', false);
   }
-  // Redact line by line first, so a cut can never reveal part of a literal; then the shown window
-  // once more as a block, which also masks multi-line forms (private keys).
-  const lines = splitLines(text).map((line) => redactor.redact(line));
+  const lines = redactLines(text, redactor);
   const focus = Math.min(Math.max(location.line, 1), Math.max(lines.length, 1));
   let from = Math.max(1, focus - VERIFY_CONTEXT_LINES);
   let to = Math.min(lines.length, focus + VERIFY_CONTEXT_LINES);
@@ -90,7 +125,7 @@ export async function buildVerifyContext(
     return escapeMarkup(redactor.redact(shown.join('\n')));
   };
   const header = (start: number, end: number): string =>
-    `File ${escapeMarkup(redactor.redact(location.path))}, lines ${String(start)}-${String(end)} (rule fired at line ${String(focus)}):`;
+    `File ${escapeMarkup(quoted(redactor, location.path))}, lines ${String(start)}-${String(end)} (rule fired at line ${String(focus)}):`;
   let truncated = false;
   let body = `${header(from, to)}\n${render(from, to)}`;
   // Drop the line farthest from the focus until the block fits the token cap.
