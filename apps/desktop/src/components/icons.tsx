@@ -365,3 +365,63 @@ export function SearchIcon(props: IconProps) {
     </Icon>
   );
 }
+
+/** Deterministic verification: a check in a rounded square. */
+export function CheckSquareIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="4" y="4" width="16" height="16" rx="3.5" />
+      <path d="m8.5 12.2 2.4 2.4 4.6-4.8" />
+    </Icon>
+  );
+}
+
+/** LLM-verified: a check in a circle. */
+export function CheckCircleIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="m8.4 12.2 2.4 2.4 4.8-4.9" />
+    </Icon>
+  );
+}
+
+/** Unverified: a question mark in a circle. */
+export function QuestionCircleIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M9.6 9.6a2.5 2.5 0 0 1 4.8.9c0 1.6-2.4 2.1-2.4 3.4M12 16.6v.1" />
+    </Icon>
+  );
+}
+
+/** Rejected by verification: a slashed circle. */
+export function SlashCircleIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="m6 6 12 12" />
+    </Icon>
+  );
+}
+
+/** A package (dependency audit). */
+export function PackageIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z" />
+      <path d="m4 7.5 8 4.5 8-4.5M12 12v9M8 5.3l8 4.5" />
+    </Icon>
+  );
+}
+
+/** An information note. */
+export function InfoIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 11v5M12 8v.1" />
+    </Icon>
+  );
+}
