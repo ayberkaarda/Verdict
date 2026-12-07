@@ -6,7 +6,7 @@ import { AdaptiveRoundsPanel } from '../components/AdaptiveRoundsPanel';
 import { Button } from '../components/Button';
 import { FindingList, findingRows } from '../components/FindingList';
 import { HealthPanel } from '../components/HealthPanel';
-import { BackIcon, PlayIcon, StopIcon } from '../components/icons';
+import { BackIcon, PlayIcon, ShareIcon, StopIcon } from '../components/icons';
 import { LiveLog } from '../components/LiveLog';
 import { LlmFallbackDialog } from '../components/LlmFallbackDialog';
 import { OpenApiApprovalDialog } from '../components/OpenApiApprovalDialog';
@@ -62,6 +62,7 @@ import { PROBE_ANSWER_GRACE_MS, originTag, probeCardView, requestTiming } from '
 import { ROLE_INFO } from '../ui/providers';
 import { isSecurityFinding, securityRows } from '../ui/security';
 import type { DisplayStatus } from '../ui/status-style';
+import { shareStore } from '../ui/share';
 import { useNow } from '../ui/use-now';
 import { useResource } from '../ui/use-resource';
 
@@ -653,6 +654,23 @@ function RunView({
               {outcome === undefined ? null : (
                 <StatusChip status={outcome.status}>{outcome.label}</StatusChip>
               )}
+              <Button
+                variant="secondary"
+                icon={<ShareIcon />}
+                aria-haspopup="dialog"
+                onClick={() => {
+                  shareStore()
+                    .getState()
+                    .openFor({
+                      runId: run.runId,
+                      runLabel: runLabel(run.runId),
+                      projectName: projectNameOf(run.target),
+                    });
+                }}
+                data-testid="share-report"
+              >
+                Share report
+              </Button>
               {readOnly ? (
                 <Button
                   variant="secondary"
