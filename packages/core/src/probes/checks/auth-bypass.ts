@@ -10,10 +10,13 @@ import type { ProbeCheck, ProbeExchange, ProbeResponse } from '../types.js';
 import {
   ensureBudget,
   guarded,
+  loginNotDone,
+  isStateChanging,
   notRun,
   refusesAnonymous,
   servesContent,
   shapeOf,
+  transportFailures,
   tryGet,
 } from './shared.js';
 
@@ -43,7 +46,14 @@ export const authBypassCheck: ProbeCheck<'auth_bypass'> = {
       // Pages that may need a login: authenticated crawl pages first, then routes.
       const urls = new Map<string, URL>();
       const add = (url: URL | null): void => {
-        if (url === null || !context.scope.has(url) || SESSION_PATH.test(url.pathname)) return;
+        if (
+          url === null ||
+          !context.scope.has(url) ||
+          SESSION_PATH.test(url.pathname) ||
+          isStateChanging(url)
+        ) {
+          return;
+        }
         url.hash = '';
         if (!urls.has(url.href)) urls.set(url.href, url);
       };
@@ -58,7 +68,7 @@ export const authBypassCheck: ProbeCheck<'auth_bypass'> = {
 
       ensureBudget(context);
       const login = await browser.login();
-      if (!login.ok) return notRun(login.reason);
+      if (!login.ok) return loginNotDone(context, login.reason);
       const { session, identity } = login;
       const action = actions.find((candidate) => candidate.origin === session.origin);
       if (action === undefined) return notRun('no_logout');
@@ -76,6 +86,14 @@ export const authBypassCheck: ProbeCheck<'auth_bypass'> = {
         protectedPages.push({ url, anonymous, shape: shapeOf(mine) });
       }
       if (protectedPages.length === 0) {
+        // With failed requests the pages may be protected but were never checked: not covered.
+        if (transportFailures(context) > 0) {
+          context.log(
+            'warn',
+            context.redact('auth_bypass: requests failed before a protected page was found'),
+          );
+          return { status: 'incomplete', candidates: [] };
+        }
         context.log('info', context.redact('auth_bypass: no protected page found'));
         return undefined;
       }
@@ -83,8 +101,11 @@ export const authBypassCheck: ProbeCheck<'auth_bypass'> = {
       ensureBudget(context);
       const logout = await browser.logout(session, action);
       if (!logout.ok) {
-        context.log('warn', context.redact('auth_bypass: the logout action did not complete'));
-        return undefined;
+        context.log(
+          'warn',
+          context.redact('auth_bypass: the logout action did not complete; not covered'),
+        );
+        return { status: 'incomplete', candidates: [] };
       }
 
       for (const page of protectedPages) {

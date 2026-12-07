@@ -74,3 +74,41 @@ describe('session after logout probe', () => {
     expect(await authBypassCheck.run(noSpec.context)).toMatchObject({ reason: 'no_login_page' });
   });
 });
+
+describe('session after logout probe: uncovered runs', () => {
+  it('is incomplete when the probe login fails or the logout does not complete', async () => {
+    const failedLogin = harness('auth_bypass', {
+      surface,
+      app: app(new Set()),
+      browser: { loginFails: 'login_failed' },
+    });
+    expect(await authBypassCheck.run(failedLogin.context)).toEqual({
+      status: 'incomplete',
+      candidates: [],
+    });
+    const failedLogout = harness('auth_bypass', {
+      surface,
+      app: app(new Set()),
+      browser: { logoutFails: true },
+    });
+    expect(await authBypassCheck.run(failedLogout.context)).toEqual({
+      status: 'incomplete',
+      candidates: [],
+    });
+  });
+});
+
+describe('session after logout probe: transport failures', () => {
+  it('is incomplete when logged-in requests fail before a protected page is found', async () => {
+    const run = harness('auth_bypass', {
+      surface,
+      app: app(new Set()),
+      browser: {},
+      transportFails: (url) => url.pathname === '/account',
+    });
+    expect(await authBypassCheck.run(run.context)).toEqual({
+      status: 'incomplete',
+      candidates: [],
+    });
+  });
+});
