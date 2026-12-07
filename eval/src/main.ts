@@ -31,12 +31,14 @@ async function loadBugs(fixture: string): Promise<SeededBug[]> {
       throw new Error(`${fixture}/bugs.json has an invalid entry`);
     }
     const extra = item as Record<string, unknown>;
-    const { scenario, env, location, expectedSource } = extra;
+    const { scenario, env, location, expectedSource, ruleId, line } = extra;
     return {
       id,
       kind: kind as SeededBug['kind'],
       path,
       detail,
+      ...(typeof ruleId === 'string' ? { ruleId } : {}),
+      ...(typeof line === 'number' ? { line } : {}),
       ...(typeof scenario === 'string' ? { scenario } : {}),
       ...(typeof env === 'object' && env !== null ? { env: env as Record<string, string> } : {}),
       ...(location === null ? { location: null } : {}),
