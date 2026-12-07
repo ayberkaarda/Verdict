@@ -8,7 +8,13 @@ import {
   RunSummarySchema,
   PatchStatusSchema,
   PatchStatusValues,
+  ProbeIdValues,
+  ProbeNotRunReasonValues,
+  ProbeOriginStatusValues,
+  RunEventSchema,
+  RunOptionsSchema,
   RunPhaseSchema,
+  RunPhaseValues,
   RunSchema,
   SpecOriginSchema,
   SpecStatusSchema,
@@ -61,6 +67,22 @@ describe('domain enums', () => {
     ]);
     expect(AuditNotRunReasonValues).toContain('registry_changed');
     expect(AuditNotRunReasonValues).toContain('quick_mode');
+  });
+
+  it('adds the probe enums and the probing phase after scanning', () => {
+    expect(RunPhaseValues.indexOf('probing')).toBe(RunPhaseValues.indexOf('scanning') + 1);
+    expect(RunPhaseValues.indexOf('reporting')).toBe(RunPhaseValues.indexOf('probing') + 1);
+    expect([...ProbeIdValues]).toEqual([
+      'verbose_errors',
+      'reflected_xss',
+      'open_redirect',
+      'idor',
+      'auth_bypass',
+      'rate_limit',
+    ]);
+    expect(ProbeNotRunReasonValues).toContain('not_authorised');
+    expect(ProbeNotRunReasonValues).toContain('no_logout');
+    expect(ProbeOriginStatusValues).toContain('not_in_origin_set');
   });
 
   it('covers every RunOrchestrator state', () => {
@@ -137,6 +159,19 @@ describe('domain entities', () => {
     expect(RunSchema.safeParse({ ...run, scanner: { status: 'not_run' } }).success).toBe(false);
     expect(RunSummarySchema.shape.scanner.safeParse(scanner).success).toBe(true);
     expect(RunSummarySchema.shape.scanner.safeParse(undefined).success).toBe(true);
+    const probes = {
+      status: 'not_run',
+      reason: 'mode',
+      origins: [{ origin: 'http://localhost:3000', status: 'not_answered' }],
+      probes: [],
+      requests: 0,
+    };
+    // Absent is the canonical form of the nested probe summary too.
+    expect(RunSchema.parse({ ...run, scanner: { ...scanner, probes } })).toStrictEqual({
+      ...run,
+      scanner: { ...scanner, probes },
+    });
+    expect(RunSchema.parse({ ...run, scanner })).not.toHaveProperty('scanner.probes');
     const summary = {
       id: 'f1',
       source: 'scanner',
@@ -197,5 +232,45 @@ describe('domain entities', () => {
     const withoutFinishedAt: Record<string, unknown> = { ...run };
     delete withoutFinishedAt['finishedAt'];
     expect(RunSchema.safeParse(withoutFinishedAt).success).toBe(false);
+  });
+});
+
+describe('probe run options and events', () => {
+  const target = { kind: 'attach', url: 'http://127.0.0.1:3000' } as const;
+
+  it('accepts at most eight pre-authorised probe origins', () => {
+    const origins = Array.from({ length: 8 }, (_, i) => `http://127.0.0.1:${String(3000 + i)}`);
+    expect(RunOptionsSchema.parse({ target, mode: 'deep', probeOrigins: origins })).toEqual({
+      target,
+      mode: 'deep',
+      probeOrigins: origins,
+    });
+    expect(
+      RunOptionsSchema.safeParse({
+        target,
+        mode: 'deep',
+        probeOrigins: [...origins, 'http://127.0.0.1:4000'],
+      }).success,
+    ).toBe(false);
+    expect(RunOptionsSchema.safeParse({ target, probeOrigins: [''] }).success).toBe(false);
+  });
+
+  it('carries a probe authorisation request on log events', () => {
+    const probeAuthorisation = {
+      origin: 'http://127.0.0.1:3000',
+      kind: 'attached',
+      probes: [{ id: 'idor', title: 'IDOR (id manipulation)', maxRequests: 24 }],
+      methods: ['GET', 'HEAD', 'POST'],
+      loginAttempts: 20,
+      answerByMs: 30_000,
+    };
+    const event = { type: 'log', level: 'info', message: 'probe?', probeAuthorisation };
+    expect(RunEventSchema.parse(event)).toEqual(event);
+    expect(
+      RunEventSchema.safeParse({
+        ...event,
+        probeAuthorisation: { ...probeAuthorisation, methods: ['DELETE'] },
+      }).success,
+    ).toBe(false);
   });
 });

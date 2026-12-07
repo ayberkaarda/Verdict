@@ -3,6 +3,7 @@ import {
   EndpointLocalitySchema,
   LlmRoleSchema,
   OpenApiApprovalRequestSchema,
+  ProbeAuthorisationRequestSchema,
   RunTargetSchema,
   ScannerSummarySchema,
   ScoreBreakdownSchema,
@@ -48,6 +49,12 @@ export const RunOptionsSchema = z.strictObject({
   trustWorkspace: z.boolean().optional(),
   /** The explicit setting that permits a non-loopback attach URL; confirmation is still asked. */
   allowNonLoopback: z.boolean().optional(),
+  /**
+   * Loopback origins authorised for active security probes in this run only (Deep; SPEC §4.6).
+   * The orchestrator normalises them and refuses the run (`invalid_target`) for a non-loopback
+   * or malformed origin. Never stored.
+   */
+  probeOrigins: z.array(z.string().min(1).max(2048)).max(8).optional(),
 });
 export type RunOptions = z.infer<typeof RunOptionsSchema>;
 export type RunOptionsInput = z.input<typeof RunOptionsSchema>;
@@ -369,6 +376,12 @@ export const RunEventSchema = z.discriminatedUnion('type', [
      * `engine.run.openapiApproval.answer` while its other tests keep running.
      */
     openapiApproval: OpenApiApprovalRequestSchema.optional(),
+    /**
+     * A probe authorisation request (SPEC §4.6): the run waits for
+     * `engine.run.probeAuthorisation.answer` while its tests keep running; without an answer by
+     * the time PROBING starts the request is withdrawn and the origin is not probed.
+     */
+    probeAuthorisation: ProbeAuthorisationRequestSchema.optional(),
   }),
   z.object({
     type: z.literal('service_status'),
