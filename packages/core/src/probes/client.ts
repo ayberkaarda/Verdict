@@ -15,7 +15,7 @@ import {
   type SafeHttpConnectorFactory,
 } from '../network/safe-http-client.js';
 import { OriginSet } from '../network/origin-set.js';
-import type { Redactor } from '../security/redactor.js';
+import { createRedactor, type RedactionStream, type Redactor } from '../security/redactor.js';
 import { ENGINE_VERSION } from '../version.js';
 import {
   createProbeExchange,
@@ -45,18 +45,115 @@ export function probeHeaders(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Redaction of run-time secrets
+
+/** Shortest cookie value or generated secret masked in exchanges (shorter ones are not secret). */
+export const PROBE_SECRET_MIN_CHARS = 6;
+
+/**
+ * The run's redactor plus the secrets the probes learn while they run: session cookie values
+ * (also those a response sets) and the synthetic user's passwords. They are registered before
+ * the response that may echo them is turned into an exchange.
+ */
+export interface ProbeRedactor extends Redactor {
+  add(secret: string): void;
+}
+
+export function createProbeRedactor(base: Redactor): ProbeRedactor {
+  const secrets = new Set<string>();
+  let extra: Redactor | null = null;
+  return {
+    add(secret): void {
+      if (secret.length < PROBE_SECRET_MIN_CHARS) return;
+      const before = secrets.size;
+      secrets.add(secret);
+      for (const form of [
+        encodeURIComponent(secret),
+        new URLSearchParams({ v: secret }).toString().slice(2),
+      ]) {
+        if (form.length >= PROBE_SECRET_MIN_CHARS) secrets.add(form);
+      }
+      if (secrets.size !== before) extra = createRedactor({ dynamicSecrets: [...secrets] });
+    },
+    redact: (text) => base.redact(extra === null ? text : extra.redact(text)),
+    stream(): RedactionStream {
+      const outer = base.stream();
+      const inner = extra?.stream() ?? null;
+      return {
+        push: (chunk) => outer.push(inner === null ? chunk : inner.push(chunk)),
+        end: () => (inner === null ? '' : outer.push(inner.end())) + outer.end(),
+      };
+    },
+  };
+}
+
+function asProbeRedactor(redactor: Redactor): ProbeRedactor {
+  return 'add' in redactor && typeof redactor.add === 'function'
+    ? (redactor as ProbeRedactor)
+    : createProbeRedactor(redactor);
+}
+
+/** Cookie values a `set-cookie` header (or several, joined by ", " or newlines) sets. */
+export function setCookieValues(header: string | undefined): string[] {
+  if (header === undefined) return [];
+  return header
+    .split(/\n|,(?=\s*[^;=\s,]+=)/)
+    .map((part) => part.split(';')[0] ?? '')
+    .map((pair) => pair.slice(pair.indexOf('=') + 1).trim())
+    .filter((value) => value !== '');
+}
+
+// ---------------------------------------------------------------------------------------------
+// One probe request in flight
+
+/** Serialises every probe request of a run: the HTTP client's and each browser hop. */
+export interface ProbeDispatcher {
+  /** Resolves with a release function once no other probe request is in flight. */
+  acquire(): Promise<() => void>;
+}
+
+export function createProbeDispatcher(): ProbeDispatcher {
+  let tail: Promise<void> = Promise.resolve();
+  return {
+    acquire(): Promise<() => void> {
+      let release = (): void => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const ready = tail.then(() => {
+        let done = false;
+        return (): void => {
+          if (done) return;
+          done = true;
+          release();
+        };
+      });
+      tail = tail.then(() => held);
+      return ready;
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
 // Sessions
 
-/** A cookie of a probe session snapshot. */
+/** A cookie of a probe session snapshot, with the attributes it was set with. */
 export interface ProbeSessionCookie {
   readonly name: string;
   readonly value: string;
+  readonly domain: string;
   readonly path: string;
+  /** Epoch seconds; -1 for a session cookie. */
+  readonly expires: number;
+  readonly httpOnly: boolean;
+  readonly secure: boolean;
+  readonly sameSite: 'Strict' | 'Lax' | 'None';
 }
 
 /**
  * Holds the cookie snapshots behind the opaque `ProbeSession` handles. Only the probe client and
- * browser hold a vault; a session is usable only on the canonical origin it was issued for.
+ * browser hold a vault; a session is usable only on the canonical origin it was issued for, and
+ * its cookie values are registered with the probe redactor when it is issued.
  */
 export interface ProbeSessionVault {
   issue(origin: string, cookies: readonly ProbeSessionCookie[]): ProbeSession;
@@ -67,7 +164,8 @@ export interface ProbeSessionVault {
   cookies(session: ProbeSession): readonly ProbeSessionCookie[];
   /**
    * The `Cookie` header for `url`; throws `ProbeRefusedError('session_origin')` unless the session
-   * was issued by this vault and `url` is on the session's canonical origin.
+   * was issued by this vault and `url` is on the session's canonical origin. Cookie attributes
+   * apply as in a browser (path, `Secure`, host).
    */
   cookieHeader(session: ProbeSession, url: URL): string | undefined;
 }
@@ -78,7 +176,15 @@ function pathMatches(cookiePath: string, requestPath: string): boolean {
   return requestPath.startsWith(prefix);
 }
 
-export function createProbeSessionVault(): ProbeSessionVault {
+function domainMatches(domain: string, hostname: string): boolean {
+  const cookieDomain = domain.replace(/^\./, '').toLowerCase();
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return host === cookieDomain || host.endsWith(`.${cookieDomain}`);
+}
+
+export function createProbeSessionVault(secrets?: {
+  add(secret: string): void;
+}): ProbeSessionVault {
   const store = new WeakMap<ProbeSession, { origin: string; cookies: ProbeSessionCookie[] }>();
   const lookup = (session: ProbeSession): { origin: string; cookies: ProbeSessionCookie[] } => {
     const entry = store.get(session);
@@ -91,6 +197,7 @@ export function createProbeSessionVault(): ProbeSessionVault {
     issue(origin, cookies): ProbeSession {
       const canonical = canonicalProbeOrigin(origin);
       if (canonical === null) throw new RangeError('A probe session needs an http(s) origin');
+      for (const cookie of cookies) secrets?.add(cookie.value);
       const session = Object.freeze({ id: randomUUID(), origin: canonical }) as ProbeSession;
       store.set(session, { origin: canonical, cookies: cookies.map((c) => ({ ...c })) });
       return session;
@@ -101,7 +208,12 @@ export function createProbeSessionVault(): ProbeSessionVault {
       if (canonicalProbeOrigin(url.href) !== entry.origin || session.origin !== entry.origin) {
         throw new ProbeRefusedError('session_origin', 'The session belongs to another origin');
       }
-      const matching = entry.cookies.filter((c) => pathMatches(c.path, url.pathname));
+      const matching = entry.cookies.filter(
+        (c) =>
+          pathMatches(c.path, url.pathname) &&
+          domainMatches(c.domain, url.hostname) &&
+          (!c.secure || url.protocol === 'https:'),
+      );
       if (matching.length === 0) return undefined;
       return matching.map((c) => `${c.name}=${c.value}`).join('; ');
     },
@@ -183,8 +295,11 @@ export function createProbeSafeHttpClient(
 export interface ProbeHttpOptions extends ProbeNetworkOptions {
   readonly scope: ProbeScope;
   readonly budget: ProbeBudget;
+  /** A `ProbeRedactor` shares its run-time secrets with the browser; any redactor is wrapped. */
   readonly redactor: Redactor;
   readonly sessions: ProbeSessionVault;
+  /** Shared with the probe browser so one probe request is in flight run-wide. */
+  readonly dispatcher?: ProbeDispatcher;
   /** Defaults to `ENGINE_VERSION`. */
   readonly engineVersion?: string;
   /** Replaces the probe SafeHttpClient (tests of a single layer). */
@@ -201,7 +316,9 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 /** Creates the probe HTTP client (plan §1.3, first and second layer). */
 export function createProbeHttp(options: ProbeHttpOptions): ProbeHttpPool {
-  const { scope, budget, redactor, sessions } = options;
+  const { scope, budget, sessions } = options;
+  const redactor = asProbeRedactor(options.redactor);
+  const dispatcher = options.dispatcher ?? createProbeDispatcher();
   const client =
     options.client ??
     createProbeSafeHttpClient({
@@ -212,8 +329,6 @@ export function createProbeHttp(options: ProbeHttpOptions): ProbeHttpPool {
         ? {}
         : { createConnector: options.createConnector }),
     });
-  // One probe request in flight at a time.
-  let queue: Promise<unknown> = Promise.resolve();
 
   const send = async (
     probe: ProbeId,
@@ -234,19 +349,27 @@ export function createProbeHttp(options: ProbeHttpOptions): ProbeHttpPool {
       if (cookie !== undefined) headers['cookie'] = cookie;
     }
     headers['accept-encoding'] = 'identity';
-    budget.debit(probe, 'http');
+    const release = await dispatcher.acquire();
+    let response: Awaited<ReturnType<SafeHttpClient['request']>>;
     const started = performance.now();
-    const response = await client.request({
-      url,
-      method,
-      headers,
-      redirect: 'manual',
-      truncate: true,
-      signal: budget.signal,
-      timeoutMs: PROBE_LIMITS.requestTimeoutMs,
-      maxResponseBytes: PROBE_LIMITS.maxResponseBytes,
-    });
+    try {
+      budget.debit(probe, 'http');
+      response = await client.request({
+        url,
+        method,
+        headers,
+        redirect: 'manual',
+        truncate: true,
+        signal: budget.signal,
+        timeoutMs: PROBE_LIMITS.requestTimeoutMs,
+        maxResponseBytes: PROBE_LIMITS.maxResponseBytes,
+      });
+    } finally {
+      release();
+    }
     const durationMs = performance.now() - started;
+    // Cookies this response sets are secrets before anything of it is recorded.
+    for (const value of setCookieValues(response.headers['set-cookie'])) redactor.add(value);
     const visible = withoutSecretHeaders(response.headers);
     const rawLocation = visible['location'];
     const location =
@@ -281,14 +404,7 @@ export function createProbeHttp(options: ProbeHttpOptions): ProbeHttpPool {
   return {
     forProbe(probe): ProbeHttp {
       return {
-        get(url, getOptions = {}): Promise<ProbeResponse> {
-          const next = queue.then(
-            () => send(probe, url, getOptions),
-            () => send(probe, url, getOptions),
-          );
-          queue = next.catch(() => undefined);
-          return next;
-        },
+        get: (url, getOptions = {}) => send(probe, url, getOptions),
       };
     },
     close: () => client.close(),
