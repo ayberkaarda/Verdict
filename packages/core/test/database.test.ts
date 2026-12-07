@@ -46,6 +46,17 @@ const EXPECTED_TRIGGERS = [
   'spec_revisions_retained',
 ];
 
+/** Trigger statements by name; checkouts may store the migration files with CRLF line ends. */
+function triggerStatements(sqlite: { prepare(sql: string): { all(): unknown[] } }): unknown[] {
+  return sqlite
+    .prepare("select name, sql from sqlite_master where type = 'trigger' order by name")
+    .all()
+    .map((row) => {
+      const { name, sql } = row as { name: string; sql: string };
+      return { name, sql: sql.replaceAll('\r\n', '\n') };
+    });
+}
+
 describe('DatabaseService', () => {
   let dir: string;
 
@@ -239,6 +250,111 @@ describe('DatabaseService', () => {
       // Deleting the run still cascades to its findings after the rebuild.
       sqlite.prepare('delete from runs where id = ?').run(run.id);
       expect(sqlite.prepare('select count(*) as n from findings').get()).toEqual({ n: 0 });
+    } finally {
+      upgraded.close();
+    }
+  });
+
+  it('upgrades a 0005 database to the probing phase and keeps runs, indexes, keys and triggers', () => {
+    const before = join(dir, 'migrations-0005');
+    cpSync(MIGRATIONS_FOLDER, before, { recursive: true });
+    const index = journal.entries.findIndex((entry) => entry.tag === '0006_probing_phase');
+    expect(index).toBeGreaterThan(0);
+    writeFileSync(
+      join(before, 'meta', '_journal.json'),
+      JSON.stringify({ ...journal, entries: journal.entries.slice(0, index) }),
+    );
+    const filePath = join(dir, 'verdict.db');
+    const old = createDatabase({ filePath, migrationsFolder: before });
+    old.sqlite
+      .prepare(
+        `insert into runs (id, project_id, target_json, origins_json, mode, status, phase,
+           started_at, partial, scanner_json)
+         values (?, null, '{}', '[]', 'deep', 'completed', 'done', 1, 0, '{"status":"x"}')`,
+      )
+      .run(run.id);
+    expect(() =>
+      old.sqlite
+        .prepare(
+          `insert into runs (id, project_id, target_json, origins_json, mode, status, phase,
+             started_at, partial) values ('r-old', null, '{}', '[]', 'deep', 'running',
+             'probing', 1, 0)`,
+        )
+        .run(),
+    ).toThrow(/CHECK/);
+    old.sqlite
+      .prepare(`insert into run_events (run_id, ts, type, payload_json) values (?, 1, 'log', '{}')`)
+      .run(run.id);
+    old.sqlite
+      .prepare(
+        `insert into findings (id, run_id, source, severity, confidence, category, title,
+           observations_json, hypothesis, recommendation, reproduction_steps_json, patch_status,
+           files_json, critic_json, group_key, rule_id, target, verification)
+         values ('f-old', ?, 'scanner', 'high', 1, 'security', 't', '[]', '', '', '[]', 'none',
+           '[]', 'null', 'g', 'code.eval', 'src/a.ts', 'deterministic')`,
+      )
+      .run(run.id);
+    const triggerSql = triggerStatements(old.sqlite);
+    old.close();
+
+    const upgraded = createDatabase({ filePath });
+    try {
+      const { sqlite } = upgraded;
+      expect(sqlite.prepare('select id, mode, phase, scanner_json from runs').all()).toEqual([
+        { id: run.id, mode: 'deep', phase: 'done', scanner_json: '{"status":"x"}' },
+      ]);
+      // The rebuilt table accepts the new phase and still refuses unknown ones.
+      sqlite.prepare("update runs set phase = 'probing' where id = ?").run(run.id);
+      expect(sqlite.prepare('select phase from runs').get()).toEqual({ phase: 'probing' });
+      expect(() =>
+        sqlite.prepare("update runs set phase = 'probe' where id = ?").run(run.id),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        sqlite.prepare("update runs set mode = 'turbo' where id = ?").run(run.id),
+      ).toThrow(/CHECK/);
+      expect(() =>
+        sqlite.prepare("update runs set status = 'paused' where id = ?").run(run.id),
+      ).toThrow(/CHECK/);
+      const ddl = (
+        sqlite.prepare("select sql from sqlite_master where name = 'runs'").get() as {
+          sql: string;
+        }
+      ).sql;
+      for (const constraint of ['runs_mode_check', 'runs_status_check', 'runs_phase_check']) {
+        expect(ddl).toContain(constraint);
+      }
+      const indexes = sqlite
+        .prepare(
+          "select name from sqlite_master where type = 'index' and tbl_name = 'runs' and sql is not null",
+        )
+        .all();
+      expect(indexes).toEqual([{ name: 'runs_project_started_idx' }]);
+      const fks = sqlite.prepare('pragma foreign_key_list(runs)').all() as {
+        table: string;
+        on_delete: string;
+      }[];
+      expect(fks.map((fk) => [fk.table, fk.on_delete])).toEqual([['projects', 'CASCADE']]);
+      const triggers = sqlite
+        .prepare("select name from sqlite_master where type = 'trigger' order by name")
+        .all()
+        .map((row) => (row as { name: string }).name);
+      expect(triggers).toEqual(EXPECTED_TRIGGERS);
+      // The history guards that read `runs` are recreated word for word.
+      expect(triggerStatements(sqlite)).toEqual(triggerSql);
+      expect(sqlite.pragma('foreign_key_check')).toEqual([]);
+      expect(sqlite.pragma('integrity_check', { simple: true })).toBe('ok');
+      // Child tables still reference the rebuilt table: orphans are refused, deletes cascade.
+      expect(() =>
+        sqlite
+          .prepare(
+            `insert into run_events (run_id, ts, type, payload_json)
+             values ('no-such-run', 1, 'log', '{}')`,
+          )
+          .run(),
+      ).toThrow(/FOREIGN KEY/);
+      sqlite.prepare('delete from runs where id = ?').run(run.id);
+      expect(sqlite.prepare('select count(*) as n from findings').get()).toEqual({ n: 0 });
+      expect(sqlite.prepare('select count(*) as n from run_events').get()).toEqual({ n: 0 });
     } finally {
       upgraded.close();
     }
