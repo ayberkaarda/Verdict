@@ -158,12 +158,14 @@ function NodeMissingBlock({ checking, onCheck }: { checking: boolean; onCheck: (
 function BrowserBody({
   card,
   download,
+  cancelling,
   status,
   onStart,
   onCancel,
 }: {
   card: BrowserCardState;
   download: DownloadState;
+  cancelling: boolean;
   status: ProvisioningStatus | null;
   onStart: () => void;
   onCancel: () => void;
@@ -252,7 +254,8 @@ function BrowserBody({
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={download.downloadId === null}
+                disabled={download.downloadId === null || cancelling}
+                aria-busy={cancelling}
                 onClick={onCancel}
                 data-testid="cancel-download"
               >
@@ -260,6 +263,11 @@ function BrowserBody({
               </Button>
             ) : null}
           </div>
+          {failed || download.message === null ? null : (
+            <p role="alert" className="text-small text-failed" data-testid="download-notice">
+              {download.message}
+            </p>
+          )}
         </>
       )}
       {failed ? (
@@ -317,9 +325,10 @@ export function FirstRunView({
   state: Pick<
     ProvisioningState,
     'status' | 'check' | 'download' | 'refresh' | 'startDownload' | 'cancelDownload' | 'closeSetup'
-  >;
+  > & { cancelling?: boolean };
 }) {
   const { status, download, refresh, startDownload, cancelDownload, closeSetup } = state;
+  const cancelling = state.cancelling === true;
   const checking = state.check === 'checking';
 
   const rows = hostRows(status, checking);
@@ -411,6 +420,7 @@ export function FirstRunView({
               <BrowserBody
                 card={card}
                 download={download}
+                cancelling={cancelling}
                 status={status}
                 onStart={() => {
                   void startDownload();

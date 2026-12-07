@@ -38,6 +38,8 @@ export interface ProvisioningState {
   error: string | null;
   download: DownloadState;
   setup: SetupScreen;
+  /** A cancel request is in flight. */
+  cancelling: boolean;
   /** Detects host tools and the browser again. */
   refresh: () => Promise<void>;
   /** Starts the Chromium download: only ever on the user's click. */
@@ -148,12 +150,36 @@ export function createProvisioningStore(
     }
   };
 
+  // Events seen while the install call is in flight: their download is unknown until the reply.
+  let early: ProvisioningProgressParams[] = [];
+  let settleSeq = 0;
+
+  /** After a finished download the follow-up status must agree, or the download failed. */
+  const verifyDone = async (): Promise<void> => {
+    const seq = ++settleSeq;
+    await store.getState().refresh();
+    const { status, download, check } = store.getState();
+    if (seq !== settleSeq || download.phase !== 'done' || check !== 'ready') {
+      return;
+    }
+    if (status !== null && status.browser.state !== 'installed') {
+      store.setState({
+        download: {
+          ...download,
+          phase: 'failed',
+          message: 'The browser is still not installed after the download.',
+        },
+      });
+    }
+  };
+
   const store = createStore<ProvisioningState>()((set, get) => ({
     check: 'idle',
     status: null,
     error: null,
     download: IDLE,
     setup: 'pending',
+    cancelling: false,
     async refresh() {
       set({ check: 'checking', error: null });
       try {
@@ -189,6 +215,7 @@ export function createProvisioningStore(
       if (downloadActive(get().download.phase)) {
         return;
       }
+      early = [];
       set({ download: { ...IDLE, phase: 'starting' } });
       try {
         const result = await backend.installBrowser();
@@ -200,16 +227,16 @@ export function createProvisioningStore(
         }
         if (result.alreadyInstalled || result.downloadId === null) {
           set({ download: { ...IDLE, phase: 'done' } });
-          await get().refresh();
+          await verifyDone();
           return;
         }
         const id = result.downloadId;
-        set((state) =>
-          // Progress may have arrived before the reply; keep it if it is for this download.
-          state.download.downloadId === id
-            ? state
-            : { download: { ...state.download, phase: 'resolving', downloadId: id } },
-        );
+        const mine = early.filter((event) => event.downloadId === id);
+        early = [];
+        set((state) => ({ download: { ...state.download, phase: 'resolving', downloadId: id } }));
+        for (const event of mine) {
+          get().receive(event, now());
+        }
       } catch (error) {
         set({ download: { ...IDLE, phase: 'failed', message: errorMessage(error) } });
       }
@@ -219,24 +246,42 @@ export function createProvisioningStore(
       if (!downloadActive(download.phase) || download.downloadId === null) {
         return;
       }
-      const cancelled = await backend.cancelBrowser(download.downloadId);
-      if (cancelled) {
+      if (get().cancelling) {
+        return;
+      }
+      set({ cancelling: true });
+      try {
+        const cancelled = await backend.cancelBrowser(download.downloadId);
         set((state) =>
-          state.download.downloadId === download.downloadId && downloadActive(state.download.phase)
+          cancelled &&
+          state.download.downloadId === download.downloadId &&
+          downloadActive(state.download.phase)
             ? { download: { ...IDLE, phase: 'cancelled' } }
             : state,
         );
+      } catch (error) {
+        set((state) =>
+          state.download.downloadId === download.downloadId && downloadActive(state.download.phase)
+            ? { download: { ...state.download, message: errorMessage(error) } }
+            : state,
+        );
+      } finally {
+        set({ cancelling: false });
       }
     },
     receive(progress, at) {
       const before = get().download;
+      if (before.phase === 'starting' && before.downloadId === null) {
+        early.push(progress);
+        return;
+      }
       const next = applyProgress(before, progress, at);
       if (next === before) {
         return;
       }
       set({ download: next });
       if (progress.phase === 'done') {
-        void get().refresh();
+        void verifyDone();
       }
     },
     openSetup() {

@@ -151,7 +151,7 @@ export function browserCardState(
   if (download.phase === 'failed') {
     return 'failed';
   }
-  if (status?.browser.state === 'installed' || download.phase === 'done') {
+  if (status?.browser.state === 'installed') {
     return 'done';
   }
   return download.phase === 'cancelled' ? 'cancelled' : 'idle';
@@ -292,4 +292,9 @@ export function setupFooter(
         ready: true,
         continueLabel,
       };
+}
+
+/** Delay before re-reading a failed first status (attempt 0 is the first retry), or null to stop. */
+export function statusRetryDelay(attempt: number): number | null {
+  return attempt >= 5 ? null : Math.min(1000 * 2 ** attempt, 15000);
 }
