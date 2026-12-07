@@ -28,7 +28,7 @@ English | [Türkçe](README.tr.md)
 
 ## Features
 
-Phases 0 to 5 are implemented; the [roadmap](#project-status) shows which phase delivers the rest (security probes, installers).
+Phases 0 to 6 are implemented; the [roadmap](#project-status) shows that installers and first-run provisioning remain.
 
 - **Managed launch and attach mode.** Verdict detects JavaScript and TypeScript projects (`npm`, `pnpm`, `yarn`, `bun`, including multi-service workspaces), shows the launch plan and starts every service. Any app already running on a local URL, whatever its stack, can be tested in attach mode.
 - **Deterministic discovery.** Framework, package manager and dev command detection, route extraction (Next.js, React Router, Express, Fastify, NestJS, Vue Router), a same-origin crawler with page errors, console errors, HTTP errors, axe results and Web Vitals, and one smoke test per discovered page.
@@ -37,6 +37,7 @@ Phases 0 to 5 are implemented; the [roadmap](#project-status) shows which phase 
 - **Regression memory.** Specs that passed are kept and run first next time; History compares two runs (fixed, new failure, still failing, newly flaky). Flaky retry and fingerprint-based self-heal, applied only after approval.
 - **Health score.** Functional, stability and accessibility sub-scores and, in Standard and Deep modes, security, with a p0 cap and `n/a` instead of a fake 100 ([SPEC §7](docs/SPEC.md#7-health-score)).
 - **Standard and Deep modes.** Adaptive rounds, OpenAPI GET smoke tests, visual regression, a static security scanner, and active security probes that run only against loopback origins of the run.
+- **Security probes, Deep mode.** Six bounded runtime checks for verbose errors, reflected XSS, open redirects, IDOR, sessions after logout and login rate limiting. Probes stay within authorised loopback origins in the run, use per-run consent for attached or reused services, and make the security score partial if coverage is incomplete ([SPEC §9.7](docs/SPEC.md#97-security-probes), [ADR-0008](docs/adr/0008-active-security-probes.md)).
 - **Local and cloud model providers.** Ollama and OpenAI-compatible local servers (LM Studio, llama.cpp, vLLM) by default; with your own API key and consent, Anthropic and OpenAI-compatible cloud endpoints such as OpenAI, Google Gemini, Groq, OpenRouter and Mistral. Planner and analyzer roles can use different providers.
 - **Standard mode.** Up to two adaptive rounds of eight follow-up tests each, aimed at failures, findings and pages without a functional test, then the same failure analysis.
 - **OpenAPI smoke.** GET operations of a discovered OpenAPI document are called and their responses validated against the schema. Attached services need your approval per operation; nothing unapproved is called, redirects are not followed and non-GET methods are never sent.
@@ -155,6 +156,30 @@ The health panel shows the security sub-score and marks it partial when high fin
 
 ![Security sub-score mockup](docs/images/design/p5-health-panel.png)
 
+### Deep dashboard and probe note
+
+Deep mode explains which local targets can be probed and when authorisation is needed.
+
+![Deep dashboard mockup](docs/images/design/p6-dashboard-deep.png)
+
+### Probe authorisation
+
+The native confirmation names the loopback origin, allowed methods, request limits and this-run scope.
+
+![Probe authorisation dialog](docs/images/design/p6-probe-authorisation.png)
+
+### Run probes
+
+The run view shows the PROBING phase, findings and per-check progress summary.
+
+![Run probes view](docs/images/design/p6-run-probes.png)
+
+### Health with probes
+
+The health panel reports probe coverage and marks an incomplete security result partial.
+
+![Health panel with probes](docs/images/design/p6-health-probes.png)
+
 ## Tech stack
 
 | Component | Path | Stack |
@@ -216,6 +241,9 @@ node packages/cli/dist/main.js run --attach http://localhost:3000 --mode standar
 # Standard run with the dependency audit allowed for the npm registry
 node packages/cli/dist/main.js run --attach http://localhost:3000 --mode standard --allow-audit-registry https://registry.npmjs.org
 
+# Deep attach run with active probes authorised for this loopback app
+node packages/cli/dist/main.js run --attach http://localhost:3000 --mode deep --allow-probes http://localhost:3000
+
 # Export the latest run's specs as Playwright tests
 node packages/cli/dist/main.js export --latest --out ./verdict-tests
 
@@ -223,7 +251,7 @@ node packages/cli/dist/main.js export --latest --out ./verdict-tests
 node packages/cli/dist/main.js mcp --root ./my-app --origin http://localhost:3000
 ```
 
-Exit codes of `verdict run`: `0` clean, `1` a failed test at or above `--fail-on` (`p0` by default), `2` startup, crawl or usage error, `130` cancelled. `--approve-openapi-all-parameterless` approves every parameter-free GET operation of an attached service. `--allow-audit-registry <origin>` (repeatable) allows the dependency audit for that registry origin for this invocation, stored desktop consents also apply, and `verdict mcp` accepts the same flag at launch; MCP tools cannot grant it. The MCP server exposes `run_verdict`, `get_findings` and `get_failure_bundle`, and never waits for OpenAPI approval: unapproved operations are skipped.
+Exit codes of `verdict run`: `0` clean, `1` a failed test at or above `--fail-on` (`p0` by default), `2` startup, crawl or usage error, `130` cancelled. `--approve-openapi-all-parameterless` approves every parameter-free GET operation of an attached service. `--allow-audit-registry <origin>` (repeatable) allows the dependency audit for that registry origin for this invocation, stored desktop consents also apply, and `verdict mcp` accepts the same flag at launch; MCP tools cannot grant it. For MCP probes, authority comes only from `verdict mcp --allow-probes <origin>` at launch; elicitation does not authorise probes. The MCP server exposes `run_verdict`, `get_findings` and `get_failure_bundle`, and never waits for OpenAPI approval: unapproved operations are skipped.
 
 ## Testing and quality gates
 
@@ -263,10 +291,10 @@ These are design commitments from the specification; the phase that implements e
 | 3 | Known-failure catalog, source-map stack mapping, failure analysis, deterministic critic, regression memory, flaky retry, approved self-heal | Done |
 | 4 | Standard mode with adaptive rounds, spec export to `.spec.ts`, OpenAPI smoke, visual regression, MCP server | Done |
 | 5 | Static security scanner and opt-in dependency audit | Done |
-| 6 | Active security probes, loopback only | Planned |
+| 6 | Active security probes, loopback only | Done |
 | 7 | Verdict's own end-to-end tests, Windows and Linux installers, first-run provisioning, demo | Planned |
 
-Phases 0 to 5 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export, the MCP server, the static security scanner and the opt-in dependency audit. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates will be published from the evaluation harness once Phases 1 and 3 land.
+Phases 0 to 6 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export, the MCP server, the static security scanner, the opt-in dependency audit and Deep-mode loopback security probes. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates will be published from the evaluation harness once Phases 1 and 3 land.
 
 ### Known limitations
 
@@ -276,6 +304,7 @@ Phases 0 to 5 are merged: the workspace and CI, the engine contract and sidecar,
 - **Process containment has gaps:** a descendant that detaches between two 500 ms samples can be missed by the engine; on Linux, processes that left the sidecar's process group can survive a crash of the sidecar or the shell. An owned cgroup and a Job Object helper for the CLI are follow-ups ([ADR-0004](docs/adr/0004-process-supervision.md)).
 - **SQLite driver verification pending:** [ADR-0002](docs/adr/0002-sqlite-driver-abi.md) is accepted pending Phase 0 CI measurements on Windows and Ubuntu.
 - **Dependency audit egress:** Verdict pins the registry and strips the audit's environment, but it cannot see or block redirects or other requests the package manager makes itself without an egress proxy ([ADR-0007](docs/adr/0007-dependency-audit-consent.md)).
+- **Probe side effects:** Deep probes act on your local app: the logout check may log out the configured test account, and the rate-limit check can send up to 20 synthetic failed logins. A loopback server that forwards elsewhere is detected only when Verdict recognises its proxy configuration ([ADR-0008](docs/adr/0008-active-security-probes.md)).
 - **Scope:** managed launch supports JavaScript and TypeScript projects; other stacks are covered through attach mode only. Windows and Linux are supported; macOS is out of scope.
 
 ## Project structure
