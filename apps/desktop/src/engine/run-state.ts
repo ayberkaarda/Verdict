@@ -4,6 +4,7 @@ import type {
   LogLevel,
   OpenApiApprovalRequest,
   PartialReason,
+  ProbeAuthorisationRequest,
   RunEvent,
   RunLlmInfo,
   RunMode,
@@ -112,6 +113,22 @@ export interface OpenApiState {
   pending: OpenApiApprovalRequest[];
 }
 
+/** A probe authorisation request of the run (SPEC §4.6), with the run-relative time it arrived. */
+export interface ProbeRequestEntry {
+  request: ProbeAuthorisationRequest;
+  receivedMs: number;
+}
+
+/**
+ * Probe authorisation as the renderer follows it: the origins authorised before the run started
+ * (the Dashboard's pre-run dialog) and the requests the run sent for reused services, oldest
+ * first. Nothing here is stored by the engine: authorisation covers one run.
+ */
+export interface ProbeAuthState {
+  preAuthorised: string[];
+  requests: ProbeRequestEntry[];
+}
+
 export interface RunState {
   runId: string;
   mode: RunMode;
@@ -135,6 +152,8 @@ export interface RunState {
   adaptive?: AdaptiveState;
   /** OpenAPI documents and pending approval requests. Absent from older records. */
   openapi?: OpenApiState;
+  /** Probe authorisation of this run. Absent from stored records and older ones. */
+  probes?: ProbeAuthState;
   /** Run-relative time of the last event; the final duration once the run has finished. */
   lastEventMs: number;
 }
@@ -144,9 +163,12 @@ export function createRunState(init: {
   mode: RunMode;
   target: RunTarget;
   startedAt: number;
+  /** Origins authorised for probes before the run started (never stored). */
+  probeOrigins?: readonly string[] | undefined;
 }): RunState {
+  const { probeOrigins, ...rest } = init;
   return {
-    ...init,
+    ...rest,
     status: 'running',
     partial: false,
     phases: {},
@@ -161,6 +183,7 @@ export function createRunState(init: {
     llm: null,
     adaptive: { rounds: [], skipped: false, stop: null },
     openapi: { documents: {}, pending: [] },
+    probes: { preAuthorised: [...(probeOrigins ?? [])], requests: [] },
     lastEventMs: 0,
   };
 }
@@ -204,6 +227,29 @@ export function openapiDocumentFor(
     openapi.documents[origin] ??
     Object.entries(openapi.documents).find(([key]) => key.startsWith(WORKSPACE_DOCUMENT))?.[1]
   );
+}
+
+const EMPTY_PROBES: ProbeAuthState = { preAuthorised: [], requests: [] };
+
+/** The run's probe authorisation state, empty for stored records. */
+export function probesOf(run: RunState): ProbeAuthState {
+  return run.probes ?? EMPTY_PROBES;
+}
+
+/** Records a probe authorisation request; a repeated question for an origin replaces the older. */
+function probeLog(probes: ProbeAuthState, event: LogEvent, atMs: number): ProbeAuthState {
+  const request = event.probeAuthorisation;
+  if (request === undefined) {
+    return probes;
+  }
+  const origin = originKey(request.origin);
+  return {
+    ...probes,
+    requests: [
+      ...probes.requests.filter((entry) => originKey(entry.request.origin) !== origin),
+      { request, receivedMs: atMs },
+    ],
+  };
 }
 
 /** The run's OpenAPI state, empty for records that predate it. */
@@ -621,6 +667,9 @@ export function applyRunEvent(state: RunState, event: RunEvent, atMs: number): R
         ...next,
         adaptive: adaptiveLog(adaptiveOf(state), event),
         openapi: openapiLog(openapiOf(state), event),
+        ...(event.probeAuthorisation === undefined
+          ? {}
+          : { probes: probeLog(probesOf(state), event, atMs) }),
       };
       break;
   }

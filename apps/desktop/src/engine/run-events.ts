@@ -19,6 +19,11 @@ import type {
   OpenApiSummary,
   PatchStatus,
   PhaseEventStatus,
+  ProbeAuthorisationRequest,
+  ProbeId,
+  ProbeNotRunReason,
+  ProbeOriginStatus,
+  ProbeSummary,
   RunMode,
   RunPhase,
   ScannerSummary,
@@ -43,6 +48,11 @@ export type {
   OpenApiSummary,
   PatchStatus,
   PhaseEventStatus,
+  ProbeAuthorisationRequest,
+  ProbeId,
+  ProbeNotRunReason,
+  ProbeOriginStatus,
+  ProbeSummary,
   RunMode,
   RunPhase,
   ScannerSummary,
@@ -205,6 +215,11 @@ export type RunEvent =
       message: string;
       /** An OpenAPI approval request: the run waits for the answer while tests keep running. */
       openapiApproval?: OpenApiApprovalRequest | undefined;
+      /**
+       * A probe authorisation request for an attached or reused loopback service (SPEC §4.6):
+       * withdrawn when PROBING starts without an answer.
+       */
+      probeAuthorisation?: ProbeAuthorisationRequest | undefined;
     }
   | {
       type: 'service_status';
@@ -224,6 +239,11 @@ export type RunEvent =
 export interface RunStartParams {
   target: RunTarget;
   mode: RunMode;
+  /**
+   * Loopback origins the user authorised for active security probes in this run only (Deep;
+   * SPEC §4.6). Never stored by the renderer.
+   */
+  probeOrigins?: string[] | undefined;
 }
 
 export type RunStartResult =

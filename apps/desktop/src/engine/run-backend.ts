@@ -41,6 +41,12 @@ export interface RunBackend {
     operations: readonly string[] | null,
   ): Promise<boolean>;
   /**
+   * Answers a run's probe authorisation request (SPEC §4.6) for exactly `origin` of `runId`:
+   * `true` lets this run probe it, `false` declines. Nothing is stored. Resolves `false` when the
+   * run no longer waits for that origin (answered, withdrawn or finished).
+   */
+  answerProbeAuthorisation(runId: string, origin: string, authorise: boolean): Promise<boolean>;
+  /**
    * The dependency audit of a project folder (SPEC §4.4, §11.3): package manager, lockfile, the
    * registry it would contact and whether that exact origin is consented. Contacts nothing.
    */
@@ -125,6 +131,14 @@ export function createEngineBackend(): RunBackend {
         runId,
         origin,
         operations: operations === null ? null : [...operations],
+      });
+      return accepted;
+    },
+    async answerProbeAuthorisation(runId, origin, authorise) {
+      const { accepted } = await engineCall('engine.run.probeAuthorisation.answer', {
+        runId,
+        origin,
+        authorise,
       });
       return accepted;
     },

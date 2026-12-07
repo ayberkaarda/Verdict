@@ -29,6 +29,7 @@ export async function startRun(backend: RunBackend, params: RunStartParams): Pro
     mode: params.mode,
     target: params.target,
     startedAt: requestedAt,
+    probeOrigins: params.probeOrigins,
   });
   return runId;
 }

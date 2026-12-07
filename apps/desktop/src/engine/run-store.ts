@@ -36,11 +36,21 @@ export interface RunStoreState {
   history: RunState[];
   projects: RecentProject[];
   /** Starts following a run the engine accepted. Replays events that arrived first. */
-  begin: (init: { runId: string; mode: RunMode; target: RunTarget; startedAt: number }) => void;
+  begin: (init: RunInit) => void;
   /** Routes an engine event to its run. `receivedAt` is wall-clock ms. */
   receive: (envelope: RunEventEnvelope, receivedAt: number) => void;
   rememberProject: (path: string) => void;
   setProjectTrust: (path: string, trusted: boolean) => void;
+}
+
+/** What the renderer knows about a run it starts following. */
+export interface RunInit {
+  runId: string;
+  mode: RunMode;
+  target: RunTarget;
+  startedAt: number;
+  /** Origins the user authorised for probes before the run started (this run only). */
+  probeOrigins?: readonly string[] | undefined;
 }
 
 type Persisted = Pick<RunStoreState, 'history' | 'projects'>;
@@ -56,7 +66,7 @@ interface ReceivedEvent {
  * run's events from 1 (`seq`); the bridge may still deliver them late, twice or out of order.
  */
 interface RunStream {
-  init: { runId: string; mode: RunMode; target: RunTarget; startedAt: number };
+  init: RunInit;
   /** Applied events in `seq` order, so a late one can be slotted in and the run re-derived. */
   events: ReceivedEvent[];
   seen: Set<number>;

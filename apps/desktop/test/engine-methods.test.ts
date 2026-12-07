@@ -65,6 +65,10 @@ describe('renderer engine calls', () => {
     }
   });
 
+  it('calls the probe authorisation answer from the run backend', () => {
+    expect(calledMethods()).toContain('engine.run.probeAuthorisation.answer');
+  });
+
   it('lets the renderer answer a probe authorisation request', () => {
     expect(allowlist).toContainEqual(
       expect.objectContaining({
