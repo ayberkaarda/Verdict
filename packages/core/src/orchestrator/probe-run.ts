@@ -6,6 +6,7 @@
 // `security`, source `probe`). A deadline or cancel during PROBING keeps what was reported and
 // marks the probes `incomplete`. Authorisations are never stored.
 
+import { isIP } from 'node:net';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
   canonicalProbeOrigin,
@@ -44,8 +45,10 @@ import type {
   ProbeStopReason,
   ProbeSurface,
 } from '../probes/types.js';
+import { isLoopbackAddress } from '../network/safe-http-client.js';
 import type { Redactor } from '../security/redactor.js';
 import type { BrowserPool } from './browser-stage.js';
+import type { HostPin } from './run-helpers.js';
 
 /**
  * Builds the PROBING stage of one Deep run over the run's browser pool (null: the browser probes
@@ -99,6 +102,14 @@ export interface ProbeRunHost {
    * ids in exchange order.
    */
   report(draft: ProbeFindingDraft, exchanges: readonly ProbeExchange[]): readonly string[];
+  /**
+   * Resolves the host name of in-scope probe origins once, when the decisions are frozen (SPEC
+   * §9.7): every address must be loopback, and the one that accepts connections on `ports` is
+   * pinned. Every probe HTTP and browser hop then connects to that address for the rest of the
+   * phase, so a process that binds another address of the name later receives nothing. A name
+   * that is refused or does not resolve is not probed. Absent: names are not pinned (tests).
+   */
+  readonly pinHost?: (hostname: string, ports: readonly number[]) => Promise<HostPin>;
   /** Creates the probe budget; default `createProbeBudget`. */
   createBudget?(input: { readonly timeMs: number; readonly signal: AbortSignal }): ProbeBudgetLike;
 }
@@ -186,6 +197,12 @@ export function normaliseProbeOrigin(input: string): string {
   return origin;
 }
 
+/** A host name as pins are keyed: lower case, no brackets, no trailing dot. */
+function bareHost(hostname: string): string {
+  const host = hostname.startsWith('[') ? hostname.slice(1, -1) : hostname;
+  return host.toLowerCase().replace(/\.$/, '');
+}
+
 /** The canonical form of an origin the run produced, or null. */
 function canonical(origin: string): string | null {
   return canonicalProbeOrigin(origin);
@@ -210,6 +227,8 @@ export class ProbeRun {
   /** Open questions: aborting one withdraws it. */
   private readonly questions = new Map<string, AbortController>();
   private input: ProbeOriginsInput | null = null;
+  /** The run's pins plus the names pinned when the decisions were frozen. */
+  private pins: Readonly<Record<string, string>> | null = null;
   private result: PhaseResult | null = null;
   /** `prepare` ran: decisions are frozen, no question is asked or answered any more. */
   private frozen = false;
@@ -405,6 +424,51 @@ export class ProbeRun {
     if (this.questions.size > 0 && !this.host.work.aborted) await nextTurn();
     this.frozen = true;
     this.withdraw(true);
+    if (input.appStarted && this.input !== null) this.pins = await this.pinHosts(this.input);
+  }
+
+  /**
+   * Pins the host name of every eligible origin that is neither an address literal nor pinned
+   * yet; an origin whose name cannot be pinned to a loopback address becomes `non_loopback`.
+   */
+  private async pinHosts(input: ProbeOriginsInput): Promise<Readonly<Record<string, string>>> {
+    const pins: Record<string, string> = {};
+    for (const [name, address] of Object.entries(input.hostPins)) pins[bareHost(name)] = address;
+    const pinHost = this.host.pinHost;
+    if (pinHost === undefined) return pins;
+    const names = new Map<string, { origins: string[]; ports: number[] }>();
+    for (const [origin, status] of this.decisions) {
+      if (!ELIGIBLE.has(status)) continue;
+      const url = new URL(origin);
+      const name = bareHost(url.hostname);
+      if (isIP(name) !== 0 || pins[name] !== undefined) continue;
+      const port = url.port === '' ? (url.protocol === 'https:' ? 443 : 80) : Number(url.port);
+      const entry = names.get(name) ?? { origins: [], ports: [] };
+      entry.origins.push(origin);
+      if (!entry.ports.includes(port)) entry.ports.push(port);
+      names.set(name, entry);
+    }
+    // A stopped run probes nothing anyway; its decisions stay as they were.
+    const stopped = (): boolean => this.host.work.aborted;
+    for (const [name, entry] of names) {
+      if (stopped()) break;
+      const pin = await pinHost(name, entry.ports).catch((): HostPin => ({ kind: 'unresolved' }));
+      if (stopped()) break;
+      if (pin.kind === 'pinned' && isLoopbackAddress(pin.address)) {
+        pins[name] = pin.address;
+        this.host.log('info', `security probes reach ${name} at ${pin.address} only`);
+        continue;
+      }
+      const detail =
+        pin.kind === 'refused'
+          ? `it resolves to a non-loopback address (${pin.addresses.join(', ')})`
+          : 'it could not be resolved to a loopback address';
+      for (const origin of entry.origins) {
+        this.decisions.set(origin, 'non_loopback');
+        this.host.log('warn', `security probes will not run against ${origin}: ${detail}`);
+      }
+    }
+    return pins;
   }
 
   /** At least one origin is managed or authorised (after `prepare`). */
@@ -444,7 +508,7 @@ export class ProbeRun {
       managedOrigins: eligible.flatMap(([origin, status]) => (status === 'managed' ? origin : [])),
       authorisedOrigins,
       refusedOrigins,
-      hostPins: origins.hostPins,
+      hostPins: this.pins ?? origins.hostPins,
     });
     // The scope is the authority: an origin it refused is reported with its refusal.
     for (const decision of scope.decisions) {
