@@ -218,8 +218,8 @@ export interface SastResult {
 export interface SecurityHeaderSnapshot {
   readonly contentSecurityPolicy: string | null;
   /**
-   * The page's own CSP has a `frame-ancestors` directive, decided on the full header before the
-   * value is capped (a directive past the cap still counts).
+   * A restrictive `frame-ancestors` directive is present in the page's own CSP, decided on the
+   * full header before the value is capped (a directive past the cap still counts).
    */
   readonly frameAncestors: boolean;
   readonly xFrameOptions: string | null;
