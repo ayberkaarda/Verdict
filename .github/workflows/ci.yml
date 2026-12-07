@@ -207,3 +207,94 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+
+  # The desktop bundle of each OS (NSIS on Windows, AppImage on Linux), unsigned, kept as an
+  # Actions artifact. The packaged smoke installs or extracts it and starts the engine through
+  # the bundled Node with no `node` or `verdict` on PATH; on Windows the release-build check
+  # starts the installed app with a WebView2 debugging port requested through the environment
+  # and asserts that no port opens.
+  bundle:
+    name: Bundle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Install Tauri prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y             libwebkit2gtk-4.1-dev             build-essential             curl             wget             file             libxdo-dev             libssl-dev             libayatana-appindicator3-dev             librsvg2-dev
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build bundle
+        timeout-minutes: 25
+        run: pnpm bundle
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: verdict-bundle-${{ runner.os }}
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Packaged smoke
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          $dir = Join-Path $env:RUNNER_TEMP 'verdict-install'
+          # NSIS: `/D=` must be the last argument and unquoted.
+          Start-Process -FilePath $installer.FullName -ArgumentList '/S', "/D=$dir" -Wait
+          node scripts/package/smoke.mjs $dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VERDICT_INSTALL_DIR=$dir" >> $env:GITHUB_ENV
+
+      - name: Release-build debugging port check
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./scripts/package/check-debug-port.ps1 -InstallDir $env:VERDICT_INSTALL_DIR
+
+      - name: Packaged smoke
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          appimage=$(ls target/release/bundle/appimage/*.AppImage | head -n 1)
+          chmod +x "$appimage"
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/$appimage" --appimage-extract > /dev/null
+          node "$GITHUB_WORKSPACE/scripts/package/smoke.mjs" "$RUNNER_TEMP/squashfs-root"
