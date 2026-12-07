@@ -49,4 +49,15 @@ pnpm eval -- --scenario history-diff --scenario flaky     # repeatable; `--scena
 pnpm eval -- --scenario llm-detection --planner <profile[:model]> [--analyzer <profile[:model]>]
 ```
 
-LLM-free: `catalog-econnrefused`, `server-location`, `history-diff` (kept-first order, fixed and new failure), `flaky`, `heal-a` (pending approval), `heal-b` (locator update needed). Scenarios marked as needing an LLM are skipped with a reason unless `--planner` is given. Scenario runs read the SQLite file through `node:sqlite`.
+LLM-free: `catalog-econnrefused`, `server-location`, `history-diff` (kept-first order, fixed and new failure), `flaky`, `heal-a` (pending approval), `heal-b` (locator update needed), `scanner`, `scanner-quick`. Scenarios marked as needing an LLM are skipped with a reason unless `--planner` is given. Scenario runs read the SQLite file through `node:sqlite`.
+
+### Scanner scenarios
+
+`fixtures/scanner-app` is not part of the default run. Its `bugs.json` has `security` entries `{ ruleId, path, line }` (the file, not a page) and `safe.json` lists look-alikes. `security` findings are never counted as false positives in the default run (other fixtures are scored on pages only).
+
+- `scanner`: a Standard managed run with `--no-llm`. Passes when every seeded `ruleId` is reported with the matching file as `target`, no finding sits under `src/safe/`, `summary.scanner.status` is `completed`, `scanner.audit` is `not_run` with reason `no_consent`, and `score.security` is not null and equal to the value `computeStoredRunScore` gives after reloading the stored run (read through the built `packages/core`).
+- `scanner-quick`: a Quick run. Passes when `score.security` is null, `scanner` is `not_run` with reason `quick_mode` and no security finding is reported.
+
+```
+pnpm eval -- --scenario scanner --scenario scanner-quick
+```
