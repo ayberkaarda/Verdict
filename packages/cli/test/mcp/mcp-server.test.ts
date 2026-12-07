@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, realpath, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable, Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -19,6 +20,7 @@ import {
 import { openDataDirDatabase, type RunStages } from '@verdict/cli';
 import {
   createVerdictMcpServer,
+  mcpCommand,
   NOT_FOUND,
   resolveLaunchGrants,
   type VerdictMcpServer,
@@ -76,6 +78,8 @@ interface Connect {
   /** The answer to every approval request; recorded in `asked`. */
   readonly answer?: boolean | (() => Promise<boolean>);
   readonly clientRoots?: string[];
+  /** `--allow-probes` origins, already canonical. */
+  readonly allowProbes?: string[];
 }
 
 function pause(): { promise: Promise<void>; release: () => void } {
@@ -93,6 +97,7 @@ async function connect(options: Connect = {}) {
     db,
     dataDir,
     grants,
+    allowProbes: options.allowProbes,
     llm: { noLlm: true },
     stderr: process.stderr,
     env: {},
@@ -342,9 +347,10 @@ describe('verdict mcp probe authorisation', () => {
     return run?.scanner?.probes;
   }
 
-  it('forwards only the canonical grant for an approved Deep attach', async () => {
+  it('probes a Deep attach origin named by the launch flag', async () => {
     const { call, asked } = await connect({
       origins: ['http://127.0.0.1:80/', ORIGIN],
+      allowProbes: ['http://127.0.0.1'],
       capabilities: { elicitation: { form: {} } },
       answer: true,
       stages: withProbeStages(stubStages(log)),
@@ -354,13 +360,68 @@ describe('verdict mcp probe authorisation', () => {
       url: 'http://127.0.0.1/landing?token=opaque-value',
     });
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toContain('Allow active security probes against http://127.0.0.1:80');
+    expect(asked[0]).toContain('Start a Deep run against http://127.0.0.1:80');
+    expect(asked[0]).toContain('as allowed by --allow-probes');
     expect(asked[0]).not.toContain('opaque-value');
     expect(await probeSummary(runId)).toMatchObject({
       status: 'completed',
       origins: [{ origin: 'http://127.0.0.1', status: 'pre_authorised' }],
     });
   });
+
+  it('never probes an approved Deep attach whose origin the launch flag did not name', async () => {
+    const { call, asked } = await connect({
+      allowProbes: ['http://127.0.0.1:4999'],
+      capabilities: { elicitation: { form: {} } },
+      answer: true,
+      stages: withProbeStages(stubStages(log)),
+    });
+    const { runId } = await attachRun(call, { mode: 'deep' });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toContain('Security probes will not run against it');
+    expect(await probeSummary(runId)).toMatchObject({
+      status: 'not_run',
+      reason: 'not_authorised',
+      origins: [
+        { origin: ORIGIN, status: 'not_answered' },
+        { origin: 'http://127.0.0.1:4999', status: 'not_in_origin_set' },
+      ],
+    });
+  });
+
+  it.each(['http://10.0.0.7:3000', 'http://127.0.0.1:3000/admin'])(
+    'refuses to start with a launch probe origin that is not a plain loopback origin (%s)',
+    async (origin) => {
+      let text = '';
+      const stderr = new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          text += chunk.toString();
+          done();
+        },
+      });
+      const code = await mcpCommand(
+        {
+          root: [],
+          origin: [],
+          dataDir,
+          allowCloudProvider: [],
+          allowProbes: [origin],
+          noLlm: true,
+        },
+        {
+          stdin: Readable.from([]),
+          stdout: new Writable({
+            write(_chunk, _encoding, done) {
+              done();
+            },
+          }),
+          stderr,
+        },
+      );
+      expect(code).toBe(2);
+      expect(text).toContain('--allow-probes takes a plain loopback http(s) origin');
+    },
+  );
 
   it('refuses a Deep attach when pre-run approval is declined', async () => {
     const { call, asked } = await connect({
@@ -374,39 +435,29 @@ describe('verdict mcp probe authorisation', () => {
     expect(asked).toHaveLength(1);
   });
 
-  it.each(['approved', 'declined', 'unavailable'])(
-    'elicits separate consent for a reused origin (%s)',
-    async (outcome) => {
+  it.each(['launch flag', 'approvals only'])(
+    'authorises a reused origin only by the launch flag (%s)',
+    async (variant) => {
       await new WorkspaceTrustStore(db).grant(project);
       log.reuse = true;
-      let questions = 0;
-      const { call, asked, server } = await connect({
+      const flagged = variant === 'launch flag';
+      const { call, asked } = await connect({
         capabilities: { elicitation: { form: {} } },
-        answer: () => Promise.resolve(++questions <= 2 || outcome === 'approved'),
+        // Every approval the client is asked for is given.
+        answer: true,
+        ...(flagged ? { allowProbes: [ORIGIN] } : {}),
         stages: withProbeStages(stubStages(log)),
       });
-      const capabilities = vi.spyOn(server.server.server, 'getClientCapabilities');
-      if (outcome === 'unavailable') {
-        log.beforeLaunch = () => {
-          capabilities.mockReturnValue({});
-          return Promise.resolve();
-        };
-      }
-      try {
-        const run = await call('run_verdict', { mode: 'deep', projectPath: project });
-        expect(run.isError, run.text).toBe(false);
-        expect(asked).toHaveLength(outcome === 'unavailable' ? 2 : 3);
-        expect(asked[1]).toContain(`Allow active security probes against ${project}`);
-        if (outcome !== 'unavailable') {
-          expect(asked[2]).toContain(`Allow active security probes against ${ORIGIN}`);
-        }
-        const { runId } = JSON.parse(run.text) as RunReport;
-        expect(await probeSummary(runId)).toMatchObject({
-          origins: [{ origin: ORIGIN, status: outcome === 'approved' ? 'answered' : 'declined' }],
-        });
-      } finally {
-        capabilities.mockRestore();
-      }
+      const run = await call('run_verdict', { mode: 'deep', projectPath: project });
+      expect(run.isError, run.text).toBe(false);
+      // The launch and the Deep run are approved; no question is asked about the reused origin.
+      expect(asked).toHaveLength(2);
+      expect(asked[1]).toContain(`Allow active security probes against ${project}`);
+      expect(asked.join(' ')).not.toContain(ORIGIN);
+      const { runId } = JSON.parse(run.text) as RunReport;
+      expect(await probeSummary(runId)).toMatchObject({
+        origins: [{ origin: ORIGIN, status: flagged ? 'pre_authorised' : 'not_answered' }],
+      });
     },
   );
 });

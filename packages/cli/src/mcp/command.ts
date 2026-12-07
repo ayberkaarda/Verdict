@@ -7,6 +7,7 @@ import type { Command } from 'commander';
 import { parseAuditConsentFlags } from '../audit.js';
 import { redirectConsoleToStderr } from '../console-guard.js';
 import { openDataDirDatabase } from '../db-check.js';
+import { parseProbeOrigins } from '../probes.js';
 import { defaultDataDir } from '../run.js';
 import { resolveLaunchGrants } from './grants.js';
 import { createVerdictMcpServer, type McpServerOptions } from './server.js';
@@ -23,6 +24,11 @@ export interface McpCommandOptions {
   readonly allowCloudProvider: readonly string[];
   /** `--allow-audit-registry <origin>`, repeatable; valid for this server session. */
   readonly allowAuditRegistry?: readonly string[] | undefined;
+  /**
+   * `--allow-probes <origin>`, repeatable: loopback origins Deep runs of this session may probe
+   * when attached or reused. The only way MCP authorises such probes.
+   */
+  readonly allowProbes?: readonly string[] | undefined;
   readonly noLlm: boolean;
 }
 
@@ -45,6 +51,8 @@ export async function mcpCommand(options: McpCommandOptions, io: McpCommandIo): 
   if ('error' in auditConsents) return fail(auditConsents.error);
   const grants = await resolveLaunchGrants(options.root, options.origin);
   if ('error' in grants) return fail(grants.error);
+  const allowProbes = parseProbeOrigins(options.allowProbes);
+  if ('error' in allowProbes) return fail(allowProbes.error);
 
   mkdirSync(options.dataDir, { recursive: true });
   let db;
@@ -61,6 +69,7 @@ export async function mcpCommand(options: McpCommandOptions, io: McpCommandIo): 
       dataDir: options.dataDir,
       grants,
       auditConsents,
+      allowProbes,
       llm: {
         planner: options.planner,
         analyzer: options.analyzer,
@@ -110,6 +119,12 @@ export function registerMcpCommand(program: Command): void {
       collect,
       [],
     )
+    .option(
+      '--allow-probes <origin>',
+      'allow security probes against this loopback origin in Deep runs of this server session when it is attached or reused (repeat for each); client approvals never authorise them',
+      collect,
+      [],
+    )
     .option('--no-llm', 'run without the LLM: smoke tests only')
     .action(
       async (options: {
@@ -120,6 +135,7 @@ export function registerMcpCommand(program: Command): void {
         analyzer?: string;
         allowCloudProvider: string[];
         allowAuditRegistry: string[];
+        allowProbes: string[];
         llm: boolean;
       }) => {
         redirectConsoleToStderr();
@@ -132,6 +148,7 @@ export function registerMcpCommand(program: Command): void {
             analyzer: options.analyzer,
             allowCloudProvider: options.allowCloudProvider,
             allowAuditRegistry: options.allowAuditRegistry,
+            allowProbes: options.allowProbes,
             noLlm: !options.llm,
           },
           { stdin: process.stdin, stdout: process.stdout, stderr: process.stderr },

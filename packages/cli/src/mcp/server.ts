@@ -5,8 +5,10 @@
 //
 // - roots and origins come from the launch configuration or the client's roots (grants.ts);
 // - every lookup goes through the core GrantScope; foreign and unknown ids are both "not found";
-// - managed launch and deep runs (active probes) need the user's approval through MCP elicitation,
-//   and are refused when the client offers none; Quick and Standard attaches use origin grants;
+// - managed launch and deep runs need the user's approval through MCP elicitation, and are refused
+//   when the client offers none; Quick and Standard attaches use origin grants;
+// - active probes of an attached or reused app are authorised only by the launch configuration
+//   (`--allow-probes <origin>`); no elicitation answer or tool argument authorises them;
 // - cloud LLM origins are allowed only by the launch configuration (`--allow-cloud-provider`);
 // - dependency audits use stored consent and launch flags (`--allow-audit-registry`).
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -27,8 +29,6 @@ import {
   GrantScope,
   hasWorkspaceGrant,
   isPathGranted,
-  normaliseProbeOrigin,
-  ProbeOriginError,
   resolveGrantedProjectPath,
   runDetailWithoutSource,
   type DatabaseService,
@@ -40,7 +40,7 @@ import type { RunEvent, RunSummary, RunTarget } from '@verdict/shared';
 import { auditConsentCheck } from '../audit.js';
 import { displayText } from '../display-text.js';
 import { childEnvironment, buildLlmStage, type LlmFlags } from '../llm.js';
-import { probeApprovalMessage } from '../probes.js';
+import { deepAttachMessage, probeApprovalMessage } from '../probes.js';
 import { clientRootFolders, effectiveGrants, type LaunchGrants } from './grants.js';
 
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
@@ -66,6 +66,11 @@ export interface McpServerOptions {
   readonly grants: LaunchGrants;
   /** Session audit consent from the server's launch flags. */
   readonly auditConsents?: SessionAuditConsents;
+  /**
+   * `--allow-probes` origins, canonical loopback (`parseProbeOrigins`): the only probe grants of
+   * the session, given to every Deep run. Elicitation answers never add one.
+   */
+  readonly allowProbes?: readonly string[] | undefined;
   /** LLM roles and cloud origins from the launch configuration. */
   readonly llm: LlmFlags;
   /** Diagnostics; never stdout, which carries the protocol. */
@@ -144,6 +149,7 @@ export async function createVerdictMcpServer(
   options: McpServerOptions,
 ): Promise<VerdictMcpServer | { readonly error: string }> {
   const { db, stderr } = options;
+  const allowProbes = [...(options.allowProbes ?? [])];
   const env = options.env ?? process.env;
   const llm = await buildLlmStage(db, options.llm, { env, stderr, ask: undefined });
   if ('error' in llm) return { error: llm.error };
@@ -263,10 +269,8 @@ export async function createVerdictMcpServer(
       stages,
       dataDir: options.dataDir,
       confirm,
-      probeAuthorisation: ({ origin, kind, loginAttempts }) =>
-        kind === 'reused'
-          ? approve(probeApprovalMessage(origin, loginAttempts))
-          : Promise.resolve(false),
+      // No in-run question: attached and reused origins are probed only when the launch flag
+      // `--allow-probes` named them.
       signal: runsStop.signal,
       onEvent: (event, _seq, runId) => {
         if (event.type !== 'run_finished') active.add(runId);
@@ -392,13 +396,19 @@ export async function createVerdictMcpServer(
         target = { kind: 'managed', projectPath };
       }
       if (args.mode === 'deep') {
-        // Deep mode sends active probes; they need their own approval, never from arguments.
+        // Deep mode sends active probes: the run needs approval in the client. That approval
+        // covers a managed launch's own services; an attached or reused app is probed only when
+        // `--allow-probes` named it at launch.
         if (!canElicit()) {
           return refused(
             'deep mode sends active probes, which need approval in the client, and this client offers no approval channel (elicitation)',
           );
         }
-        if (!(await approve(probeApprovalMessage(approvalSubject)))) {
+        const message =
+          target.kind === 'managed'
+            ? probeApprovalMessage(approvalSubject)
+            : deepAttachMessage(approvalSubject, allowProbes);
+        if (!(await approve(message))) {
           return refused('active probes were not approved');
         }
       }
@@ -437,20 +447,16 @@ export async function createVerdictMcpServer(
       if (attachGrant !== undefined && !latest.origins.includes(attachGrant)) {
         return refused('the url is not on a granted origin');
       }
-      let probeOrigin: string | undefined;
-      if (args.mode === 'deep' && attachGrant !== undefined) {
-        try {
-          probeOrigin = normaliseProbeOrigin(attachGrant);
-        } catch (error) {
-          // An attach grant can name a remote origin. The probe grant is loopback-only.
-          if (!(error instanceof ProbeOriginError)) throw error;
-        }
-      }
-      const started = await handlers['engine.run.start']({
-        target,
-        mode: args.mode,
-        ...(probeOrigin === undefined ? {} : { probeOrigins: [probeOrigin] }),
-      });
+      // Probe grants come only from the launch flag; a Deep run gets all of them, and the run
+      // probes those in its own origin set.
+      const started =
+        args.mode === 'deep' && allowProbes.length > 0
+          ? await handlers['engine.run.startWithProbes']({
+              target,
+              mode: args.mode,
+              probeOrigins: allowProbes,
+            })
+          : await handlers['engine.run.start']({ target, mode: args.mode });
       if (!started.ok) return refused(started.message);
       const { runId } = started;
       if (!args.wait) return json({ runId, status: 'running' });
