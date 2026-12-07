@@ -14,7 +14,10 @@ import type { OriginSet } from './origin-set.js';
 // - a redirect is decided from its status and headers alone; its body is destroyed unread;
 // - response size, decompressed size and total time are capped; bodies are streamed and aborted
 //   at the cap.
-// No cookie jar exists and caller `Cookie` headers are dropped.
+// No cookie jar exists and caller `Cookie` headers are dropped, unless the client opts in with
+// `allowCookieHeader` (the probe client only). A client may also restrict its methods
+// (`allowedMethods`), and a request may ask for `redirect: 'manual'`: the first 3xx is returned
+// as is and its `Location` is never contacted.
 
 export const SAFE_HTTP_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 export const SAFE_HTTP_TIMEOUT_MS = 10_000;
@@ -98,6 +101,11 @@ export interface SafeHttpRequest {
    * target is never contacted.
    */
   readonly redirect?: 'follow' | 'manual';
+  /**
+   * Cut a body larger than `maxResponseBytes` at the cap instead of failing with
+   * `response_too_large` (default false). The decompressed size is still capped.
+   */
+  readonly truncate?: boolean;
 }
 
 /**
@@ -142,11 +150,15 @@ export interface SafeHttpResponse {
   readonly url: string;
   /** The URLs that answered with a redirect, in order. */
   readonly redirects: readonly string[];
+  /** The body was cut at the cap (`truncate` requests only). */
+  readonly truncated?: boolean;
   text(): string;
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const DROPPED_REQUEST_HEADERS = new Set(['cookie', 'cookie2', 'host', 'content-length']);
+/** Dropped even when the client keeps the caller's `Cookie` header. */
+const ALWAYS_DROPPED_REQUEST_HEADERS = new Set(['cookie2', 'host', 'content-length']);
 
 /** `true` for 127.0.0.0/8, ::1 and IPv4-mapped loopback. */
 export function isLoopbackAddress(address: string): boolean {
@@ -181,6 +193,8 @@ export class SafeHttpClient {
   readonly #maxResponseBytes: number;
   readonly #timeoutMs: number;
   readonly #maxRedirects: number;
+  readonly #dropped: ReadonlySet<string>;
+  readonly #allowedMethods: ReadonlySet<SafeHttpMethod> | null;
   readonly #agent: Agent;
 
   constructor(options: SafeHttpClientOptions) {
@@ -189,6 +203,10 @@ export class SafeHttpClient {
     this.#maxResponseBytes = options.maxResponseBytes ?? SAFE_HTTP_MAX_RESPONSE_BYTES;
     this.#timeoutMs = options.timeoutMs ?? SAFE_HTTP_TIMEOUT_MS;
     this.#maxRedirects = options.maxRedirects ?? SAFE_HTTP_MAX_REDIRECTS;
+    this.#dropped =
+      options.allowCookieHeader === true ? ALWAYS_DROPPED_REQUEST_HEADERS : DROPPED_REQUEST_HEADERS;
+    this.#allowedMethods =
+      options.allowedMethods === undefined ? null : new Set(options.allowedMethods);
     const resolveHost = options.resolveHost ?? defaultResolver;
 
     const mustBeLoopback = (hostname: string): boolean =>
@@ -277,6 +295,7 @@ export class SafeHttpClient {
   }
 
   async request(req: SafeHttpRequest): Promise<SafeHttpResponse> {
+    this.#checkMethod(req.method ?? 'GET');
     const maxBytes = req.maxResponseBytes ?? this.#maxResponseBytes;
     const timeoutSignal = AbortSignal.timeout(req.timeoutMs ?? this.#timeoutMs);
     const signal =
@@ -286,7 +305,7 @@ export class SafeHttpClient {
     let body = req.body;
     let headers: Record<string, string> = { 'accept-encoding': 'gzip, deflate, br' };
     for (const [name, value] of Object.entries(req.headers ?? {})) {
-      if (!DROPPED_REQUEST_HEADERS.has(name.toLowerCase())) headers[name.toLowerCase()] = value;
+      if (!this.#dropped.has(name.toLowerCase())) headers[name.toLowerCase()] = value;
     }
 
     let url = this.#checkUrl(req.url);
@@ -305,6 +324,17 @@ export class SafeHttpClient {
           // Decided from the headers alone: the body is never read, so a redirect cannot make
           // the client consume more than the cap (or wait on a body that never ends).
           response.body.destroy();
+          if (req.redirect === 'manual') {
+            const empty = Buffer.alloc(0);
+            return {
+              status: response.statusCode,
+              headers: flattenHeaders(response.headers),
+              body: empty,
+              url: url.href,
+              redirects,
+              text: () => '',
+            };
+          }
           if (redirects.length >= this.#maxRedirects) {
             throw new SafeHttpError(
               'too_many_redirects',
@@ -336,12 +366,19 @@ export class SafeHttpClient {
 
         const responseHeaders = flattenHeaders(response.headers);
         let decoded: Buffer;
+        let truncated = false;
         if (method === 'HEAD') {
           await response.body.dump();
           decoded = Buffer.alloc(0);
         } else {
-          const raw = await readCapped(response.body, maxBytes, responseHeaders);
-          decoded = decode(raw, responseHeaders['content-encoding'], maxBytes);
+          const raw = await readCapped(
+            response.body,
+            maxBytes,
+            responseHeaders,
+            req.truncate === true,
+          );
+          truncated = raw.truncated;
+          decoded = decode(raw.body, responseHeaders['content-encoding'], maxBytes);
         }
         return {
           status: response.statusCode,
@@ -349,6 +386,7 @@ export class SafeHttpClient {
           body: decoded,
           url: url.href,
           redirects,
+          ...(truncated ? { truncated } : {}),
           text: () => decoded.toString('utf8'),
         };
       }
@@ -359,12 +397,13 @@ export class SafeHttpClient {
 
   /** Performs a streamed request; see `SafeHttpStreamRequest`. */
   async stream(req: SafeHttpStreamRequest): Promise<SafeHttpStreamResponse> {
+    this.#checkMethod(req.method ?? 'GET');
     const maxBytes = req.maxResponseBytes ?? this.#maxResponseBytes;
     const url = this.#checkUrl(req.url);
     const headers: Record<string, string> = { 'accept-encoding': 'identity' };
     for (const [name, value] of Object.entries(req.headers ?? {})) {
       const lower = name.toLowerCase();
-      if (!DROPPED_REQUEST_HEADERS.has(lower) && lower !== 'accept-encoding') {
+      if (!this.#dropped.has(lower) && lower !== 'accept-encoding') {
         headers[lower] = value;
       }
     }
@@ -503,6 +542,12 @@ export class SafeHttpClient {
     await this.#agent.close();
   }
 
+  #checkMethod(method: SafeHttpMethod): void {
+    if (this.#allowedMethods !== null && !this.#allowedMethods.has(method)) {
+      throw new SafeHttpError('method_not_allowed', `Method ${method} is not allowed`);
+    }
+  }
+
   #checkUrl(input: string | URL): URL {
     if (typeof input === 'string' && !URL.canParse(input))
       throw new SafeHttpError('invalid_url', 'Invalid URL');
@@ -526,9 +571,10 @@ async function readCapped(
   body: Dispatcher.ResponseData['body'],
   maxBytes: number,
   headers: Readonly<Record<string, string>>,
-): Promise<Buffer> {
+  truncate: boolean,
+): Promise<{ readonly body: Buffer; readonly truncated: boolean }> {
   const declared = Number(headers['content-length']);
-  if (Number.isFinite(declared) && declared > maxBytes) {
+  if (!truncate && Number.isFinite(declared) && declared > maxBytes) {
     body.destroy();
     throw new SafeHttpError('response_too_large', `Response larger than ${String(maxBytes)} bytes`);
   }
@@ -536,6 +582,11 @@ async function readCapped(
   let size = 0;
   for await (const chunk of body as AsyncIterable<unknown>) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    if (truncate && size + buffer.length > maxBytes) {
+      chunks.push(buffer.subarray(0, maxBytes - size));
+      body.destroy();
+      return { body: Buffer.concat(chunks, maxBytes), truncated: true };
+    }
     size += buffer.length;
     if (size > maxBytes) {
       body.destroy();
@@ -546,7 +597,7 @@ async function readCapped(
     }
     chunks.push(buffer);
   }
-  return Buffer.concat(chunks, size);
+  return { body: Buffer.concat(chunks, size), truncated: false };
 }
 
 function decode(raw: Buffer, encoding: string | undefined, maxBytes: number): Buffer {
