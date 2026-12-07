@@ -130,16 +130,17 @@ function redactPrompt(
   redact: (text: string) => string,
 ): Record<string, unknown> | null {
   const state = { changed: false };
-  const text = (value: unknown): unknown => {
+  const text = (value: unknown, system = false): unknown => {
     if (typeof value === 'string') {
       const masked = redact(value);
+      if (system && masked !== value) throw new Error('System prompt changed during redaction');
       if (masked !== value) state.changed = true;
       return masked;
     }
     if (Array.isArray(value)) {
       return value.map((part: unknown) =>
         isRecord(part) && typeof part['text'] === 'string'
-          ? { ...part, text: text(part['text']) }
+          ? { ...part, text: text(part['text'], system) }
           : part,
       );
     }
@@ -149,10 +150,12 @@ function redactPrompt(
   const messages = body['messages'];
   if (Array.isArray(messages)) {
     out['messages'] = messages.map((message: unknown) =>
-      isRecord(message) ? { ...message, content: text(message['content']) } : message,
+      isRecord(message)
+        ? { ...message, content: text(message['content'], message['role'] === 'system') }
+        : message,
     );
   }
-  if ('system' in body) out['system'] = text(body['system']);
+  if ('system' in body) out['system'] = text(body['system'], true);
   if ('prompt' in body) out['prompt'] = text(body['prompt']);
   return state.changed ? out : null;
 }

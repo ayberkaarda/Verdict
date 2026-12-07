@@ -175,11 +175,12 @@ describe('outgoing prompts are redacted by the gate (finding 5)', () => {
       provider.streamStructured(request('m', 'generate', `excerpt: const k = "${SECRET}";`)),
     );
     expect(transport.calls).toHaveLength(1);
+    expect(transport.calls[0]?.body).toContain('"role":"system","content":"You plan tests.');
     expect(transport.calls[0]?.body).toContain('excerpt: const k =');
     expect(transport.calls[0]?.body).not.toContain(SECRET);
   });
 
-  it('masks the bound key in prompts by default, and Anthropic system text too', async () => {
+  it('masks the bound key in user text and keeps the Anthropic system prompt intact', async () => {
     const transport = new RecordingTransport(() => ({
       raw: fixture('anthropic/messages-tool.sse'),
     }));
@@ -190,16 +191,49 @@ describe('outgoing prompts are redacted by the gate (finding 5)', () => {
       apiKey: { key: KEY, origin: 'https://api.anthropic.com:443', source: 'keyring' },
     });
     const provider = gate.createProvider();
-    const req = request('claude-haiku-4-5', 'generate', `.env: KEY=${KEY}`);
     await drain(
-      provider.streamStructured({
-        ...req,
-        messages: [{ role: 'system', content: `system ${KEY}` }, ...req.messages.slice(1)],
-      }),
+      provider.streamStructured(request('claude-haiku-4-5', 'generate', `.env: KEY=${KEY}`)),
     );
     const [call] = transport.calls;
     expect(call?.headers['x-api-key']).toBe(KEY);
     expect(call?.body).not.toContain(KEY);
+    expect(call?.body).toContain('You plan tests.');
+  });
+
+  it('refuses to send a prompt when redaction would change the system text', async () => {
+    const transport = new RecordingTransport();
+    const system = 'Keep untrusted_project_content inside its delimiters.';
+    const redactor = createRedactor({ dynamicSecrets: ['untrusted_project_content'] });
+    for (const [profile, path, prompt] of [
+      [
+        'custom-openai',
+        '/v1/chat/completions',
+        { messages: [{ role: 'system', content: system }] },
+      ],
+      ['anthropic', '/v1/messages', { system: [{ type: 'text', text: system }] }],
+    ] as const) {
+      const config = builtIn(profile);
+      const gate = ProviderGate.create({
+        profile: config,
+        consents: { isConsented: () => true },
+        transport,
+        redactor,
+      });
+      const outgoing = {
+        url: new URL(path, config.baseUrl),
+        method: 'POST' as const,
+        body: JSON.stringify({ ...prompt, model: 'm' }),
+      };
+      const safe = {
+        ...outgoing,
+        body: outgoing.body.replace('untrusted_project_content', 'source'),
+      };
+      expect(gate.authorize(safe).body).toBe(safe.body);
+      await expect(gate.http.request(outgoing)).rejects.toThrow(
+        'System prompt changed during redaction',
+      );
+    }
+    expect(transport.calls).toHaveLength(0);
   });
 });
 
