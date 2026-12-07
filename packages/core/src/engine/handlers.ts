@@ -1,5 +1,10 @@
 import { eq } from 'drizzle-orm';
-import type { MethodHandlers, OpenApiApprovalRequest, RunSummary } from '@verdict/shared';
+import type {
+  MethodHandlers,
+  OpenApiApprovalRequest,
+  ProbeAuthorisationRequest,
+  RunSummary,
+} from '@verdict/shared';
 import { DbCalibrationCache } from '../ai/calibrator.js';
 import { DbSettingsStore, DynamicSecretSet } from '../ai/profiles/index.js';
 import { TestCredentialStore, type TestCredentialSource } from '../auth/credentials.js';
@@ -12,6 +17,7 @@ import {
   type RunEventListener,
 } from '../orchestrator/run-orchestrator.js';
 import { createStoredLlmStage } from '../orchestrator/llm-stage.js';
+import { normaliseProbeOrigin } from '../orchestrator/probe-run.js';
 import { eligibleOpenApiKeys } from '../orchestrator/openapi-stage.js';
 import { createDefaultStages, type RunStages } from '../orchestrator/stages.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
@@ -76,6 +82,22 @@ export interface OpenApiApprovalQuestion extends OpenApiApprovalRequest {
 export type OpenApiApprovalDecision =
   ((question: OpenApiApprovalQuestion) => Promise<readonly string[] | null>) | 'answer';
 
+/** A run asks to authorise active security probes against one loopback origin (SPEC §4.6). */
+export interface ProbeAuthorisationQuestion extends ProbeAuthorisationRequest {
+  readonly runId: string;
+  /** Time left before the run's deadline when the question was asked. */
+  readonly remainingMs: number;
+}
+
+/**
+ * How a front end answers a probe authorisation request: a function returning `true` to
+ * authorise the origin for this run only, or `'answer'`, where the run waits for
+ * `engine.run.probeAuthorisation.answer` while its tests keep running. The question is withdrawn
+ * (not probed) shortly after PROBING starts, and settled as declined when the run ends.
+ */
+export type ProbeAuthorisationDecision =
+  ((question: ProbeAuthorisationQuestion) => Promise<boolean>) | 'answer';
+
 /** Configuration of the run and workspace-trust methods. */
 export interface EngineRunOptions {
   /** Evidence goes to `<dataDir>/runs/<runId>/`. */
@@ -108,6 +130,12 @@ export interface EngineRunOptions {
    * (non-interactive front ends such as the MCP server never wait).
    */
   readonly openApiApproval?: OpenApiApprovalDecision;
+  /**
+   * Probes of attached or reused loopback origins in Deep runs (SPEC §4.6). Default: none is
+   * asked and such origins are not probed (pre-authorise them with `probeOrigins`). Nothing is
+   * ever stored.
+   */
+  readonly probeAuthorisation?: ProbeAuthorisationDecision;
   /** The explicit non-loopback attach setting; default: the `attach.allowNonLoopback` setting. */
   readonly allowNonLoopback?: boolean;
   /** Receives every redacted run event (front ends forward them as `engine.event`). */
@@ -288,6 +316,28 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       });
       signal.addEventListener('abort', onAbort, { once: true });
     });
+  // Runs waiting for `engine.run.probeAuthorisation.answer`, by run id and origin. Each question
+  // takes exactly one answer; a withdrawn or settled one is gone.
+  const probeAnswers = new Map<string, (authorise: boolean) => void>();
+  const awaitProbeAnswer = (question: ProbeAuthorisationQuestion, signal: AbortSignal) =>
+    new Promise<boolean>((resolve) => {
+      if (signal.aborted) {
+        resolve(false);
+        return;
+      }
+      const key = answerKey(question.runId, question.origin);
+      const settle = (authorise: boolean): void => {
+        signal.removeEventListener('abort', onAbort);
+        if (probeAnswers.get(key) === settle) probeAnswers.delete(key);
+        resolve(authorise);
+      };
+      const onAbort = (): void => {
+        settle(false);
+      };
+      probeAnswers.get(key)?.(false);
+      probeAnswers.set(key, settle);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
   const openApiApprovals = new OpenApiApprovalStore(db, now);
   const visual =
     runs === undefined ? undefined : new VisualReview({ db, dataDir: runs.dataDir, now });
@@ -373,8 +423,21 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       return Promise.resolve({ message, engineVersion, receivedAt });
     },
 
-    'engine.run.start': async ({ target, mode, confirmNonLoopback }) => {
+    'engine.run.start': async ({ target, mode, confirmNonLoopback, probeOrigins }) => {
       if (orchestrator === undefined) return unavailable();
+      // Every pre-authorised probe origin must be a loopback origin before anything starts.
+      const authorised: string[] = [];
+      for (const entry of probeOrigins ?? []) {
+        try {
+          authorised.push(normaliseProbeOrigin(entry));
+        } catch (error) {
+          return {
+            ok: false as const,
+            code: 'invalid_target' as const,
+            message: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
       if (target.projectPath !== undefined) {
         try {
           const paths = await PathPolicy.create(target.projectPath);
@@ -390,9 +453,15 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       });
       const askFallback = runs?.confirmLlmFallback;
       const askOpenApi = runs?.openApiApproval;
+      const askProbes = runs?.probeAuthorisation;
       try {
         const handle = await orchestrator.start(
-          { target, mode, allowNonLoopback: allowNonLoopback() },
+          {
+            target,
+            mode,
+            allowNonLoopback: allowNonLoopback(),
+            ...(authorised.length === 0 ? {} : { probeOrigins: authorised }),
+          },
           undefined,
           // Trust is granted only through engine.workspace.trust, after the prompt.
           {
@@ -423,6 +492,16 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
                       : askOpenApi(question);
                   },
                 }),
+            ...(askProbes === undefined
+              ? {}
+              : {
+                  authoriseProbes: (request, remainingMs, { runId, signal }) => {
+                    const question: ProbeAuthorisationQuestion = { ...request, runId, remainingMs };
+                    return askProbes === 'answer'
+                      ? awaitProbeAnswer(question, signal)
+                      : askProbes(question);
+                  },
+                }),
           },
         );
         accepted(handle.runId);
@@ -432,6 +511,9 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
           fallbackAnswers.get(handle.runId)?.(false);
           for (const [key, settle] of [...openApiAnswers]) {
             if (key.startsWith(`${handle.runId}\n`)) settle(null);
+          }
+          for (const [key, settle] of [...probeAnswers]) {
+            if (key.startsWith(`${handle.runId}\n`)) settle(false);
           }
           onRunDone?.(handle.runId, summary);
         });
@@ -466,6 +548,23 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       }
       const settle = openApiAnswers.get(key);
       return Promise.resolve({ accepted: settle?.(operations) ?? false });
+    },
+
+    'engine.run.probeAuthorisation.answer': ({ runId, origin, authorise }) => {
+      if (orchestrator === undefined) return unavailable();
+      let key: string;
+      try {
+        // The same origin rules as the request: only a loopback origin can be pending.
+        key = answerKey(runId, normaliseProbeOrigin(origin));
+      } catch {
+        return Promise.resolve({ accepted: false });
+      }
+      const settle = probeAnswers.get(key);
+      if (settle === undefined) return Promise.resolve({ accepted: false });
+      // One answer per question: a repeated answer finds nothing pending.
+      probeAnswers.delete(key);
+      settle(authorise);
+      return Promise.resolve({ accepted: true });
     },
 
     'engine.openapi.approvals.list': ({ projectId }) =>
