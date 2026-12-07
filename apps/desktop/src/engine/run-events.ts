@@ -246,13 +246,15 @@ export interface RunStartParams {
   probeOrigins?: string[] | undefined;
 }
 
+/**
+ * Why a run start was refused; nothing was started. `node_missing`: a managed launch needs Node
+ * on this computer and none was found (SPEC §1.2); attach runs are never refused for it.
+ */
+export type RunRefusalCode =
+  'workspace_untrusted' | 'non_loopback_refused' | 'invalid_target' | 'node_missing';
+
 export type RunStartResult =
-  | { ok: true; runId: string }
-  | {
-      ok: false;
-      code: 'workspace_untrusted' | 'non_loopback_refused' | 'invalid_target';
-      message: string;
-    };
+  { ok: true; runId: string } | { ok: false; code: RunRefusalCode; message: string };
 
 /** A package script, shown in the trust prompt when install would run it. */
 export interface WorkspaceScript {
