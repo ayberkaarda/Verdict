@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { asc, eq, sql } from 'drizzle-orm';
 import { TestSpecSchema, type TestPriority } from '@verdict/shared';
 import type { DatabaseService } from '../db/database.js';
@@ -10,7 +11,12 @@ import {
 } from '../db/mappers/index.js';
 import { findings, pages, runs, specRevisions, testResults } from '../db/schema.js';
 import { securityScoreInput } from './security-score-input.js';
-import { computeHealthScore, type HealthScore, type ScoreInput } from './scorer.js';
+import {
+  computeHealthScore,
+  type HealthScore,
+  type ScoreInput,
+  type ScoreSecurityInput,
+} from './scorer.js';
 
 /** Rebuilds the scorer input of a stored run; `null` for an unknown run. */
 export function storedScoreInput(db: DatabaseService, runId: string): ScoreInput | null {
@@ -55,8 +61,23 @@ export function storedScoreInput(db: DatabaseService, runId: string): ScoreInput
     .all()
     .map((row) => findingMapper.fromRow(row));
 
-  const security = securityScoreInput(stored, run.scanner ?? null);
-  return { tests, pages: pageRows, ...(security === undefined ? {} : { security }) };
+  const base = { tests, pages: pageRows };
+  let security: ScoreSecurityInput | undefined;
+  if (run.mode === 'quick') {
+    // Quick never scans: three weights.
+    security = undefined;
+  } else if (run.scanner !== undefined && run.scanner !== null) {
+    security = securityScoreInput(stored, run.scanner);
+  } else if (run.score !== null && isDeepStrictEqual(computeHealthScore(base), run.score)) {
+    // Compatibility: a Standard or Deep run stored before the scanner existed has a score the
+    // three-weight formula reproduces exactly; it keeps that behaviour.
+    security = undefined;
+  } else {
+    // A scanning mode that never persisted a scanner summary (interrupted): security is n/a and
+    // the four weights renormalise.
+    security = { completed: false, findings: [] };
+  }
+  return { ...base, ...(security === undefined ? {} : { security }) };
 }
 
 /** Recomputes a stored run's health score from its rows; `null` for an unknown run. */

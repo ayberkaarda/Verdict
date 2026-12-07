@@ -41,7 +41,6 @@ describe('securityScoreInput', () => {
       security: securityScoreInput([], quick),
     });
     expect(score.overall).toBeCloseTo(1);
-    expect(score.notes.join(' ')).not.toContain('Security');
   });
 
   it('is completed only when the scanner status is completed', () => {

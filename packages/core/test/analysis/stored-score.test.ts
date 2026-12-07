@@ -108,7 +108,7 @@ describe('computeStoredRunScore', () => {
       severity: 'critical',
     });
     s.db.sqlite
-      .prepare('update runs set scanner_json = ? where id = ?')
+      .prepare("update runs set mode = 'standard', scanner_json = ? where id = ?")
       .run(JSON.stringify(SCANNER), s.run2);
 
     const stored = computeStoredRunScore(s.db, s.run2);
@@ -129,8 +129,33 @@ describe('computeStoredRunScore', () => {
     insertSecurity(seeded, 'f1', { ruleId: 'a', target: 'src/a.ts', severity: 'critical' });
     const incomplete: ScannerSummary = { ...SCANNER, status: 'incomplete', reason: 'deadline' };
     seeded.db.sqlite
-      .prepare('update runs set scanner_json = ? where id = ?')
+      .prepare("update runs set mode = 'deep', scanner_json = ? where id = ?")
       .run(JSON.stringify(incomplete), seeded.run2);
     expect(computeStoredRunScore(seeded.db, seeded.run2)?.security).toBeNull();
+  });
+
+  it('uses the stored mode: Quick keeps three weights', async () => {
+    seeded = await seedHistory();
+    const input = storedScoreInput(seeded.db, seeded.run2);
+    expect(input?.security).toBeUndefined();
+  });
+
+  it('treats a Standard or Deep run without a scanner summary and a four-weight score as incomplete', async () => {
+    seeded = await seedHistory();
+    seeded.db.sqlite.prepare("update runs set mode = 'standard' where id = ?").run(seeded.run2);
+    // The seeded score_json (0.6 overall) is not what the three-weight formula gives.
+    const input = storedScoreInput(seeded.db, seeded.run2);
+    expect(input?.security).toEqual({ completed: false, findings: [] });
+    expect(computeStoredRunScore(seeded.db, seeded.run2)?.security).toBeNull();
+  });
+
+  it('keeps the stored behaviour of a historical Standard run whose score the three-weight formula reproduces', async () => {
+    seeded = await seedHistory();
+    const quick = computeStoredRunScore(seeded.db, seeded.run2);
+    seeded.db.sqlite
+      .prepare("update runs set mode = 'deep', score_json = ? where id = ?")
+      .run(JSON.stringify(quick), seeded.run2);
+    expect(storedScoreInput(seeded.db, seeded.run2)?.security).toBeUndefined();
+    expect(computeStoredRunScore(seeded.db, seeded.run2)).toEqual(quick);
   });
 });
