@@ -10,6 +10,7 @@ import {
   type NetworkRequestGuard,
   type OriginSet,
 } from '../network/index.js';
+import { appDataChromiumExecutable } from '../provisioning/browser-location.js';
 import { CancelledError, isAborted, onAbort } from './abort.js';
 
 // BrowserPool (SPEC §3.3): one headless Chromium, at most `workers` BrowserContexts at a time.
@@ -289,8 +290,11 @@ export async function createBrowserPool(opts: BrowserPoolOptions): Promise<Brows
   const workers = Math.max(1, Math.floor(opts.workers));
   const args =
     opts.probeIsolation === true ? probeBrowserArgs(opts.hostPins) : hostPinArgs(opts.hostPins);
+  // The Chromium the app downloaded into its data directory, when it is there (SPEC §1.2).
+  const executablePath = appDataChromiumExecutable();
   const browser = await chromium.launch({
     headless: opts.headless,
+    ...(executablePath === undefined ? {} : { executablePath }),
     ...(args.length === 0 ? {} : { args }),
     ...(opts.userDataDir === undefined
       ? {}
