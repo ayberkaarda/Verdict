@@ -2,11 +2,11 @@
 
 ## Current phase
 
-Phase 6 — in progress (active security probes, loopback only).
+Phase 6 — done (active security probes, loopback only).
 
 ## Open pull request
 
-none yet (branch feat/phase-6-probes).
+Phase 6 pull request (being opened).
 
 ## Last CI result
 
@@ -14,7 +14,7 @@ green on Windows and Ubuntu, CI and E2E (Phase 5, PR #9).
 
 ## Next step
 
-Phase 6 implementation: shared contract and migration, enforcement layers, probes and fixture, orchestrator, score, desktop UI.
+Phase 7 (Verdict's own end-to-end tests, installers, first-run provisioning, trust and consent history, report sharing).
 
 ## Phase log
 
@@ -26,7 +26,7 @@ Phase 6 implementation: shared contract and migration, enforcement layers, probe
 | 3 | done | #7 | failure grouping per server endpoint, known-failure catalog, browser and server stack mapping (response-time correlation, declared and undeclared proxies), LLM analyzer with evidence-cited findings, deterministic critic with patch verification, test detail bundle UI, kept/retired spec lifecycle with immutable revisions and fingerprints, kept specs first and in the generator prompt, History diff, flaky retry that keeps an interrupted first failure, digest-matched self-heal with approval, eval harness v1 |
 | 4 | done | #8 | Standard mode with adaptive rounds (8 specs per round, gate, reserved analysis calls), OpenAPI smoke with origin-bound `api_get` and per-origin approval, visual regression with approved baselines, `verdict export` to `.spec.ts`, `verdict mcp` with root and origin grants, CLI exit codes with `--fail-on`, desktop Standard mode, approval dialog and baseline review, eval harness v2 (`openapi`, `visual`, `exit-codes` scenarios) |
 | 5 | done | #9 | SAST rules with a seeded fixture and safe look-alikes, response-header and CORS rules, opt-in dependency audit with per-registry consent and a hardened spawn, LLM verification of low-confidence findings, partial security score, four-weight health score with a scorer-produced breakdown, scanner summary persisted for reload, CLI `--allow-audit-registry`, desktop security view and consent dialog, eval `scanner` and `scanner-quick` |
-| 6 | in progress | — | — |
+| 6 | done | — | Six Deep-mode probes; loopback scope enforced by the probe runner, SafeHttpClient and NetworkPolicy; per-run native shell confirmation for attached/reused desktop targets, launch-flag authority for MCP; fixture and hardened-twin evaluation scenarios. |
 | 7 | planned | — | — |
 
 ## Known follow-ups
@@ -47,3 +47,5 @@ Phase 6 implementation: shared contract and migration, enforcement layers, probe
 - The new UI methods (`engine.run.openapiApproval.answer`, `engine.openapi.approvals.*`, `engine.visual.*`) are exercised only against the demo backend in the desktop tests; the real engine is exercised through `engine --stdio` in the eval scenarios.
 - The shell forwards raw sidecar stderr to its own console without redaction; only the published tail is redacted.
 - One Windows database test timed out once in CI under load; keep the migration retry budget below the test timeout.
+- Phase 6 probes were verified only against `fixtures/probe-app` and its hardened twin.
+- Chromium ignored tested speculation-rule variants in subframes, `document.write` and cloned nodes; those variants were not patched.
