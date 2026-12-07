@@ -3,7 +3,7 @@
 // together. Producers emit `ScanCandidate`s; the ScannerRun turns them into `Finding`s
 // (category `security`, source `scanner`) after verification and redaction.
 //
-// This module holds types and a few shared constants only. It must not import from `browser/`,
+// This module holds types, a few shared constants and two candidate guards only. It must not import from `browser/`,
 // `orchestrator/` or the scanner implementations, so every one of them can depend on it.
 
 import type { ChildProcess, SpawnOptions } from 'node:child_process';
@@ -27,8 +27,12 @@ import type { Redactor } from '../security/redactor.js';
 // Candidates
 // ---------------------------------------------------------------------------------------------
 
-/** Which part of the scanner produced a candidate. */
-export type ScanCandidateKind = 'sast' | 'headers' | 'audit';
+/**
+ * Which part of the scanner produced a candidate. `secret` is the SAST walk's `secrets.*` rules:
+ * a variant of its own so a secret can never take the source-excerpt path (see
+ * {@link SecretScanCandidate}).
+ */
+export type ScanCandidateKind = 'sast' | 'secret' | 'headers' | 'audit';
 
 /**
  * Candidates at or above this confidence are exact enough to count as `deterministic`; below it
@@ -82,17 +86,20 @@ export interface SecretMetadata {
 }
 
 /**
- * A security issue found by a scanner part, before verification and before it becomes a finding.
- * Deduplicated by (`ruleId`, `target`): a producer emits one candidate per pair and lists the
- * occurrences in `observations` and `locations`.
+ * Fields every candidate has. A security issue found by a scanner part, before verification and
+ * before it becomes a finding. Deduplicated by (`ruleId`, `target`): a producer emits one
+ * candidate per pair and lists the occurrences in `observations` and `locations`. Both keys are
+ * nonblank (the domain schema and SQL refuse a blank one for security findings).
  */
-export interface ScanCandidate {
+export interface ScanCandidateBase {
   readonly kind: ScanCandidateKind;
   /** `secrets.private-key`, `headers.missing-csp`, `deps.advisory:<id>`, ... */
   readonly ruleId: string;
   /**
-   * What the rule fired on: a workspace-relative path (`/`) for SAST and advisories (the
-   * lockfile), `<origin>/` for header rules, `origin + pathname` for an observed CORS response.
+   * What the rule fired on: a workspace-relative path (`/`) for SAST, `<origin>/` for header
+   * rules, `origin + pathname` for an observed CORS response, and `<lockfile relpath>#<package
+   * name>` for advisories (one finding per advisory and package; the lockfile stays the
+   * evidence, `source:<lockfile>:1`).
    */
   readonly target: string;
   readonly severity: Severity;
@@ -116,8 +123,38 @@ export interface ScanCandidate {
    * location (`path:line:column`). Empty for header rules.
    */
   readonly locations: readonly ScanLocation[];
-  /** Present for `secrets.*` rules only. */
-  readonly secret?: SecretMetadata;
+}
+
+/** A candidate of a `secrets.*` rule: metadata is required, the value never travels. */
+export interface SecretScanCandidate extends ScanCandidateBase {
+  readonly kind: 'secret';
+  readonly ruleId: `secrets.${string}`;
+  readonly secret: SecretMetadata;
+}
+
+/** Any other candidate (code rules, headers, advisories); never carries secret metadata. */
+export interface PlainScanCandidate extends ScanCandidateBase {
+  readonly kind: Exclude<ScanCandidateKind, 'secret'>;
+  readonly secret?: never;
+}
+
+/** A scanner candidate, discriminated by `kind`. */
+export type ScanCandidate = SecretScanCandidate | PlainScanCandidate;
+
+/** Narrows to the secret variant. */
+export function isSecretCandidate(candidate: ScanCandidate): candidate is SecretScanCandidate {
+  return candidate.kind === 'secret';
+}
+
+/**
+ * Refuses a candidate whose rule says secret but whose variant does not (or the reverse), so a
+ * miswired producer fails loudly instead of sending source lines around a secret anywhere.
+ */
+export function assertCandidateVariant(candidate: ScanCandidate): void {
+  const secretRule = candidate.ruleId.startsWith('secrets.');
+  if (secretRule !== isSecretCandidate(candidate)) {
+    throw new Error(`scanner candidate ${candidate.ruleId} has the wrong variant`);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -146,6 +183,12 @@ export interface SastInput {
   readonly signal: AbortSignal;
   /** Defaults to `SAST_LIMITS`. */
   readonly limits?: SastLimits;
+  /**
+   * Receives every raw secret literal a `secrets.*` rule matched. `runSast` calls it before it
+   * resolves (also when aborted), and the caller adds the values to the run redactor before it
+   * builds any finding, event, prompt or log line. Raw values are never part of `SastResult`.
+   */
+  readonly registerSecrets: (values: readonly string[]) => void;
 }
 
 /** Outcome of the SAST walk. A missing project folder is decided by the caller (`not_run`). */
@@ -159,11 +202,6 @@ export interface SastResult {
   /** The cap that stopped the walk, if one did. */
   readonly limitHit?: 'files' | 'bytes';
   readonly candidates: readonly ScanCandidate[];
-  /**
-   * Every secret literal a `secrets.*` rule matched, raw. The caller adds them to the run redactor
-   * (`addSecrets`) before it builds any finding, event, prompt or log line, then drops them.
-   */
-  readonly secretValues: readonly string[];
   /** Aborted before the walk finished. */
   readonly aborted: boolean;
 }
@@ -179,6 +217,11 @@ export interface SastResult {
  */
 export interface SecurityHeaderSnapshot {
   readonly contentSecurityPolicy: string | null;
+  /**
+   * The page's own CSP has a `frame-ancestors` directive, decided on the full header before the
+   * value is capped (a directive past the cap still counts).
+   */
+  readonly frameAncestors: boolean;
   readonly xFrameOptions: string | null;
   readonly xContentTypeOptions: string | null;
   readonly strictTransportSecurity: string | null;
@@ -288,23 +331,43 @@ export interface AuditAdvisory {
   readonly vulnerableRange: string;
 }
 
-/** Outcome of the dependency audit. */
-export interface AuditOutcome {
+/** Fields of every audit outcome. */
+export interface AuditOutcomeBase {
   readonly status: AuditStatus;
-  /** Set when `not_run`. */
-  readonly reason?: AuditNotRunReason;
   readonly packageManager?: AuditPackageManager;
   /** The consented origin the audit ran against (or the resolved one when not consented). */
   readonly registryOrigin?: string;
-  /** Lockfile relative to the workspace root (`/`), the target of advisory candidates. */
+  /** Lockfile relative to the workspace root (`/`); advisory targets are `<lockfile>#<package>`. */
   readonly lockfile?: string;
   /** Empty unless `completed`. */
   readonly advisories: readonly AuditAdvisory[];
-  /** One per advisory and package: `deps.advisory:<id>`, deterministic, confidence 1. */
-  readonly candidates: readonly ScanCandidate[];
-  /** Short redacted reason of a `failed` audit. */
+  /**
+   * One per advisory and package: ruleId `deps.advisory:<id>`, target `<lockfile>#<package>`,
+   * deterministic, confidence 1. Empty unless `completed`.
+   */
+  readonly candidates: readonly PlainScanCandidate[];
+}
+
+/** The audit ran and its report parsed (a non-zero exit with parsable JSON included). */
+export interface AuditCompleted extends AuditOutcomeBase {
+  readonly status: 'completed';
+}
+
+/** The audit was not attempted; `reason` says why (it never lowers the score). */
+export interface AuditNotRun extends AuditOutcomeBase {
+  readonly status: 'not_run';
+  readonly reason: AuditNotRunReason;
+}
+
+/** The audit ran but produced no usable report. */
+export interface AuditFailed extends AuditOutcomeBase {
+  readonly status: 'failed';
+  /** Short redacted reason. */
   readonly message?: string;
 }
+
+/** Outcome of the dependency audit, discriminated by `status`. */
+export type AuditOutcome = AuditCompleted | AuditNotRun | AuditFailed;
 
 // ---------------------------------------------------------------------------------------------
 // Verification
@@ -314,21 +377,33 @@ export interface AuditOutcome {
 export interface VerifyContext {
   /**
    * ±30 lines around the first location, each line redacted, token-capped and wrapped in
-   * `<untrusted_project_content>`; for secret candidates only the metadata.
+   * `<untrusted_project_content>`. Never built for secret candidates.
    */
   readonly text: string;
   /** Lines were dropped to fit the token cap. */
   readonly truncated: boolean;
 }
 
-/** One verification request. */
-export interface VerifyFindingInput {
-  /** An `unverified` candidate (confidence below {@link VERIFY_CONFIDENCE_THRESHOLD}). */
-  readonly candidate: ScanCandidate;
-  readonly context: VerifyContext;
-  /** Calls that must stay available after this one; the parse retry respects them. Default 0. */
-  readonly reserveAfter?: number;
-}
+/**
+ * One verification request of an `unverified` candidate (confidence below
+ * {@link VERIFY_CONFIDENCE_THRESHOLD}), discriminated by `kind`: a code candidate comes with its
+ * redacted source context; a secret candidate has no context field at all, the prompt shows
+ * `candidate.secret` metadata only.
+ */
+export type VerifyFindingInput =
+  | {
+      readonly kind: 'code';
+      readonly candidate: PlainScanCandidate;
+      readonly context: VerifyContext;
+      /** Calls that must stay available after this one; the parse retry respects them. Default 0. */
+      readonly reserveAfter?: number;
+    }
+  | {
+      readonly kind: 'secret';
+      readonly candidate: SecretScanCandidate;
+      /** Calls that must stay available after this one; the parse retry respects them. Default 0. */
+      readonly reserveAfter?: number;
+    };
 
 /** The model's verdict, as validated. */
 export type VerifyVerdict = 'vulnerable' | 'not_vulnerable' | 'uncertain';
