@@ -38,6 +38,9 @@ Phase 6 (active security probes, loopback only).
 - Phase 4 `standard-adaptive` and `llm-detection` eval scenarios were skipped: no model provider was available. Every other scenario (`openapi`, `openapi-attach`, `visual`, `exit-codes` and the Phase 3 ones) passes.
 - Phase 5 LLM verification quality is covered only by recorded-mock tests: no model provider was available for a real-model run.
 - Audit consent is keyed by registry origin, not the full registry URL; a project on a multi-tenant registry host can change the path without a new consent (threat model T6).
+- The scanner does not read `.vue`, `.svelte` or `.html` files or ignored build folders (`out/`, `vendor/`, ...); config files over 1 MB are skipped without marking the scan incomplete; `setTimeout` with a string argument has no rule.
+- A secret assigned to a name that does not look like a credential (for example a webhook URL in `slackHook`) can reach the verifier excerpt; `.env` files outside workspace packages are not added to the redactor.
+- The Windows CI test step takes close to 10 minutes since Phase 5; its timeout is 20 minutes. Splitting `test:ts` per project would shorten it.
 - The OpenAPI approval checklist rows show the operationId instead of the summary and "uses example or default values" instead of concrete values: the wire entry does not carry them.
 - Adaptive round rows show generic drop reasons; per-spec reasons and per-round call counts are not on the wire.
 - "Keep current baseline" in the visual review is not persisted (session only).
