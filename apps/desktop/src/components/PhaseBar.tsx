@@ -26,6 +26,8 @@ export interface PhaseSegment {
   probe?: boolean;
   /** A done segment whose phase did not finish its work (probes stopped at the deadline). */
   incomplete?: boolean;
+  /** Its time was not recorded (a run read back from the engine has no phase events). */
+  timeUnknown?: boolean;
 }
 
 /**
@@ -56,14 +58,20 @@ export function phaseSegments(run: RunState, elapsed: number, models?: ModelRole
           : 0;
     if (slot.phase === 'probing') {
       const probes = run.summary?.scanner?.probes;
-      const incomplete = state === 'done' && probes?.status === 'incomplete';
+      // A stored run has no phase events: the recorded probe summary gives the final state, and
+      // the time stays unknown.
+      const reconstructed =
+        finished && phase === undefined && probes !== undefined && probes.status !== 'not_run';
+      const final: SegmentState = reconstructed ? 'done' : state;
+      const incomplete = final === 'done' && probes?.status === 'incomplete';
       segments.push({
         key: slot.phase,
         label: slot.label,
         weightMs: mode.probeMs,
         // A probe phase that never started is reported by its summary as not run.
-        state: probes?.status === 'not_run' && state !== 'active' ? 'skipped' : state,
+        state: probes?.status === 'not_run' && state !== 'active' ? 'skipped' : final,
         spentMs,
+        ...(reconstructed ? { timeUnknown: true } : {}),
         reason:
           probes?.reason === undefined
             ? state === 'skipped'
@@ -174,11 +182,12 @@ export function PhaseBar({
         const budget = segment.weightMs;
         const fill = state === 'done' ? 1 : state === 'active' ? Math.min(1, spent / budget) : 0;
         const incomplete = segment.incomplete === true;
+        const time = segment.timeUnknown === true ? 'time not recorded' : clock(spent);
         const stateWord =
           state === 'done' && incomplete
-            ? `incomplete after ${clock(spent)}`
+            ? `incomplete after ${time}`
             : state === 'done'
-              ? `done in ${clock(spent)}${segment.doneNote === undefined ? '' : `, ${segment.doneNote} specs`}`
+              ? `done in ${time}${segment.doneNote === undefined ? '' : `, ${segment.doneNote} specs`}`
               : state === 'active'
                 ? `running, ${clock(spent)} of ${clock(budget)}`
                 : state === 'skipped'
@@ -257,7 +266,7 @@ export function PhaseBar({
                 {state === 'done' && incomplete
                   ? 'incomplete'
                   : state === 'done'
-                    ? `${clock(spent)}${note === undefined ? '' : ` · ${note}`}`
+                    ? `${segment.timeUnknown === true ? '—' : clock(spent)}${note === undefined ? '' : ` · ${note}`}`
                     : state === 'active'
                       ? `${clock(spent)} / ${clock(budget)}`
                       : state === 'skipped'
