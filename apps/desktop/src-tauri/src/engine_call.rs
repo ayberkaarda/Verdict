@@ -14,7 +14,8 @@ use crate::allowlist::{Allowlist, Exposure};
 use crate::caller::{AllowedOrigins, validate_caller};
 use crate::probe_confirm::{
     CONFIRM_QUESTION, ConfirmQuestionParams, ConfirmationGate, ENGINE_CONFIRM_QUESTION,
-    ENGINE_START_WITH_PROBES, ProbeConfirmer, START_WITH_PROBES, StartWithProbesParams,
+    ENGINE_PENDING_QUESTION, ENGINE_START_WITH_PROBES, ProbeConfirmer, START_WITH_PROBES,
+    StartWithProbesParams, pending_upstreams,
 };
 use crate::rpc::{CallError, RpcError};
 use crate::shell_local::{PICK_FOLDER, PickFolderParams};
@@ -200,7 +201,21 @@ impl<F: Forwarder, P: FolderPicker, C: ProbeConfirmer> Dispatcher<F, P, C> {
                     log_rejection(method, &message);
                     EngineCallError::new(ErrorCode::InvalidParams, message)
                 })?;
-                if !self.confirm(method, params.prompt()).await? {
+                // The engine's own record of the question: it must still be pending, and its
+                // known proxy upstreams are shown in the dialog.
+                let pending = self
+                    .forwarder
+                    .forward(ENGINE_PENDING_QUESTION, Some(params.engine_params()))
+                    .await?;
+                let upstreams = pending_upstreams(&pending, &params.origin).map_err(|message| {
+                    log_rejection(method, &message);
+                    EngineCallError::new(ErrorCode::ShellError, message)
+                })?;
+                let Some(upstreams) = upstreams else {
+                    // Nothing to authorise: the run no longer waits, so no dialog is shown.
+                    return Ok(json!({ "confirmed": true, "accepted": false }));
+                };
+                if !self.confirm(method, params.prompt(upstreams)).await? {
                     return Ok(json!({ "confirmed": false, "accepted": false }));
                 }
                 let reply = self
@@ -295,6 +310,7 @@ mod tests {
         { "name": "engine.shutdown", "exposure": "internal" },
         { "name": "engine.run.startWithProbes", "exposure": "internal" },
         { "name": "engine.run.probeAuthorisation.confirm", "exposure": "internal" },
+        { "name": "engine.run.probeAuthorisation.pending", "exposure": "internal" },
         { "name": "shell.pickFolder", "exposure": "shell-local" },
         { "name": "shell.probeAuthorisation.confirm", "exposure": "shell-local" },
         { "name": "shell.run.startWithProbes", "exposure": "shell-local" }
@@ -309,9 +325,25 @@ mod tests {
             method: &str,
             params: Option<Value>,
         ) -> Result<Value, EngineCallError> {
-            self.0.lock().unwrap().push((method.to_owned(), params));
+            self.0
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), params.clone()));
             Ok(match method {
                 ENGINE_CONFIRM_QUESTION => json!({ "accepted": true }),
+                // Run "42" waits for a proxied origin; any other run waits for nothing.
+                ENGINE_PENDING_QUESTION => {
+                    match params.as_ref().map(|p| (&p["runId"], &p["origin"])) {
+                        Some((Value::String(run), origin)) if run == "42" => json!({
+                            "request": {
+                                "origin": origin,
+                                "kind": "attached",
+                                "upstreams": ["https://api.staging.example"],
+                            }
+                        }),
+                        _ => json!({ "request": null }),
+                    }
+                }
                 ENGINE_START_WITH_PROBES => json!({ "ok": true, "runId": "9" }),
                 _ => json!({ "pong": true }),
             })
@@ -586,7 +618,11 @@ mod tests {
     #[tokio::test]
     async fn the_renderer_cannot_reach_the_engine_probe_grants() {
         let dispatcher = authorising(true);
-        for method in [ENGINE_START_WITH_PROBES, ENGINE_CONFIRM_QUESTION] {
+        for method in [
+            ENGINE_START_WITH_PROBES,
+            ENGINE_CONFIRM_QUESTION,
+            ENGINE_PENDING_QUESTION,
+        ] {
             let error = call(&dispatcher, method, Some(start_params()))
                 .await
                 .unwrap_err();
@@ -598,6 +634,7 @@ mod tests {
         let generated = Allowlist::generated();
         assert_eq!(generated.exposure(ENGINE_START_WITH_PROBES), None);
         assert_eq!(generated.exposure(ENGINE_CONFIRM_QUESTION), None);
+        assert_eq!(generated.exposure(ENGINE_PENDING_QUESTION), None);
         assert_eq!(
             generated.exposure(START_WITH_PROBES),
             Some(Exposure::ShellLocal)
@@ -626,7 +663,36 @@ mod tests {
         assert_eq!(refused["ok"], json!(false));
         assert_eq!(refused["code"], json!("not_confirmed"));
         assert_eq!(prompts(&dispatcher), 2);
-        assert_eq!(forwarded(&dispatcher), 0);
+        // Only the engine's pending question was read; no grant was sent.
+        let sent: Vec<String> = dispatcher
+            .forwarder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(method, _)| method.clone())
+            .collect();
+        assert_eq!(sent, [ENGINE_PENDING_QUESTION]);
+    }
+
+    #[tokio::test]
+    async fn no_dialog_opens_when_the_run_no_longer_waits() {
+        let dispatcher = authorising(true);
+        assert_eq!(
+            call(
+                &dispatcher,
+                CONFIRM_QUESTION,
+                Some(json!({ "runId": "gone", "origin": "http://localhost:5173" }))
+            )
+            .await,
+            Ok(json!({ "confirmed": true, "accepted": false }))
+        );
+        assert_eq!(prompts(&dispatcher), 0);
+        assert_eq!(
+            forwarded(&dispatcher),
+            1,
+            "only the pending question was read"
+        );
     }
 
     #[tokio::test]
@@ -646,14 +712,17 @@ mod tests {
             &[ProbePrompt {
                 origins: vec!["http://localhost:5173".into()],
                 run: ProbeRun::Existing("42".into()),
+                // The engine's known proxy upstream is shown before the grant.
+                upstreams: vec!["https://api.staging.example".into()],
             }]
         );
+        let reference = json!({ "runId": "42", "origin": "http://localhost:5173" });
         assert_eq!(
             dispatcher.forwarder.0.lock().unwrap().as_slice(),
-            &[(
-                ENGINE_CONFIRM_QUESTION.to_owned(),
-                Some(json!({ "runId": "42", "origin": "http://localhost:5173" }))
-            )]
+            &[
+                (ENGINE_PENDING_QUESTION.to_owned(), Some(reference.clone())),
+                (ENGINE_CONFIRM_QUESTION.to_owned(), Some(reference)),
+            ]
         );
     }
 

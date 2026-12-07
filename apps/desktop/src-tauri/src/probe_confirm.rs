@@ -24,6 +24,8 @@ pub const CONFIRM_QUESTION: &str = "shell.probeAuthorisation.confirm";
 pub const START_WITH_PROBES: &str = "shell.run.startWithProbes";
 /// Engine-only: authorise a pending probe question (sent after confirmation).
 pub const ENGINE_CONFIRM_QUESTION: &str = "engine.run.probeAuthorisation.confirm";
+/// Engine-only: the pending probe question, read before the dialog to show the engine's facts.
+pub const ENGINE_PENDING_QUESTION: &str = "engine.run.probeAuthorisation.pending";
 /// Engine-only: start a run with probe origins (sent after confirmation).
 pub const ENGINE_START_WITH_PROBES: &str = "engine.run.startWithProbes";
 
@@ -38,8 +40,6 @@ const MAX_RUN_ID: usize = 200;
 /// Longest accepted origin or target text (the contract's `max(2048)` / `max(4096)`).
 const MAX_ORIGIN: usize = 2048;
 const MAX_PROJECT_PATH: usize = 4096;
-/// Longest target text shown in the dialog before it is shortened.
-const MAX_SHOWN_TARGET: usize = 200;
 
 /// The dialog's title and buttons.
 pub const TITLE: &str = "Authorise security probes";
@@ -76,14 +76,16 @@ pub fn canonical_probe_origin(value: &str) -> Result<String, String> {
         return Err("a probe origin is a scheme, host and port only".into());
     }
     // The URL parser already normalised the host: IPv4 in dotted form, IPv6 in brackets, names
-    // lower-case and in ASCII.
+    // lower-case and in ASCII. As in the engine, one trailing dot is ignored for eligibility and
+    // kept in the canonical origin (the shared cases in packages/shared/test/fixtures).
     let host = url.host_str().unwrap_or_default();
+    let bare = host.strip_suffix('.').unwrap_or(host);
     let loopback = if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         v6.parse::<Ipv6Addr>() == Ok(Ipv6Addr::LOCALHOST)
-    } else if let Ok(v4) = host.parse::<Ipv4Addr>() {
+    } else if let Ok(v4) = bare.parse::<Ipv4Addr>() {
         v4.octets()[0] == 127
     } else {
-        host == "localhost" || host.ends_with(".localhost")
+        bare == "localhost" || bare.ends_with(".localhost")
     };
     if !loopback {
         return Err("security probes run only against loopback origins".into());
@@ -96,7 +98,7 @@ pub fn canonical_probe_origin(value: &str) -> Result<String, String> {
 pub enum ProbeRun {
     /// A run that is asking now.
     Existing(String),
-    /// A new Deep run of this target (shown shortened).
+    /// A new Deep run of this target, shown in full (see [`StartWithProbesParams::parse`]).
     New(String),
 }
 
@@ -106,15 +108,27 @@ pub struct ProbePrompt {
     /// Canonical loopback origins the grant covers.
     pub origins: Vec<String>,
     pub run: ProbeRun,
+    /// Known non-loopback destinations the origin forwards requests to, as the engine reported
+    /// them for the pending question; probes sent to the origin can reach them.
+    pub upstreams: Vec<String>,
 }
 
 impl ProbePrompt {
-    /// The dialog text: the exact origins, the run and what the probes do.
+    /// The dialog text: the exact origins, the run, known proxy upstreams and what the probes do.
     #[must_use]
     pub fn message(&self) -> String {
         let mut text = String::from("Authorise active security probes against:\n");
         for origin in &self.origins {
             let _ = writeln!(text, "    {origin}");
+        }
+        if !self.upstreams.is_empty() {
+            text.push_str(
+                "\nThis service forwards requests to these other hosts, which the probes can reach \
+                 through it:\n",
+            );
+            for upstream in &self.upstreams {
+                let _ = writeln!(text, "    {upstream}");
+            }
         }
         match &self.run {
             ProbeRun::Existing(run_id) => {
@@ -130,10 +144,49 @@ impl ProbePrompt {
              - GET and HEAD requests, and POST only to the app's own login and logout forms\n\
              - up to {LOGIN_ATTEMPTS} failed logins of a synthetic @example.invalid user\n\
              - at most {MAX_REQUESTS} requests in all\n\
+             After the app tests finish, probes may also log the configured test account in and \
+             out.\n\
              \nNothing is stored; the next run asks again."
         );
         text
     }
+}
+
+/// The engine's pending probe question, as `engine.run.probeAuthorisation.pending` returns it.
+///
+/// # Errors
+///
+/// Returns a message when the reply is not `{ request: null | { origin, upstreams? } }`, names
+/// another origin, or carries an upstream the dialog cannot show safely.
+pub fn pending_upstreams(reply: &Value, origin: &str) -> Result<Option<Vec<String>>, String> {
+    let request = match reply.get("request") {
+        Some(Value::Null) => return Ok(None),
+        Some(Value::Object(request)) => request,
+        _ => return Err("the engine sent no pending question".into()),
+    };
+    if request.get("origin").and_then(Value::as_str) != Some(origin) {
+        return Err("the engine's pending question names another origin".into());
+    }
+    let upstreams = match request.get("upstreams") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(entries)) if entries.len() <= MAX_PROBE_ORIGINS => entries
+            .iter()
+            .map(|entry| match entry {
+                Value::String(upstream)
+                    if !upstream.is_empty()
+                        && upstream.len() <= MAX_ORIGIN
+                        && !upstream
+                            .chars()
+                            .any(|c| c.is_control() || is_bidi_control(c)) =>
+                {
+                    Ok(upstream.clone())
+                }
+                _ => Err("the engine sent an upstream the dialog cannot show".to_owned()),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("the engine sent an invalid upstream list".into()),
+    };
+    Ok(Some(upstreams))
 }
 
 /// Shows the native confirmation. Resolves `true` only for an explicit "Authorise".
@@ -204,12 +257,13 @@ impl ConfirmQuestionParams {
         })
     }
 
-    /// The dialog for this question.
+    /// The dialog for this question, with the upstreams the engine reported for it.
     #[must_use]
-    pub fn prompt(&self) -> ProbePrompt {
+    pub fn prompt(&self, upstreams: Vec<String>) -> ProbePrompt {
         ProbePrompt {
             origins: vec![self.origin.clone()],
             run: ProbeRun::Existing(self.run_id.clone()),
+            upstreams,
         }
     }
 
@@ -291,6 +345,7 @@ impl StartWithProbesParams {
         ProbePrompt {
             origins: self.origins.clone(),
             run: ProbeRun::New(self.target.clone()),
+            upstreams: Vec::new(),
         }
     }
 }
@@ -312,8 +367,9 @@ fn only_keys(object: &Map<String, Value>, known: &[&str]) -> Result<(), String> 
     }
 }
 
-/// The run target as the dialog shows it: an attach URL without credentials, query or fragment,
-/// or the project folder.
+/// The run target as the dialog shows it, in full: an attach URL's origin and path (an attach URL
+/// with credentials is refused; query and fragment are left out) with its project folder when one
+/// is given, or the managed project folder.
 fn shown_target(target: Option<&Value>) -> Result<String, String> {
     let Some(Value::Object(target)) = target else {
         return Err("target must be an object".into());
@@ -332,27 +388,29 @@ fn shown_target(target: Option<&Value>) -> Result<String, String> {
         Some(Value::String(kind)) if kind == "attach" => {
             let url = Url::parse(text("url", MAX_ORIGIN)?)
                 .map_err(|_| "target.url is not a valid URL".to_owned())?;
-            format!("{}{}", url.origin().ascii_serialization(), url.path())
+            if !url.username().is_empty() || url.password().is_some() {
+                return Err("target.url must not contain credentials".into());
+            }
+            let shown = format!("{}{}", url.origin().ascii_serialization(), url.path());
+            match target.get("projectPath") {
+                None => shown,
+                Some(_) => format!(
+                    "{shown} with the project folder {}",
+                    text("projectPath", MAX_PROJECT_PATH)?
+                ),
+            }
         }
         Some(Value::String(kind)) if kind == "managed" => {
             text("projectPath", MAX_PROJECT_PATH)?.to_owned()
         }
         _ => return Err("target.kind must be \"attach\" or \"managed\"".into()),
     };
-    Ok(shorten(&shown))
+    Ok(shown)
 }
 
 /// Characters that reorder displayed text (a spoofing risk in a dialog).
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
-fn shorten(text: &str) -> String {
-    if text.chars().count() <= MAX_SHOWN_TARGET {
-        return text.to_owned();
-    }
-    let head: String = text.chars().take(MAX_SHOWN_TARGET - 1).collect();
-    format!("{head}\u{2026}")
 }
 
 #[cfg(test)]
@@ -440,7 +498,7 @@ mod tests {
     #[test]
     fn parses_a_start_and_forwards_exactly_the_shown_origins() {
         let params = StartWithProbesParams::parse(Some(&json!({
-            "target": { "kind": "attach", "url": "http://user:pw@localhost:5173/app?token=x#y" },
+            "target": { "kind": "attach", "url": "http://localhost:5173/app?token=x#y" },
             "mode": "deep",
             "probeDeclined": ["http://localhost:4000"],
             "probeOrigins": ["http://LOCALHOST:5173/", "http://localhost:5173"],
@@ -451,7 +509,7 @@ mod tests {
         assert_eq!(
             params.engine_params,
             json!({
-                "target": { "kind": "attach", "url": "http://user:pw@localhost:5173/app?token=x#y" },
+                "target": { "kind": "attach", "url": "http://localhost:5173/app?token=x#y" },
                 "mode": "deep",
                 "probeDeclined": ["http://localhost:4000"],
                 "probeOrigins": ["http://localhost:5173"],
@@ -496,8 +554,10 @@ mod tests {
         let message = ProbePrompt {
             origins: vec!["http://localhost:5173".into()],
             run: ProbeRun::Existing("42".into()),
+            upstreams: Vec::new(),
         }
         .message();
+        assert!(!message.contains("forwards requests"));
         for expected in [
             "    http://localhost:5173\n",
             "Run: 42 (running now)",
@@ -505,16 +565,117 @@ mod tests {
             "up to 20 failed logins of a synthetic @example.invalid user",
             "at most 150 requests in all",
             "For this run only",
+            "probes may also log the configured test account in and out",
         ] {
             assert!(
                 message.contains(expected),
                 "{expected} missing from {message}"
             );
         }
-        let long = ProbeRun::New(shorten(&"a".repeat(500)));
-        assert!(
-            matches!(long, ProbeRun::New(ref text) if text.chars().count() == MAX_SHOWN_TARGET)
+    }
+
+    #[test]
+    fn the_message_names_known_proxy_upstreams() {
+        let message = ProbePrompt {
+            origins: vec!["http://localhost:5173".into()],
+            run: ProbeRun::Existing("42".into()),
+            upstreams: vec!["https://api.staging.example".into()],
+        }
+        .message();
+        assert!(message.contains("forwards requests to these other hosts"));
+        assert!(message.contains(
+            "    https://api.staging.example
+"
+        ));
+    }
+
+    #[test]
+    fn reads_the_engine_pending_question() {
+        let origin = "http://localhost:5173";
+        assert_eq!(
+            pending_upstreams(&json!({ "request": null }), origin),
+            Ok(None)
         );
+        assert_eq!(
+            pending_upstreams(
+                &json!({ "request": { "origin": origin, "kind": "reused" } }),
+                origin
+            ),
+            Ok(Some(Vec::new()))
+        );
+        assert_eq!(
+            pending_upstreams(
+                &json!({ "request": { "origin": origin, "upstreams": ["https://api.example"] } }),
+                origin
+            ),
+            Ok(Some(vec!["https://api.example".to_owned()]))
+        );
+        for invalid in [
+            json!({}),
+            json!({ "request": { "origin": "http://localhost:1" } }),
+            json!({ "request": { "origin": origin, "upstreams": "https://api.example" } }),
+            json!({ "request": { "origin": origin, "upstreams": ["a\u{202E}b"] } }),
+            json!({ "request": { "origin": origin, "upstreams": [""] } }),
+            json!({ "request": { "origin": origin, "upstreams": vec!["https://a.example"; 9] } }),
+        ] {
+            assert!(pending_upstreams(&invalid, origin).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn shows_the_full_target_and_refuses_attach_credentials() {
+        let origins = json!(["http://localhost:5173"]);
+        let long = format!("C:\\{}", "a".repeat(400));
+        let managed = StartWithProbesParams::parse(Some(&json!({
+            "target": { "kind": "managed", "projectPath": long },
+            "mode": "deep",
+            "probeOrigins": origins,
+        })))
+        .unwrap();
+        assert_eq!(managed.target, long, "never shortened");
+        let attach = StartWithProbesParams::parse(Some(&json!({
+            "target": { "kind": "attach", "url": "http://localhost:5173/app", "projectPath": "D:\\work\\shop" },
+            "mode": "deep",
+            "probeOrigins": origins,
+        })))
+        .unwrap();
+        assert_eq!(
+            attach.target,
+            "http://localhost:5173/app with the project folder D:\\work\\shop"
+        );
+        for url in [
+            "http://user:pw@localhost:5173/",
+            "http://user@localhost:5173/",
+        ] {
+            assert!(
+                StartWithProbesParams::parse(Some(&json!({
+                    "target": { "kind": "attach", "url": url },
+                    "mode": "deep",
+                    "probeOrigins": origins,
+                })))
+                .is_err(),
+                "{url}"
+            );
+        }
+    }
+
+    const SHARED_CASES: &str =
+        include_str!("../../../../packages/shared/test/fixtures/probe-origin-cases.json");
+
+    #[test]
+    fn reads_the_shared_probe_origin_cases_like_the_engine() {
+        let cases: Value = serde_json::from_str(SHARED_CASES).unwrap();
+        let cases = cases["cases"].as_array().unwrap();
+        assert!(cases.len() > 20);
+        for case in cases {
+            let input = case["input"].as_str().unwrap();
+            let expected = case["canonical"].as_str();
+            assert_eq!(
+                canonical_probe_origin(input).ok().as_deref(),
+                expected,
+                "{input}"
+            );
+        }
     }
 
     #[test]
