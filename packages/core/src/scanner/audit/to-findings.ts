@@ -4,6 +4,7 @@
 
 import type { AuditPackageManager } from '@verdict/shared';
 import type { AuditAdvisory, PlainScanCandidate } from '../types.js';
+import { validAdvisoryId } from './advisory-id.js';
 
 /** Target of an advisory candidate: the lockfile plus the affected package. */
 export function advisoryTarget(lockfile: string, packageName: string): string {
@@ -23,6 +24,7 @@ export function advisoriesToCandidates(
   const seen = new Set<string>();
   const candidates: PlainScanCandidate[] = [];
   for (const advisory of advisories) {
+    if (!validAdvisoryId(advisory.id)) continue;
     const ruleId = `deps.advisory:${advisory.id}`;
     const target = advisoryTarget(lockfile, advisory.packageName);
     const key = `${ruleId}\n${target}`;

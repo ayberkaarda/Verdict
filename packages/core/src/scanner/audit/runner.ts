@@ -446,7 +446,20 @@ function spawnAudit(options: SpawnAuditInput): Promise<AuditOutcome> {
       onClosed();
       if (killed !== undefined) return;
       keepStderr(stderrRedaction.push(stderrDecoder.end()) + stderrRedaction.end());
-      const parsed = parseAuditOutput(packageManager, Buffer.concat(stdout).toString('utf8'));
+      let invalidIds = 0;
+      const parsed = parseAuditOutput(
+        packageManager,
+        Buffer.concat(stdout).toString('utf8'),
+        () => {
+          invalidIds += 1;
+        },
+      );
+      if (invalidIds > 0) {
+        input.log(
+          'warn',
+          `dependency audit dropped ${String(invalidIds)} advisory ID(s) with an invalid format`,
+        );
+      }
       if (parsed.ok) {
         // `audit` exits non-zero when it finds advisories; a parsable report is a success.
         done({

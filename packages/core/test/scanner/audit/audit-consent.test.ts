@@ -281,6 +281,29 @@ describe('dependency audit refusals spawn nothing', () => {
 });
 
 describe('a consented dependency audit', () => {
+  it('drops invalid advisory IDs and logs their count without including registry text', async () => {
+    const paths = await npmProject();
+    const hostile = 'malicious-id\u001b[2K';
+    const ids = [hostile, 'CVE-2026-1234\n', 'CVE-2026-4321', 'GHSA-p6mc-m468-83gw', 42];
+    const stdout = JSON.stringify({
+      advisories: Object.fromEntries(
+        ids.map((id, index) => [String(index), { id, module_name: 'example', severity: 'high' }]),
+      ),
+    });
+    const { spawn } = recordingSpawn(replyWith(stdout, 1));
+    const { outcome, logs } = await run({ paths, spawn, consents: storeFor(paths) });
+    expect(outcome.status).toBe('completed');
+    expect(outcome.candidates.map(({ ruleId }) => ruleId).sort()).toEqual([
+      'deps.advisory:42',
+      'deps.advisory:CVE-2026-4321',
+      'deps.advisory:GHSA-p6mc-m468-83gw',
+    ]);
+    expect(logs).toContain(
+      'warn: dependency audit dropped 2 advisory ID(s) with an invalid format',
+    );
+    expect(logs.join('\n')).not.toContain('malicious-id');
+  }, 10_000);
+
   it('spawns exactly one `audit --json` with the registry pinned', async () => {
     const paths = await npmProject();
     const report = await readFile(path.join(fixtures, 'npm-v2.json'), 'utf8');

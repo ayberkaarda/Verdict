@@ -5,6 +5,7 @@
 
 import type { AuditPackageManager, Severity } from '@verdict/shared';
 import type { AuditAdvisory } from '../types.js';
+import { validAdvisoryId } from './advisory-id.js';
 
 export type AuditParseResult =
   | { readonly ok: true; readonly advisories: readonly AuditAdvisory[] }
@@ -47,7 +48,12 @@ function ghsaFromUrl(url: string | null): string | null {
   return /\b(GHSA(?:-[23456789cfghjmpqrvwx]{4}){3})\b/i.exec(url)?.[1] ?? null;
 }
 
-function advisoryId(source: unknown, ghsa: unknown, url: string | null): string | null {
+function advisoryId(
+  source: unknown,
+  ghsa: unknown,
+  url: string | null,
+  invalidId?: () => void,
+): string | null {
   const fromField = typeof ghsa === 'string' && /^GHSA-/i.test(ghsa) ? ghsa : null;
   const id =
     fromField ??
@@ -57,8 +63,12 @@ function advisoryId(source: unknown, ghsa: unknown, url: string | null): string 
       : typeof source === 'string'
         ? source
         : null);
-  if (id === null) return null;
-  return /^[A-Za-z0-9._:-]{1,100}$/.test(id) ? id : null;
+  if (id === null || !validAdvisoryId(id)) {
+    invalidId?.();
+    return null;
+  }
+  if (/^ghsa-/i.test(id)) return `GHSA-${id.slice(5).toLowerCase()}`;
+  return id.toUpperCase();
 }
 
 function httpUrl(value: unknown): string | null {
@@ -95,13 +105,14 @@ function errorOf(report: Record<string, unknown>): string | null {
 }
 
 /** A legacy advisory object (`advisories[id]` of npm 6 / pnpm, `data.advisory` of Yarn). */
-function legacyAdvisory(value: unknown): AuditAdvisory | null {
+function legacyAdvisory(value: unknown, invalidId?: () => void): AuditAdvisory | null {
   if (!isRecord(value)) return null;
   const severity = mapSeverity(value['severity']);
   const packageName = text(value['module_name'], 214);
+  if (severity === null || packageName === null) return null;
   const url = httpUrl(value['url']);
-  const id = advisoryId(value['id'], value['github_advisory_id'], url);
-  if (severity === null || packageName === null || id === null) return null;
+  const id = advisoryId(value['id'], value['github_advisory_id'], url, invalidId);
+  if (id === null) return null;
   return {
     id,
     packageName,
@@ -113,7 +124,7 @@ function legacyAdvisory(value: unknown): AuditAdvisory | null {
 }
 
 /** npm 7+ (`auditReportVersion: 2`): advisories are the object entries of each `via`. */
-export function parseNpmAuditV2(report: unknown): AuditParseResult {
+export function parseNpmAuditV2(report: unknown, invalidId?: () => void): AuditParseResult {
   if (!isRecord(report)) return { ok: false, message: 'audit output is not a JSON object' };
   const error = errorOf(report);
   if (error !== null) return { ok: false, message: error };
@@ -129,9 +140,10 @@ export function parseNpmAuditV2(report: unknown): AuditParseResult {
       if (!isRecord(via)) continue;
       const severity = mapSeverity(via['severity']);
       const packageName = text(via['name'], 214) ?? text(entry['name'], 214);
+      if (severity === null || packageName === null) continue;
       const url = httpUrl(via['url']);
-      const id = advisoryId(via['source'], undefined, url);
-      if (severity === null || packageName === null || id === null) continue;
+      const id = advisoryId(via['source'], undefined, url, invalidId);
+      if (id === null) continue;
       list.push({
         id,
         packageName,
@@ -146,7 +158,7 @@ export function parseNpmAuditV2(report: unknown): AuditParseResult {
 }
 
 /** npm 6 and pnpm: `{ advisories: { "<id>": { module_name, severity, … } } }`. */
-export function parseLegacyAdvisories(report: unknown): AuditParseResult {
+export function parseLegacyAdvisories(report: unknown, invalidId?: () => void): AuditParseResult {
   if (!isRecord(report)) return { ok: false, message: 'audit output is not a JSON object' };
   const error = errorOf(report);
   if (error !== null) return { ok: false, message: error };
@@ -154,14 +166,14 @@ export function parseLegacyAdvisories(report: unknown): AuditParseResult {
   if (!isRecord(advisories)) return { ok: false, message: 'audit output has no advisories map' };
   const list: AuditAdvisory[] = [];
   for (const value of Object.values(advisories)) {
-    const advisory = legacyAdvisory(value);
+    const advisory = legacyAdvisory(value, invalidId);
     if (advisory !== null) list.push(advisory);
   }
   return finish(list);
 }
 
 /** Yarn classic: one JSON object per line; `auditAdvisory` lines carry the advisories. */
-export function parseYarnClassicNdjson(output: string): AuditParseResult {
+export function parseYarnClassicNdjson(output: string, invalidId?: () => void): AuditParseResult {
   const list: AuditAdvisory[] = [];
   let recognised = false;
   for (const line of output.split(/\r?\n/)) {
@@ -181,7 +193,7 @@ export function parseYarnClassicNdjson(output: string): AuditParseResult {
     if (type === 'auditSummary') recognised = true;
     if (type === 'auditAdvisory' && isRecord(parsed['data'])) {
       recognised = true;
-      const advisory = legacyAdvisory(parsed['data']['advisory']);
+      const advisory = legacyAdvisory(parsed['data']['advisory'], invalidId);
       if (advisory !== null) list.push(advisory);
     }
   }
@@ -193,10 +205,11 @@ export function parseYarnClassicNdjson(output: string): AuditParseResult {
 export function parseAuditOutput(
   pm: Exclude<AuditPackageManager, 'bun'>,
   stdout: string,
+  invalidId?: () => void,
 ): AuditParseResult {
   const body = (stdout.charCodeAt(0) === 0xfeff ? stdout.slice(1) : stdout).trim();
   if (body === '') return { ok: false, message: 'audit produced no output' };
-  if (pm === 'yarn') return parseYarnClassicNdjson(body);
+  if (pm === 'yarn') return parseYarnClassicNdjson(body, invalidId);
   let report: unknown;
   try {
     report = JSON.parse(body);
@@ -207,8 +220,8 @@ export function parseAuditOutput(
   const error = errorOf(report);
   if (error !== null) return { ok: false, message: error };
   if (report['auditReportVersion'] === 2 || isRecord(report['vulnerabilities'])) {
-    return parseNpmAuditV2(report);
+    return parseNpmAuditV2(report, invalidId);
   }
-  if (isRecord(report['advisories'])) return parseLegacyAdvisories(report);
+  if (isRecord(report['advisories'])) return parseLegacyAdvisories(report, invalidId);
   return { ok: false, message: 'audit output has an unrecognised format' };
 }
