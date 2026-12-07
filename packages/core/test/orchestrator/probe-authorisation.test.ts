@@ -6,6 +6,7 @@
 // answer (a decline, or the engine-only `engine.run.probeAuthorisation.confirm`) for the exact run
 // and origin. Unknown, malformed, repeated or late answers are not accepted; the run's end settles
 // an open question as declined. `probeDeclined` records an origin declined without asking.
+import { readFileSync } from 'node:fs';
 import { eq } from 'drizzle-orm';
 import {
   contract,
@@ -173,6 +174,20 @@ describe('normaliseProbeOrigin', () => {
   });
 });
 
+describe('shared probe origin cases (engine and desktop shell)', () => {
+  const { cases } = JSON.parse(
+    readFileSync(
+      new URL('../../../shared/test/fixtures/probe-origin-cases.json', import.meta.url),
+      'utf8',
+    ),
+  ) as { cases: { input: string; canonical: string | null }[] };
+
+  it.each(cases)('reads $input as $canonical', ({ input, canonical }) => {
+    if (canonical === null) expect(() => normaliseProbeOrigin(input)).toThrow(ProbeOriginError);
+    else expect(normaliseProbeOrigin(input)).toBe(canonical);
+  });
+});
+
 describe('engine probe authorisation', () => {
   it.each(['http://10.0.0.7:3000', 'http://127.0.0.1:3000/x', 'http://a:b@127.0.0.1:1'])(
     'refuses a run whose probeOrigins include %s',
@@ -314,20 +329,60 @@ describe('engine probe authorisation', () => {
     expect(probes.runs[0]?.scope.origins).toEqual([pinned]);
   }, 20_000);
 
-  it('resolves a *.localhost pre-authorisation against the run pins', async () => {
-    const pinned = 'http://app.localhost:3999';
-    const { handlers, done, probes } = setup({}, () => undefined, pinned);
-    const result = await handlers['engine.run.startWithProbes']({
-      target: { kind: 'attach', url: `${pinned}/` },
-      mode: 'deep',
-      probeOrigins: [pinned],
+  it.each(['http://app.localhost:3999', 'http://app.localhost.:3999'])(
+    'resolves a *.localhost pre-authorisation against the run pins (%s)',
+    async (pinned) => {
+      const { handlers, done, probes } = setup({}, () => undefined, pinned);
+      const result = await handlers['engine.run.startWithProbes']({
+        target: { kind: 'attach', url: `${pinned}/` },
+        mode: 'deep',
+        probeOrigins: [pinned],
+      });
+      expect(result.ok).toBe(true);
+      const summary = await done;
+      expect(summary.scanner?.probes?.origins).toEqual([
+        { origin: pinned, status: 'pre_authorised' },
+      ]);
+      expect(probes.runs[0]?.scope.origins).toEqual([pinned]);
+    },
+    20_000,
+  );
+
+  it('shows the pending question to the shell, and nothing once it is settled', async () => {
+    const seen: unknown[] = [];
+    const { handlers, done } = setup({ probeAuthorisation: 'answer' }, (event, runId) => {
+      const request = event.type === 'log' ? event.probeAuthorisation : undefined;
+      if (request === undefined) return;
+      void (async () => {
+        const ref = { runId, origin: `${request.origin}/` };
+        seen.push((await handlers['engine.run.probeAuthorisation.pending'](ref)).request);
+        seen.push(
+          (await handlers['engine.run.probeAuthorisation.pending']({ ...ref, runId: 'other' }))
+            .request,
+        );
+        await handlers['engine.run.probeAuthorisation.confirm'](ref);
+        seen.push((await handlers['engine.run.probeAuthorisation.pending'](ref)).request);
+      })();
     });
-    expect(result.ok).toBe(true);
+    await handlers['engine.run.start']({ target, mode: 'deep' });
+    await done;
+    expect(seen).toHaveLength(3);
+    expect(seen[0]).toMatchObject({ origin: ATTACHED, kind: 'attached' });
+    expect(seen.slice(1)).toEqual([null, null]);
+  }, 20_000);
+
+  it('limits every origin to probeOnly when the engine sets it', async () => {
+    const { handlers, done, probes } = setup({ probeOnly: [] });
+    await handlers['engine.run.startWithProbes']({
+      target,
+      mode: 'deep',
+      probeOrigins: [ATTACHED],
+    });
     const summary = await done;
+    expect(probes.runs).toEqual([]);
     expect(summary.scanner?.probes?.origins).toEqual([
-      { origin: pinned, status: 'pre_authorised' },
+      { origin: ATTACHED, status: 'not_answered' },
     ]);
-    expect(probes.runs[0]?.scope.origins).toEqual([pinned]);
   }, 20_000);
 
   it('without the option nothing is asked and the attached origin is not probed', async () => {

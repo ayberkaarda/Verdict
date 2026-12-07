@@ -274,6 +274,8 @@ interface Preflight {
   readonly probeOrigins: readonly string[];
   /** `RunOptions.probeDeclined`, normalised and checked loopback (SPEC §4.6). */
   readonly probeDeclined: readonly string[];
+  /** `RunOptions.probeOnly`, normalised; absent: no such limit. */
+  readonly probeOnly: readonly string[] | undefined;
 }
 
 /** Probe origins given at the start, normalised; a malformed or non-loopback one refuses the run. */
@@ -389,6 +391,8 @@ export class RunOrchestrator {
     // Probe grants and declines are checked first: a malformed or non-loopback one refuses the run.
     const probeOrigins = probeOriginList(options.probeOrigins);
     const probeDeclined = probeOriginList(options.probeDeclined);
+    const probeOnly =
+      options.probeOnly === undefined ? undefined : probeOriginList(options.probeOnly);
     const projectPath = target.projectPath;
     let paths: PathPolicy | undefined;
     if (projectPath !== undefined) {
@@ -458,7 +462,7 @@ export class RunOrchestrator {
         }
       }
     }
-    return { paths, attach, secrets, probeOrigins, probeDeclined };
+    return { paths, attach, secrets, probeOrigins, probeDeclined, probeOnly };
   }
 
   /** The project a run belongs to. Attach runs without a folder are grouped by their origin. */
@@ -721,6 +725,9 @@ class RunExecution {
       work: this.work,
       preAuthorised: this.init.preflight.probeOrigins,
       preDeclined: this.init.preflight.probeDeclined,
+      ...(this.init.preflight.probeOnly === undefined
+        ? {}
+        : { only: this.init.preflight.probeOnly }),
       ...(authorise === undefined
         ? {}
         : {

@@ -141,6 +141,11 @@ export interface EngineRunOptions {
    * Nothing is ever stored.
    */
   readonly probeAuthorisation?: ProbeAuthorisationDecision;
+  /**
+   * When set, every run of this engine probes only these loopback origins, managed ones included
+   * (MCP: the `--allow-probes` launch flag). Empty: no run probes anything.
+   */
+  readonly probeOnly?: readonly string[];
   /** The explicit non-loopback attach setting; default: the `attach.allowNonLoopback` setting. */
   readonly allowNonLoopback?: boolean;
   /** Receives every redacted run event (front ends forward them as `engine.event`). */
@@ -324,6 +329,8 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
   // Runs waiting for `engine.run.probeAuthorisation.answer`, by run id and origin. Each question
   // takes exactly one answer; a withdrawn or settled one is gone.
   const probeAnswers = new Map<string, (authorise: boolean) => void>();
+  // The open questions themselves, by the same key, for the shell's native confirmation.
+  const probeQuestions = new Map<string, ProbeAuthorisationQuestion>();
   const awaitProbeAnswer = (question: ProbeAuthorisationQuestion, signal: AbortSignal) =>
     new Promise<boolean>((resolve) => {
       if (signal.aborted) {
@@ -333,7 +340,10 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       const key = answerKey(question.runId, question.origin);
       const settle = (authorise: boolean): void => {
         signal.removeEventListener('abort', onAbort);
-        if (probeAnswers.get(key) === settle) probeAnswers.delete(key);
+        if (probeAnswers.get(key) === settle) {
+          probeAnswers.delete(key);
+          probeQuestions.delete(key);
+        }
         resolve(authorise);
       };
       const onAbort = (): void => {
@@ -341,6 +351,7 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
       };
       probeAnswers.get(key)?.(false);
       probeAnswers.set(key, settle);
+      probeQuestions.set(key, question);
       signal.addEventListener('abort', onAbort, { once: true });
     });
   const openApiApprovals = new OpenApiApprovalStore(db, now);
@@ -434,6 +445,7 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
     if (settle === undefined) return Promise.resolve({ accepted: false });
     // One answer per question: a repeated answer finds nothing pending.
     probeAnswers.delete(key);
+    probeQuestions.delete(key);
     settle(authorise);
     return Promise.resolve({ accepted: true });
   }
@@ -488,6 +500,7 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
           allowNonLoopback: allowNonLoopback(),
           ...(authorised.length === 0 ? {} : { probeOrigins: authorised }),
           ...(declined.length === 0 ? {} : { probeDeclined: declined }),
+          ...(runs?.probeOnly === undefined ? {} : { probeOnly: [...runs.probeOnly] }),
         },
         undefined,
         // Trust is granted only through engine.workspace.trust, after the prompt.
@@ -598,6 +611,17 @@ export function createEngineHandlers(options: EngineHandlerOptions): EngineHandl
     // The renderer can only decline; an authorisation arrives through the shell-only method.
     'engine.run.probeAuthorisation.answer': ({ runId, origin, authorise }) =>
       answerProbeQuestion(runId, origin, authorise),
+
+    'engine.run.probeAuthorisation.pending': ({ runId, origin }) => {
+      if (orchestrator === undefined) return unavailable();
+      let key: string;
+      try {
+        key = answerKey(runId, normaliseProbeOrigin(origin));
+      } catch {
+        return Promise.resolve({ request: null });
+      }
+      return Promise.resolve({ request: probeQuestions.get(key) ?? null });
+    },
 
     'engine.run.probeAuthorisation.confirm': ({ runId, origin }) =>
       answerProbeQuestion(runId, origin, true),

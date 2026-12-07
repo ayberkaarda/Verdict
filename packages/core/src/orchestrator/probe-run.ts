@@ -80,6 +80,11 @@ export interface ProbeRunHost {
    * `declined` without asking. Declining wins over being managed or pre-authorised.
    */
   readonly preDeclined?: readonly string[];
+  /**
+   * When present, the only origins that may be probed, managed ones included
+   * (`RunOptions.probeOnly`, normalised): any other origin is never asked about or probed.
+   */
+  readonly only?: readonly string[];
   /** Asks about one attached or reused origin; absent: such origins are not probed. */
   readonly authorise?: AuthoriseProbes;
   /** The current run redactor. */
@@ -170,9 +175,10 @@ export function normaliseProbeOrigin(input: string): string {
   }
   // A `*.localhost` name is loopback only once the run pinned it to a verified loopback address:
   // its pre-authorisation is resolved against the run's pins, and an answer can only match a
-  // question the run asked for a pinned name.
+  // question the run asked for a pinned name. One trailing dot is ignored for eligibility (as in
+  // the probe scope); the canonical origin keeps it for matching.
   const host = url.hostname.toLowerCase();
-  if (!isProbeLoopbackHost(host, {}) && !host.endsWith('.localhost')) {
+  if (!isProbeLoopbackHost(host, {}) && !host.replace(/\.$/, '').endsWith('.localhost')) {
     throw new ProbeOriginError(
       `${origin} is not a loopback origin; security probes never run against other hosts`,
     );
@@ -228,6 +234,7 @@ export class ProbeRun {
     const reused = canonicalSet(input.reused);
     const preAuthorised = canonicalSet(this.host.preAuthorised);
     const preDeclined = canonicalSet(this.host.preDeclined ?? []);
+    const only = this.host.only === undefined ? undefined : canonicalSet(this.host.only);
     const proxied = new Map<string, readonly string[]>();
     for (const entry of input.proxied ?? []) {
       const origin = canonical(entry.origin);
@@ -238,6 +245,13 @@ export class ProbeRun {
       if (origin === null || this.decisions.has(origin)) continue;
       if (!isProbeLoopbackHost(new URL(origin).hostname, input.hostPins)) {
         this.decisions.set(origin, 'non_loopback');
+      } else if (only !== undefined && !only.has(origin)) {
+        // Outside the front end's probe origin list: never asked, never probed.
+        this.decisions.set(origin, 'not_answered');
+        this.host.log(
+          'info',
+          `security probes will not run against ${origin}: it is not in the allowed probe origins`,
+        );
       } else if (preDeclined.has(origin)) {
         // Declined before the run: never asked, never probed.
         this.decisions.set(origin, 'declined');
@@ -255,7 +269,7 @@ export class ProbeRun {
           'warn',
           `${origin} forwards requests to ${(proxied.get(origin) ?? []).join(', ')}; it is probed only when authorised for this run`,
         );
-        this.ask(origin, 'attached', input.answerByMs);
+        this.ask(origin, 'attached', input.answerByMs, proxied.get(origin));
       } else if (attached.has(origin) || reused.has(origin)) {
         this.ask(origin, attached.has(origin) ? 'attached' : 'reused', input.answerByMs);
       } else {
@@ -269,7 +283,12 @@ export class ProbeRun {
   }
 
   /** Asks the front end once; the tests keep running meanwhile. */
-  private ask(origin: string, kind: 'attached' | 'reused', answerByMs: number | undefined): void {
+  private ask(
+    origin: string,
+    kind: 'attached' | 'reused',
+    answerByMs: number | undefined,
+    upstreams: readonly string[] = [],
+  ): void {
     // Until an answer arrives, the origin is unanswered.
     this.decisions.set(origin, 'not_answered');
     const authorise = this.host.authorise;
@@ -280,11 +299,17 @@ export class ProbeRun {
       );
       return;
     }
-    const request = buildProbeAuthorisationRequest({
+    const built = buildProbeAuthorisationRequest({
       origin,
       kind,
       ...(answerByMs === undefined ? {} : { answerByMs: Math.max(0, Math.round(answerByMs)) }),
     });
+    // Known proxy destinations travel with the question, so a confirmation can name them.
+    const shown = [...new Set(upstreams)]
+      .filter((upstream) => upstream.length > 0 && upstream.length <= 2048)
+      .slice(0, 8);
+    const request: ProbeAuthorisationRequest =
+      shown.length === 0 ? built : { ...built, upstreams: shown };
     const controller = new AbortController();
     this.questions.set(origin, controller);
     const signal = AbortSignal.any([this.host.work, controller.signal]);

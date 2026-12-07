@@ -238,6 +238,7 @@ interface RunInput {
   readonly probes?: FakeProbes;
   readonly attach?: boolean;
   readonly probeOrigins?: string[];
+  readonly probeOnly?: string[];
   readonly prompts?: RunPrompts;
   readonly services?: readonly StartedService[];
   readonly totalMs?: number;
@@ -291,6 +292,7 @@ async function run(input: RunInput = {}): Promise<{ summary: RunSummary; events:
           : { kind: 'managed', projectPath: project.root },
       mode: input.mode ?? 'deep',
       ...(input.probeOrigins === undefined ? {} : { probeOrigins: input.probeOrigins }),
+      ...(input.probeOnly === undefined ? {} : { probeOnly: input.probeOnly }),
     },
     listener,
     input.prompts,
@@ -678,6 +680,8 @@ describe('RunOrchestrator: PROBING', () => {
       },
     });
     expect(asked.map((request) => [request.origin, request.kind])).toEqual([[MANAGED, 'attached']]);
+    // The question names the known upstream, so a confirmation can disclose it.
+    expect(asked[0]?.upstreams).toEqual(['https://api.staging.example']);
     expect(summary.scanner?.probes).toMatchObject({
       status: 'not_run',
       reason: 'not_authorised',
@@ -692,6 +696,20 @@ describe('RunOrchestrator: PROBING', () => {
       ),
     ).toBe(true);
   });
+
+  it.each([
+    [[], 'not_answered'],
+    [['http://127.0.0.1:9'], 'not_answered'],
+    [[MANAGED], 'managed'],
+  ] as const)(
+    'probes a managed service only inside a probe origin limit (%j)',
+    async (only, status) => {
+      const probes = fakeProbes();
+      const { summary } = await run({ probes, probeOnly: [...only] });
+      expect(summary.scanner?.probes?.origins).toContainEqual({ origin: MANAGED, status });
+      expect(probes.runs.length > 0).toBe(status === 'managed');
+    },
+  );
 
   it('probes a proxied managed service when it is pre-authorised', async () => {
     const probes = fakeProbes();
