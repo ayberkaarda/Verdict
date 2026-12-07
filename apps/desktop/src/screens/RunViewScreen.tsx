@@ -11,6 +11,9 @@ import { LiveLog } from '../components/LiveLog';
 import { LlmFallbackDialog } from '../components/LlmFallbackDialog';
 import { OpenApiApprovalDialog } from '../components/OpenApiApprovalDialog';
 import { PhaseBar } from '../components/PhaseBar';
+import { ProbeAuthorisationDialog } from '../components/ProbeAuthorisationDialog';
+import { ProbeResultCards } from '../components/ProbeResultCards';
+import { ProbeSummaryCard } from '../components/ProbeSummaryCard';
 import { ServiceChip, StatusChip, Tag } from '../components/primitives';
 import { LocalityBadge } from '../components/ProviderBadges';
 import { type RunTabItem, RunSectionTabs } from '../components/RunSectionTabs';
@@ -26,6 +29,7 @@ import {
   llmFallbackMessage,
   openapiDocumentFor,
   openapiOf,
+  probesOf,
   projectNameOf,
 } from '../engine/run-state';
 import { useProviders } from '../engine/providers-store';
@@ -42,8 +46,19 @@ import {
   openRequest,
   settleAnswer,
 } from '../ui/openapi-answer';
+import {
+  type ProbeAnswerState,
+  beginProbeAnswer,
+  closeWithdrawn,
+  closedResults,
+  initialProbeAnswers,
+  openProbeRequest,
+  probeKey,
+  settleProbeAnswer,
+} from '../ui/probe-answer';
+import { PROBE_ANSWER_GRACE_MS, originTag, probeCardView, requestTiming } from '../ui/probes';
 import { ROLE_INFO } from '../ui/providers';
-import { isSecurityFinding } from '../ui/security';
+import { isSecurityFinding, securityRows } from '../ui/security';
 import type { DisplayStatus } from '../ui/status-style';
 import { useNow } from '../ui/use-now';
 import { useResource } from '../ui/use-resource';
@@ -313,6 +328,54 @@ function RunView({
     updateAnswers(settleAnswer(answersRef.current, origin, outcome));
   };
 
+  // Probe authorisation requests for reused loopback services (SPEC §4.6): asked while tests run,
+  // withdrawn when PROBING starts without an answer. Answers are bound to run id and origin.
+  const [probeAnswers, setProbeAnswers] = useState<ProbeAnswerState>(initialProbeAnswers);
+  const probeAnswersRef = useRef<ProbeAnswerState>(initialProbeAnswers);
+  const updateProbeAnswers = (next: ProbeAnswerState) => {
+    probeAnswersRef.current = next;
+    setProbeAnswers(next);
+  };
+  const nowRunMs = Math.max(run.lastEventMs, now - run.startedAt);
+  const probeEntry =
+    readOnly || !live ? null : openProbeRequest(run.runId, probesOf(run).requests, probeAnswers);
+  const probeRequestKey =
+    probeEntry === null ? null : probeKey(run.runId, probeEntry.request.origin);
+  const probeTiming = probeEntry === null ? null : requestTiming(run, probeEntry, nowRunMs);
+  const probeWithdrawn =
+    probeTiming?.kind === 'withdrawn' ||
+    (probeRequestKey !== null && probeAnswers.refused.has(probeRequestKey));
+  const answerProbe = async (authorise: boolean) => {
+    if (probeEntry === null || probeRequestKey === null || probeWithdrawn) {
+      return;
+    }
+    const { origin } = probeEntry.request;
+    const key = probeRequestKey;
+    const started = beginProbeAnswer(
+      probeAnswersRef.current,
+      key,
+      authorise ? 'authorise' : 'decline',
+    );
+    if (started === null) {
+      return;
+    }
+    updateProbeAnswers(started);
+    let outcome: { accepted: boolean } | { error: string };
+    try {
+      outcome = {
+        accepted: await backend.answerProbeAuthorisation(run.runId, origin, authorise),
+      };
+    } catch (error) {
+      outcome = { error: errorMessage(error) };
+    }
+    updateProbeAnswers(settleProbeAnswer(probeAnswersRef.current, key, origin, outcome));
+  };
+  const probeResults = closedResults(run.runId, probeAnswers);
+  const liveProbeView =
+    live && run.mode === 'deep' && run.phases.probing !== undefined
+      ? probeCardView(run, nowRunMs, securityRows(run.findings, undefined, run.score))
+      : null;
+
   const cancel = async () => {
     setCancelling(true);
     setCancelError(null);
@@ -430,6 +493,12 @@ function RunView({
         <p className="mt-3 text-small text-text-2 tabular-nums" data-testid="run-checks">
           {checks}
         </p>
+      )}
+      {probeResults.length === 0 ? null : <ProbeResultCards results={probeResults} />}
+      {liveProbeView === null ? null : (
+        <div className="mt-5">
+          <ProbeSummaryCard run={run} view={liveProbeView} />
+        </div>
       )}
 
       {adaptiveMode ? (
@@ -633,6 +702,56 @@ function RunView({
         }}
         onSkip={() => {
           void answerOpenApi(null);
+        }}
+      />
+      <ProbeAuthorisationDialog
+        open={probeEntry !== null}
+        variant="in_run"
+        request={probeEntry?.request ?? null}
+        serviceTag={
+          probeEntry === null ? undefined : (originTag(run, probeEntry.request.origin) ?? undefined)
+        }
+        managedServices={
+          run.target.kind === 'managed'
+            ? run.services
+                .filter((service) => service.status === 'up')
+                .map((service) => service.name)
+            : []
+        }
+        runLabel={runLabel(run.runId)}
+        countdown={
+          probeTiming?.kind === 'open' &&
+          probeTiming.deadlineMs !== null &&
+          probeEntry?.request.answerByMs !== undefined
+            ? {
+                remainingMs: probeTiming.deadlineMs - nowRunMs,
+                totalMs: probeEntry.request.answerByMs + PROBE_ANSWER_GRACE_MS,
+              }
+            : null
+        }
+        withdrawn={probeWithdrawn}
+        busy={
+          probeAnswers.busy !== null && probeAnswers.busy.key === probeRequestKey
+            ? probeAnswers.busy.kind
+            : null
+        }
+        error={
+          probeAnswers.error !== null && probeAnswers.error.key === probeRequestKey
+            ? probeAnswers.error.message
+            : null
+        }
+        onAuthorise={() => {
+          void answerProbe(true);
+        }}
+        onDecline={() => {
+          void answerProbe(false);
+        }}
+        onClose={() => {
+          if (probeEntry !== null && probeRequestKey !== null && probeWithdrawn) {
+            updateProbeAnswers(
+              closeWithdrawn(probeAnswersRef.current, probeRequestKey, probeEntry.request.origin),
+            );
+          }
         }}
       />
       <LlmFallbackDialog
