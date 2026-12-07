@@ -28,20 +28,22 @@ English | [Türkçe](README.tr.md)
 
 ## Features
 
-Phases 0 to 4 are implemented; the [roadmap](#project-status) shows which phase delivers the rest (security scanner and probes, installers).
+Phases 0 to 5 are implemented; the [roadmap](#project-status) shows which phase delivers the rest (security probes, installers).
 
 - **Managed launch and attach mode.** Verdict detects JavaScript and TypeScript projects (`npm`, `pnpm`, `yarn`, `bun`, including multi-service workspaces), shows the launch plan and starts every service. Any app already running on a local URL, whatever its stack, can be tested in attach mode.
 - **Deterministic discovery.** Framework, package manager and dev command detection, route extraction (Next.js, React Router, Express, Fastify, NestJS, Vue Router), a same-origin crawler with page errors, console errors, HTTP errors, axe results and Web Vitals, and one smoke test per discovered page.
 - **Planned and generated tests.** A planner and a streamed spec generator; each spec is validated and queued as soon as it closes in the stream, so tests run while generation continues.
 - **Failure bundles.** The failing step with its neighbours, screenshot, ARIA snapshot, console and network evidence, stack traces mapped to `file:line:column` through source maps, a root-cause hypothesis and a mechanically checked suggested patch.
 - **Regression memory.** Specs that passed are kept and run first next time; History compares two runs (fixed, new failure, still failing, newly flaky). Flaky retry and fingerprint-based self-heal, applied only after approval.
-- **Health score.** Functional, stability and accessibility sub-scores (security from Phase 5) with a p0 cap and `n/a` instead of a fake 100 ([SPEC §7](docs/SPEC.md#7-health-score)).
+- **Health score.** Functional, stability and accessibility sub-scores and, in Standard and Deep modes, security, with a p0 cap and `n/a` instead of a fake 100 ([SPEC §7](docs/SPEC.md#7-health-score)).
 - **Standard and Deep modes.** Adaptive rounds, OpenAPI GET smoke tests, visual regression, a static security scanner, and active security probes that run only against loopback origins of the run.
 - **Local and cloud model providers.** Ollama and OpenAI-compatible local servers (LM Studio, llama.cpp, vLLM) by default; with your own API key and consent, Anthropic and OpenAI-compatible cloud endpoints such as OpenAI, Google Gemini, Groq, OpenRouter and Mistral. Planner and analyzer roles can use different providers.
 - **Standard mode.** Up to two adaptive rounds of eight follow-up tests each, aimed at failures, findings and pages without a functional test, then the same failure analysis.
 - **OpenAPI smoke.** GET operations of a discovered OpenAPI document are called and their responses validated against the schema. Attached services need your approval per operation; nothing unapproved is called, redirects are not followed and non-GET methods are never sent.
 - **Visual regression.** Kept pages are compared with an approved baseline; a changed page yields a finding with the diff image, and you approve the new look explicitly.
 - **Spec export.** `verdict export` turns a run's specs into Playwright `.spec.ts` files you can keep in your own repository.
+- **Security scanner.** Deterministic SAST for hardcoded secrets, eval / new Function, SQL string concatenation, child_process with non-literal input, dangerouslySetInnerHTML, CORS `*` with credentials, plus missing security headers on crawled pages; findings below 0.8 confidence are checked by the analyzer model while calls remain, unverified high findings mark the security score as partial; matched secret values are redacted before anything is stored or sent.
+- **Dependency audit, opt-in.** Off by default; per project and exact registry origin; the consent names the registry and that the dependency names and versions from the lockfile are sent; runs the fixed `<pm> audit --json` in a trusted workspace with a stripped environment; without consent it is reported as not run and never lowers the score; see [ADR-0007](docs/adr/0007-dependency-audit-consent.md).
 - **Three front ends, one engine.** The desktop app, a CLI for pipelines (`verdict run --json`, exit codes) and an MCP server (`verdict mcp`), all running the same `packages/cli` entry point over `@verdict/core`.
 
 ## Architecture
@@ -135,6 +137,24 @@ The approved baseline next to the changed page, with the share of changed pixels
 
 ![Visual baseline mockup](docs/images/design/p4-visual-baseline.png)
 
+### Security findings
+
+Deterministic scanner findings show their evidence, confidence and verification state.
+
+![Security findings mockup](docs/images/design/p5-security-findings.png)
+
+### Dependency audit consent
+
+The consent dialog names the registry origin and the lockfile data sent for the audit.
+
+![Dependency audit consent mockup](docs/images/design/p5-dependency-audit-consent.png)
+
+### Security sub-score
+
+The health panel shows the security sub-score and marks it partial when high findings remain unverified.
+
+![Security sub-score mockup](docs/images/design/p5-health-panel.png)
+
 ## Tech stack
 
 | Component | Path | Stack |
@@ -193,6 +213,9 @@ echo '{"jsonrpc":"2.0","id":1,"method":"engine.ping","params":{"message":"hello"
 node packages/cli/dist/main.js run --attach http://localhost:3000 --mode standard --fail-on p1 \
   --approve-openapi "GET /api/items"
 
+# Standard run with the dependency audit allowed for the npm registry
+node packages/cli/dist/main.js run --attach http://localhost:3000 --mode standard --allow-audit-registry https://registry.npmjs.org
+
 # Export the latest run's specs as Playwright tests
 node packages/cli/dist/main.js export --latest --out ./verdict-tests
 
@@ -200,7 +223,7 @@ node packages/cli/dist/main.js export --latest --out ./verdict-tests
 node packages/cli/dist/main.js mcp --root ./my-app --origin http://localhost:3000
 ```
 
-Exit codes of `verdict run`: `0` clean, `1` a failed test at or above `--fail-on` (`p0` by default), `2` startup, crawl or usage error, `130` cancelled. `--approve-openapi-all-parameterless` approves every parameter-free GET operation of an attached service. The MCP server exposes `run_verdict`, `get_findings` and `get_failure_bundle`, and never waits for OpenAPI approval: unapproved operations are skipped.
+Exit codes of `verdict run`: `0` clean, `1` a failed test at or above `--fail-on` (`p0` by default), `2` startup, crawl or usage error, `130` cancelled. `--approve-openapi-all-parameterless` approves every parameter-free GET operation of an attached service. `--allow-audit-registry <origin>` (repeatable) allows the dependency audit for that registry origin for this invocation, stored desktop consents also apply, and `verdict mcp` accepts the same flag at launch; MCP tools cannot grant it. The MCP server exposes `run_verdict`, `get_findings` and `get_failure_bundle`, and never waits for OpenAPI approval: unapproved operations are skipped.
 
 ## Testing and quality gates
 
@@ -239,11 +262,11 @@ These are design commitments from the specification; the phase that implements e
 | 2 | Local and cloud model providers, consent, hardware calibration, planning, streamed spec generation, Settings | Done |
 | 3 | Known-failure catalog, source-map stack mapping, failure analysis, deterministic critic, regression memory, flaky retry, approved self-heal | Done |
 | 4 | Standard mode with adaptive rounds, spec export to `.spec.ts`, OpenAPI smoke, visual regression, MCP server | Done |
-| 5 | Static security scanner and opt-in dependency audit | Planned |
+| 5 | Static security scanner and opt-in dependency audit | Done |
 | 6 | Active security probes, loopback only | Planned |
 | 7 | Verdict's own end-to-end tests, Windows and Linux installers, first-run provisioning, demo | Planned |
 
-Phases 0 to 4 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export and the MCP server. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates will be published from the evaluation harness once Phases 1 and 3 land.
+Phases 0 to 5 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export, the MCP server, the static security scanner and the opt-in dependency audit. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates will be published from the evaluation harness once Phases 1 and 3 land.
 
 ### Known limitations
 
@@ -252,6 +275,7 @@ Phases 0 to 4 are merged: the workspace and CI, the engine contract and sidecar,
 - **Redaction is best effort:** secrets are masked by pattern and by known values before anything is stored or sent, but text inside images cannot be redacted reliably, and no pattern set catches everything ([SPEC §11.1](docs/SPEC.md#111-redaction)).
 - **Process containment has gaps:** a descendant that detaches between two 500 ms samples can be missed by the engine; on Linux, processes that left the sidecar's process group can survive a crash of the sidecar or the shell. An owned cgroup and a Job Object helper for the CLI are follow-ups ([ADR-0004](docs/adr/0004-process-supervision.md)).
 - **SQLite driver verification pending:** [ADR-0002](docs/adr/0002-sqlite-driver-abi.md) is accepted pending Phase 0 CI measurements on Windows and Ubuntu.
+- **Dependency audit egress:** Verdict pins the registry and strips the audit's environment, but it cannot see or block redirects or other requests the package manager makes itself without an egress proxy ([ADR-0007](docs/adr/0007-dependency-audit-consent.md)).
 - **Scope:** managed launch supports JavaScript and TypeScript projects; other stacks are covered through attach mode only. Windows and Linux are supported; macOS is out of scope.
 
 ## Project structure
