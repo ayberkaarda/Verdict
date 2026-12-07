@@ -36,6 +36,7 @@ import {
 } from '@verdict/core';
 import type { RunEvent, RunSummary, RunTarget } from '@verdict/shared';
 import { auditConsentCheck } from '../audit.js';
+import { displayText } from '../display-text.js';
 import { childEnvironment, buildLlmStage, type LlmFlags } from '../llm.js';
 import { clientRootFolders, effectiveGrants, type LaunchGrants } from './grants.js';
 
@@ -114,12 +115,25 @@ const GetFailureBundleInput = z.strictObject({
   resultId: IdSchema.describe('A test result id from run_verdict or get_findings.'),
 });
 
+/**
+ * Tool results carry project-derived text: controls become visible escapes. Newlines and tabs
+ * stay (stack traces, patches); JSON already escapes them in the result text.
+ */
+function toolValue(value: unknown): unknown {
+  if (typeof value === 'string') return displayText(value, true);
+  if (Array.isArray(value)) return value.map((item: unknown) => toolValue(item));
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [displayText(key), toolValue(item)]),
+  );
+}
+
 function json(value: unknown): CallToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: 'text', text: JSON.stringify(toolValue(value), null, 2) }] };
 }
 
 function refused(message: string): CallToolResult {
-  return { content: [{ type: 'text', text: message }], isError: true };
+  return { content: [{ type: 'text', text: displayText(message) }], isError: true };
 }
 
 /** Builds the MCP server; connect it to a transport with `server.connect(transport)`. */

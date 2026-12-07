@@ -258,11 +258,13 @@ describe('verdict mcp tools', () => {
     expect(badMode.isError).toBe(true);
   });
 
-  it('exposes finding verification with and without source access', async () => {
+  it('exposes finding verification and strips display controls with and without source access', async () => {
     await new WorkspaceTrustStore(db).grant(project);
     const owner = await connect();
     const { runId } = await attachRun(owner.call, { projectPath: project });
-    const target = 'src/example.js';
+    const target = 'src/example\u001b[2K\nfile.js';
+    // Controls become visible escapes; newlines stay (JSON escapes them in the result text).
+    const displayed = 'src/example\\u001b[2K\nfile.js';
     db.db
       .insert(schema.findings)
       .values({
@@ -272,8 +274,10 @@ describe('verdict mcp tools', () => {
         severity: 'high',
         confidence: 0.9,
         category: 'security',
-        title: 'Dynamic code evaluation',
-        observationsJson: '[]',
+        title: 'Advisory\u009b\u202e title',
+        observationsJson: JSON.stringify([
+          { text: 'Verifier (vulnerable): first\n\tsecond\u2069', evidenceIds: ['page:page-1'] },
+        ]),
         hypothesis: 'A string is evaluated as code.',
         recommendation: 'Use a fixed set of operations.',
         reproductionStepsJson: '[]',
@@ -292,7 +296,15 @@ describe('verdict mcp tools', () => {
     const fullFindings = (JSON.parse(full.text) as { findings: Record<string, unknown>[] })
       .findings;
     expect(fullFindings).toContainEqual(
-      expect.objectContaining({ verification: 'deterministic', target }) as Record<string, unknown>,
+      expect.objectContaining({
+        verification: 'deterministic',
+        target: displayed,
+        title: 'Advisory\\u009b\\u202e title',
+        files: [displayed],
+        observations: [
+          { text: 'Verifier (vulnerable): first\n\tsecond\\u2069', evidenceIds: ['page:page-1'] },
+        ],
+      }) as Record<string, unknown>,
     );
 
     const reader = await connect({ roots: [outside] });
@@ -306,7 +318,7 @@ describe('verdict mcp tools', () => {
         unknown
       >,
     );
-    expect(scoped.text).not.toContain(target);
+    expect(scoped.text).not.toContain(displayed);
   });
 });
 

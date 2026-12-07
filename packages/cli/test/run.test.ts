@@ -342,7 +342,10 @@ describe('verdict run: dependency audit', () => {
     }
   }
 
-  async function auditRun(overrides: Partial<RunCommandOptions> = {}) {
+  async function auditRun(
+    overrides: Partial<RunCommandOptions> = {},
+    findingText = { path: 'src/example.js', title: 'Dynamic code evaluation' },
+  ) {
     writeFileSync(join(root, 'package-lock.json'), '{}');
     // Only the recording spawn below can be called. The empty file is for PATH lookup.
     const executable = process.platform === 'win32' ? 'npm.exe' : 'npm';
@@ -384,17 +387,20 @@ describe('verdict run: dependency audit', () => {
                     {
                       kind: 'sast',
                       ruleId: 'code.eval-non-literal',
-                      target: 'src/example.js',
+                      target: findingText.path,
                       severity: 'high',
                       confidence: 0.9,
                       verification: 'deterministic',
-                      title: 'Dynamic code evaluation',
+                      title: findingText.title,
                       hypothesis: 'A string is evaluated as code.',
                       recommendation: 'Use a fixed set of operations.',
                       observations: [
-                        { text: 'Dynamic evaluation', evidenceIds: ['source:src/example.js:1'] },
+                        {
+                          text: 'Dynamic evaluation',
+                          evidenceIds: [`source:${findingText.path}:1`],
+                        },
                       ],
-                      locations: [{ path: 'src/example.js', line: 1, column: 1 }],
+                      locations: [{ path: findingText.path, line: 1, column: 1 }],
                     },
                   ],
                 }),
@@ -436,6 +442,22 @@ describe('verdict run: dependency audit', () => {
     expect(stderr).toBe(
       `verdict: warning: dependency audit not run (no_consent); run again with --allow-audit-registry ${registry}\n`,
     );
+  }, 10_000);
+
+  it('shows terminal controls and injected newlines in finding text and paths as escapes', async () => {
+    const { out } = await auditRun(
+      { json: false },
+      {
+        path: 'src/demo\u001b[2K\nnext.js',
+        title: 'Registry\u009b\u202e\t\n title',
+      },
+    );
+    expect(out.split('\n')).toContain(
+      '    - [high] Registry\\u009b\\u202e\\t\\n title (scanner; location src/demo\\u001b[2K\\nnext.js:1:1)',
+    );
+    expect(out).not.toContain('\u001b');
+    expect(out).not.toContain('\u009b');
+    expect(out).not.toContain('\u202e');
   }, 10_000);
 
   it('warns about a changed registry in NDJSON mode', async () => {
