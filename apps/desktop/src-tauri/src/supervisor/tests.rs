@@ -11,6 +11,26 @@ use crate::test_support::{KillOnDrop, ProcessWatch, fixture, node, parent_proces
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+#[test]
+fn node_inspector_overrides_are_filtered_without_matching_other_node_settings() {
+    for name in [
+        "NODE_OPTIONS",
+        "node_OPTIONS",
+        "NODE_INSPECT",
+        "NODE_INSPECTOR_PORT",
+    ] {
+        assert!(is_node_inspector_variable(OsStr::new(name)), "{name}");
+    }
+    for name in [
+        "PATH",
+        "NODE_ENV",
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_OPTIONS_BACKUP",
+    ] {
+        assert!(!is_node_inspector_variable(OsStr::new(name)), "{name}");
+    }
+}
+
 #[derive(Default)]
 struct Recorder {
     log: Mutex<(Vec<EngineStatus>, Vec<Notification>)>,

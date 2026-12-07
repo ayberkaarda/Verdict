@@ -10,7 +10,7 @@
 //! is killed, which hands the instance to the restart policy.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -48,6 +48,26 @@ pub const BUNDLED_NODE: &str = if cfg!(windows) { "node.exe" } else { "node" };
 /// The CLI entry point inside the app's resource directory (`scripts/package/stage.mjs` stages
 /// the CLI package there with its production `node_modules`).
 pub const BUNDLED_CLI_ENTRY: [&str; 3] = ["engine", "dist", "main.js"];
+
+fn is_node_inspector_variable(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_uppercase();
+    name == "NODE_OPTIONS" || name.starts_with("NODE_INSPECT")
+}
+
+/// Removes inspector settings before the platform launchers can pass the inherited
+/// environment to the engine. Called at shell startup, before the supervisor thread starts.
+///
+/// # Safety
+///
+/// The shell must still be single-threaded when this changes its process environment.
+pub(crate) unsafe fn sanitize_engine_environment() {
+    for (name, _) in std::env::vars_os() {
+        if is_node_inspector_variable(&name) {
+            // SAFETY: the caller guarantees the process is still single-threaded.
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+}
 
 /// Restart policy.
 #[derive(Debug, Clone)]

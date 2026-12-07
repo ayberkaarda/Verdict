@@ -52,6 +52,13 @@ pub const WEBVIEW2_ARGUMENTS_VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
 pub const WEBVIEW2_DEBUGGING_VARS: [&str; 2] =
     [WEBVIEW2_ARGUMENTS_VAR, "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"];
 
+const WEBKIT_INSPECTOR_VARS: [&str; 2] =
+    ["WEBKIT_INSPECTOR_SERVER", "WEBKIT_INSPECTOR_HTTP_SERVER"];
+
+/// Allows the packaging check's Windows E2E build to exercise WebView2's inherited arguments.
+#[cfg(all(windows, feature = "e2e"))]
+const E2E_UNSANITIZED_WEBVIEW2_VAR: &str = "VERDICT_E2E_UNSANITIZED_WEBVIEW2";
+
 /// E2E build only: the WebView2 remote-debugging port.
 pub const E2E_CDP_PORT_VAR: &str = "VERDICT_E2E_CDP_PORT";
 /// E2E build only: overrides the app data directory handed to the engine.
@@ -64,18 +71,27 @@ pub const E2E_WEBVIEW_DATA_DIR_VAR: &str = "VERDICT_E2E_WEBVIEW_DATA_DIR";
 const WRY_DEFAULT_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
-/// Removes every inherited WebView2 debugging switch.
+/// Removes inherited WebView and engine inspector settings before either process starts.
 ///
-/// The E2E build does not open its debugging port through the environment: WebView2 150 and
-/// later ignores `WEBVIEW2_*` environment overrides when the host runs elevated (as it does on
-/// hosted CI runners), so the port is passed to the window builder instead (see `setup`).
+/// E2E normally passes its debugging port to the window builder. WebView2 ignores environment
+/// overrides on elevated hosts, including hosted CI runners. The packaging control explicitly
+/// opts into inherited WebView2 arguments to verify that startup sanitization blocks them.
 ///
 /// # Safety
 ///
 /// Must be called at the start of `main`, before any other thread exists (it changes the
 /// process environment).
 pub unsafe fn sanitize_environment() {
-    for name in WEBVIEW2_DEBUGGING_VARS {
+    // SAFETY: the caller guarantees the process is still single-threaded.
+    unsafe { supervisor::sanitize_engine_environment() };
+
+    #[cfg(all(windows, feature = "e2e"))]
+    if std::env::var_os(E2E_UNSANITIZED_WEBVIEW2_VAR).is_some_and(|value| value == "1") {
+        return;
+    }
+
+    let webview2_variables = WEBVIEW2_DEBUGGING_VARS.into_iter();
+    for name in webview2_variables.chain(WEBKIT_INSPECTOR_VARS) {
         // SAFETY: the caller guarantees the process is still single-threaded.
         unsafe { std::env::remove_var(name) };
     }
@@ -429,7 +445,7 @@ mod tests {
     const ENV_HELPER: &str = "VERDICT_SANITIZE_ENV_HELPER";
 
     /// Runs `sanitize_environment` in a fresh single-threaded process; see
-    /// `an_inherited_webview2_debugging_port_is_removed_at_start_up`.
+    /// `inherited_inspector_settings_are_removed_at_start_up`.
     #[test]
     #[ignore = "helper process for the environment test"]
     fn sanitize_environment_helper() {
@@ -438,13 +454,21 @@ mod tests {
         }
         // SAFETY: the helper runs this one test on its own.
         unsafe { sanitize_environment() };
-        for name in WEBVIEW2_DEBUGGING_VARS {
+        for name in [
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+            "WEBKIT_INSPECTOR_SERVER",
+            "WEBKIT_INSPECTOR_HTTP_SERVER",
+            "NODE_OPTIONS",
+            "NODE_INSPECT_RESUME_ON_START",
+        ] {
             assert!(std::env::var_os(name).is_none(), "{name} survived");
         }
+        assert_eq!(std::env::var_os(E2E_CDP_PORT_VAR).unwrap(), "9334");
     }
 
     #[test]
-    fn an_inherited_webview2_debugging_port_is_removed_at_start_up() {
+    fn inherited_inspector_settings_are_removed_at_start_up() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "tests::sanitize_environment_helper",
@@ -455,7 +479,11 @@ mod tests {
             .env(ENV_HELPER, "1")
             .env(WEBVIEW2_ARGUMENTS_VAR, "--remote-debugging-port=9333")
             .env("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "verdict-test")
-            // An E2E port request never turns into a WebView2 variable, in any build.
+            .env("WEBKIT_INSPECTOR_SERVER", "127.0.0.1:9333")
+            .env("WEBKIT_INSPECTOR_HTTP_SERVER", "127.0.0.1:9333")
+            .env("NODE_OPTIONS", "--inspect=127.0.0.1:9333")
+            .env("NODE_INSPECT_RESUME_ON_START", "1")
+            .env_remove("VERDICT_E2E_UNSANITIZED_WEBVIEW2")
             .env(E2E_CDP_PORT_VAR, "9334")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
