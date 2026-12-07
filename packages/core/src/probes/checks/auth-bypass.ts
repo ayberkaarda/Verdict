@@ -3,7 +3,9 @@
 // logged in), logs out through the app's own logout link or form, then replays the cookie snapshot
 // taken at login with GET. A protected page still served with authenticated content (not a login
 // page, naming the user or shaped like the logged-in page) means logout did not end the session
-// on the server. Target: the logout action (`origin + pathname`).
+// on the server. When the logged-in page names the user, the replay must name them too: a
+// site-wide title alone would make a "your session has ended" page look authenticated. Target:
+// the logout action (`origin + pathname`).
 
 import { probeCandidate } from '../limits.js';
 import type { ProbeCheck, ProbeExchange, ProbeResponse } from '../types.js';
@@ -31,6 +33,8 @@ interface Protected {
   readonly url: URL;
   readonly anonymous: ProbeResponse;
   readonly shape: string;
+  /** The logged-in page names the user. */
+  readonly named: boolean;
 }
 
 export const authBypassCheck: ProbeCheck<'auth_bypass'> = {
@@ -83,7 +87,12 @@ export const authBypassCheck: ProbeCheck<'auth_bypass'> = {
         if (anonymous === null || !refusesAnonymous(anonymous)) continue;
         const mine = await tryGet(context, url.href, { session });
         if (mine === null || !servesContent(mine)) continue;
-        protectedPages.push({ url, anonymous, shape: shapeOf(mine) });
+        protectedPages.push({
+          url,
+          anonymous,
+          shape: shapeOf(mine),
+          named: identity.mentions(mine.text()),
+        });
       }
       if (protectedPages.length === 0) {
         // With failed requests the pages may be protected but were never checked: not covered.
@@ -112,7 +121,8 @@ export const authBypassCheck: ProbeCheck<'auth_bypass'> = {
         const replay = await tryGet(context, page.url.href, { session });
         if (replay === null || !servesContent(replay)) continue;
         const text = replay.text();
-        if (!identity.mentions(text) && shapeOf(replay) !== page.shape) continue;
+        const authenticated = page.named ? identity.mentions(text) : shapeOf(replay) === page.shape;
+        if (!authenticated) continue;
         const exchanges: ProbeExchange[] = [replay.exchange, page.anonymous.exchange];
         if (logout.exchange !== null) exchanges.push(logout.exchange);
         found.push(
