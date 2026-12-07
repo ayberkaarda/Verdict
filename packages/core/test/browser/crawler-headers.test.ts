@@ -52,7 +52,8 @@ beforeAll(async () => {
     '/missing': (_req, res) => {
       res.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
-        'content-security-policy': `default-src ${'a'.repeat(900)}`,
+        // The frame-ancestors directive sits past the 512-character cap.
+        'content-security-policy': `default-src ${'a'.repeat(900)}; frame-ancestors 'none'`,
       });
       res.end(page('Missing', ''));
     },
@@ -88,8 +89,9 @@ describe('crawler document headers', () => {
       strictTransportSecurity: null,
       accessControlAllowOrigin: '*',
       accessControlAllowCredentials: 'true',
+      frameAncestors: false,
     });
-    expect(Object.keys(headers ?? {})).toHaveLength(7);
+    expect(Object.keys(headers ?? {})).toHaveLength(8);
     expect(JSON.stringify(headers)).not.toContain('sid=abc');
   });
 
@@ -103,6 +105,13 @@ describe('crawler document headers', () => {
   it('caps values at 512 characters', () => {
     const csp = find('/missing').documentHeaders?.contentSecurityPolicy ?? '';
     expect(csp.length).toBe(512);
+  });
+
+  it('decides frame-ancestors on the full CSP before capping', () => {
+    const headers = find('/missing').documentHeaders;
+    expect(headers?.contentSecurityPolicy).not.toContain('frame-ancestors');
+    expect(headers?.frameAncestors).toBe(true);
+    expect(find('/').documentHeaders?.frameAncestors).toBe(false);
   });
 
   it('leaves absent headers null', () => {

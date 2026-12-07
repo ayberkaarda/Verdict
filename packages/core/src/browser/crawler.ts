@@ -320,6 +320,8 @@ async function readTitle(page: Page, redact: (text: string) => string): Promise<
 }
 
 const MAX_HEADER_VALUE = 512;
+/** A `frame-ancestors` directive in any of the (comma-joined) policies. */
+const FRAME_ANCESTORS = /(?:^|[;,])\s*frame-ancestors(?:\s|;|,|$)/i;
 /** The directive the network policy appends to every document to disable workers. */
 const POLICY_WORKER_CSP = "worker-src 'none'";
 
@@ -345,13 +347,15 @@ async function snapshotHeaders(
   } catch {
     headers = response.headers();
   }
+  const pageCsp = withoutPolicyCsp(headers['content-security-policy']);
   const read = (name: string): string | null => {
-    const value =
-      name === 'content-security-policy' ? withoutPolicyCsp(headers[name]) : headers[name];
+    const value = name === 'content-security-policy' ? pageCsp : headers[name];
     return value === undefined ? null : redact(value).slice(0, MAX_HEADER_VALUE);
   };
   return {
     contentSecurityPolicy: read('content-security-policy'),
+    // Decided on the full header: the capped value may have lost a late directive.
+    frameAncestors: pageCsp !== undefined && FRAME_ANCESTORS.test(pageCsp),
     xFrameOptions: read('x-frame-options'),
     xContentTypeOptions: read('x-content-type-options'),
     strictTransportSecurity: read('strict-transport-security'),
