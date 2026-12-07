@@ -303,6 +303,13 @@ describe('DatabaseService', () => {
       expect(sqlite.prepare('select id, mode, phase, scanner_json from runs').all()).toEqual([
         { id: run.id, mode: 'deep', phase: 'done', scanner_json: '{"status":"x"}' },
       ]);
+      // The rebuild kept the child rows of the run (nothing cascaded while `runs` was dropped).
+      expect(sqlite.prepare('select id, run_id, verification from findings').all()).toEqual([
+        { id: 'f-old', run_id: run.id, verification: 'deterministic' },
+      ]);
+      expect(sqlite.prepare('select run_id, type from run_events').all()).toEqual([
+        { run_id: run.id, type: 'log' },
+      ]);
       // The rebuilt table accepts the new phase and still refuses unknown ones.
       sqlite.prepare("update runs set phase = 'probing' where id = ?").run(run.id);
       expect(sqlite.prepare('select phase from runs').get()).toEqual({ phase: 'probing' });
