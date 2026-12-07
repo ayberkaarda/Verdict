@@ -1,5 +1,6 @@
 import type { Page } from 'playwright';
 import { destinationOrigin, type BlockedRequest, type OriginSet } from '../network/index.js';
+import type { SecurityHeaderSnapshot } from '../scanner/types.js';
 import type { Redactor } from '../security/index.js';
 import { CancelledError, errorMessage, sleep } from './abort.js';
 import { runAxe, SKIPPED_AXE, type AxeSummary } from './axe.js';
@@ -66,6 +67,11 @@ export interface CrawledPage {
   /** Requests the network policy blocked on this page (URLs redacted). */
   readonly blocked: BlockedRequest[];
   readonly durationMs: number;
+  /**
+   * Security headers of the main-document response (redacted, capped); null when no response
+   * arrived, absent from producers that do not capture them.
+   */
+  readonly documentHeaders?: SecurityHeaderSnapshot | null;
 }
 
 export interface CrawlResult {
