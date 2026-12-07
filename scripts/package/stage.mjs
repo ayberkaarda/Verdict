@@ -23,11 +23,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** The bundled Node version. Keep equal to `.node-version` (the version CI builds with). */
@@ -164,17 +165,62 @@ function prune(dir, archive) {
   log(`pruned ${String(removed)} type and source map files`);
 }
 
+/** Finds the JS entry installed by pnpm/action-setup, npm, or Corepack. */
+function pnpmEntry() {
+  const isEntry = (path) => /[/\\]pnpm\.[cm]?js$/i.test(path) && existsSync(path);
+  const caller = process.env.npm_execpath;
+  if (caller !== undefined && isEntry(caller)) return resolve(caller);
+
+  const pathDirs = (process.env.PATH ?? '')
+    .split(delimiter)
+    .map((dir) => dir.replace(/^"(.*)"$/, '$1'));
+  for (const dir of new Set([process.env.PNPM_HOME, ...pathDirs])) {
+    if (!dir) continue;
+    const shim = join(dir, 'pnpm');
+    if (existsSync(shim)) {
+      const target = realpathSync(shim);
+      if (isEntry(target)) return target;
+    }
+    for (const modules of [
+      join(dir, '..'),
+      join(dir, 'node_modules'),
+      join(dir, '..', 'lib', 'node_modules'),
+    ]) {
+      const pkg = join(modules, 'pnpm', 'package.json');
+      if (existsSync(pkg)) {
+        const { bin } = JSON.parse(readFileSync(pkg, 'utf8'));
+        const entry = typeof bin === 'string' ? bin : bin?.pnpm;
+        if (typeof entry === 'string' && isEntry(resolve(dirname(pkg), entry))) {
+          return resolve(dirname(pkg), entry);
+        }
+      }
+      const corepack = join(modules, 'corepack', 'dist', 'pnpm.js');
+      if (isEntry(corepack)) return resolve(corepack);
+    }
+  }
+  fail('cannot locate the pnpm JavaScript entry in npm_execpath, PNPM_HOME or PATH');
+}
+
 /** `pnpm deploy` of the CLI with its production dependencies in a flat node_modules. */
 function stageEngine(archive) {
   const entry = join(root, 'packages', 'cli', 'dist', 'main.js');
   if (!existsSync(entry)) fail(`${entry} is missing: run \`pnpm typecheck\` first`);
+  const pnpm = pnpmEntry();
   rmSync(engineDir, { recursive: true, force: true });
-  const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
   const result = spawnSync(
-    pnpm,
-    ['--filter', '@verdict/cli', 'deploy', '--prod', '--config.node-linker=hoisted', engineDir],
-    { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' },
+    process.execPath,
+    [
+      pnpm,
+      '--filter',
+      '@verdict/cli',
+      'deploy',
+      '--prod',
+      '--config.node-linker=hoisted',
+      engineDir,
+    ],
+    { cwd: root, stdio: 'inherit', shell: false },
   );
+  if (result.error !== undefined) fail(`pnpm deploy: ${result.error.message}`);
   if (result.status !== 0) fail('pnpm deploy failed');
   prune(engineDir, archive);
   copyFileSync(join(out, 'NODE_LICENSE'), join(engineDir, 'NODE_LICENSE'));
