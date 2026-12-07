@@ -14,24 +14,120 @@ export function useBackend(): RunBackend {
   return backend;
 }
 
-/** Starts a run and follows it. The start time is taken before the call, so early events fit. */
-export async function startRun(backend: RunBackend, params: RunStartParams): Promise<string> {
-  const requestedAt = Date.now();
-  const result = await backend.startRun(params);
-  if (!result.ok) {
-    throw new Error(result.message);
+/** Refused before anything is sent: a run is live or another start is still in flight. */
+export class RunInProgressError extends Error {
+  constructor() {
+    super('A run is in progress. Open it or cancel it before starting another.');
   }
-  const { runId } = result;
-  // The live run shows what was started; `run_finished` replaces the target with the engine's
-  // redacted display target, and only that one reaches History and storage.
-  runStore().getState().begin({
-    runId,
-    mode: params.mode,
-    target: params.target,
-    startedAt: requestedAt,
-    probeOrigins: params.probeOrigins,
-  });
-  return runId;
+}
+
+// One start at a time, checked and set synchronously, so a double press, the keyboard shortcut
+// and the attach form cannot start overlapping runs.
+let starting = false;
+
+/** Whether a run can be started now (no live run, no start in flight). */
+export function canStartRun(): boolean {
+  return !starting && runStore().getState().current?.status !== 'running';
+}
+
+/**
+ * Starts a run and follows it. The start time is taken before the call, so early events fit.
+ * Every launch goes through here: it refuses while a run is live or another start is in flight.
+ * `probeDeclined`: loopback origins the user chose "Not this run" for before the start; the
+ * decision is kept with the run and given as the answer when the run asks about that origin.
+ */
+export async function startRun(
+  backend: RunBackend,
+  params: RunStartParams,
+  options: { probeDeclined?: readonly string[] } = {},
+): Promise<string> {
+  if (!canStartRun()) {
+    throw new RunInProgressError();
+  }
+  starting = true;
+  try {
+    const requestedAt = Date.now();
+    const result = await backend.startRun(params);
+    if (!result.ok) {
+      throw new Error(result.message);
+    }
+    const { runId } = result;
+    const store = runStore().getState();
+    for (const origin of options.probeDeclined ?? []) {
+      store.recordProbeDecision(runId, origin, 'declined');
+    }
+    // The live run shows what was started; `run_finished` replaces the target with the engine's
+    // redacted display target, and only that one reaches History and storage.
+    store.begin({
+      runId,
+      mode: params.mode,
+      target: params.target,
+      startedAt: requestedAt,
+      probeOrigins: params.probeOrigins,
+    });
+    followProbeDeclines(backend, runId, options.probeDeclined ?? []);
+    return runId;
+  } finally {
+    starting = false;
+  }
+}
+
+/**
+ * Answers a run's probe authorisation request for exactly `origin` of `runId` (SPEC §4.6) and
+ * keeps the outcome with the run. The engine's `accepted: false` means it no longer waits (the
+ * question was answered, withdrawn or the run ended): recorded as "no longer pending", never as
+ * an outcome the engine did not report. The only renderer call that grants or declines probes.
+ */
+export async function answerProbeQuestion(
+  backend: RunBackend,
+  runId: string,
+  origin: string,
+  authorise: boolean,
+): Promise<boolean> {
+  const accepted = await backend.answerProbeAuthorisation(runId, origin, authorise);
+  runStore()
+    .getState()
+    .recordProbeDecision(
+      runId,
+      origin,
+      accepted ? (authorise ? 'authorised' : 'declined') : 'no_longer_pending',
+    );
+  return accepted;
+}
+
+/**
+ * The engine has no start parameter for a declined origin yet, so it asks during the run: the
+ * decision made before the start answers that question (once, bound to the run and origin).
+ */
+function followProbeDeclines(backend: RunBackend, runId: string, declined: readonly string[]) {
+  if (declined.length === 0) {
+    return;
+  }
+  const keys = new Set(declined.map(originKey));
+  const answered = new Set<string>();
+  let stop: () => void = () => undefined;
+  const check = () => {
+    const run = runStore().getState().current;
+    if (run?.runId !== runId || run.status !== 'running') {
+      stop();
+      return;
+    }
+    for (const entry of run.probes?.requests ?? []) {
+      const key = originKey(entry.request.origin);
+      if (keys.has(key) && !answered.has(key)) {
+        answered.add(key);
+        void backend.answerProbeAuthorisation(runId, entry.request.origin, false).catch(() => {
+          // The question stays open and is withdrawn when probing starts: still not probed.
+        });
+      }
+    }
+  };
+  stop = runStore().subscribe(check);
+  check();
+}
+
+function originKey(origin: string): string {
+  return origin.replace(/\/+$/, '');
 }
 
 /**
