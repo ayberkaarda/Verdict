@@ -54,8 +54,20 @@ pub const WEBVIEW2_ARGUMENTS_VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
 pub const WEBVIEW2_DEBUGGING_VARS: [&str; 2] =
     [WEBVIEW2_ARGUMENTS_VAR, "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"];
 
-const WEBKIT_INSPECTOR_VARS: [&str; 2] =
-    ["WEBKIT_INSPECTOR_SERVER", "WEBKIT_INSPECTOR_HTTP_SERVER"];
+const WEBKIT_INSPECTOR_VARS: [&str; 2] = [WEBKIT_AUTOMATION_VAR, "WEBKIT_INSPECTOR_HTTP_SERVER"];
+
+/// WebKitWebDriver (behind tauri-driver) hands the app it launches its automation channel
+/// through this variable: the Linux E2E build is driven over it, so only that build keeps it.
+const WEBKIT_AUTOMATION_VAR: &str = "WEBKIT_INSPECTOR_SERVER";
+
+/// The inspector variables `sanitize_environment` removes. A release build (`e2e` off) removes
+/// all of them; the E2E build keeps only WebKitWebDriver's automation channel.
+fn removed_inspector_variables(e2e: bool) -> impl Iterator<Item = &'static str> {
+    WEBVIEW2_DEBUGGING_VARS
+        .into_iter()
+        .chain(WEBKIT_INSPECTOR_VARS)
+        .filter(move |name| !(e2e && *name == WEBKIT_AUTOMATION_VAR))
+}
 
 /// Allows the packaging check's Windows E2E build to exercise WebView2's inherited arguments.
 #[cfg(all(windows, feature = "e2e"))]
@@ -95,8 +107,7 @@ pub unsafe fn sanitize_environment() {
         return;
     }
 
-    let webview2_variables = WEBVIEW2_DEBUGGING_VARS.into_iter();
-    for name in webview2_variables.chain(WEBKIT_INSPECTOR_VARS) {
+    for name in removed_inspector_variables(cfg!(feature = "e2e")) {
         // SAFETY: the caller guarantees the process is still single-threaded.
         unsafe { std::env::remove_var(name) };
     }
@@ -506,14 +517,42 @@ mod tests {
         for name in [
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
             "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
-            "WEBKIT_INSPECTOR_SERVER",
             "WEBKIT_INSPECTOR_HTTP_SERVER",
             "NODE_OPTIONS",
             "NODE_INSPECT_RESUME_ON_START",
         ] {
             assert!(std::env::var_os(name).is_none(), "{name} survived");
         }
+        // Only the E2E build keeps WebKitWebDriver's automation channel.
+        assert_eq!(
+            std::env::var_os("WEBKIT_INSPECTOR_SERVER").is_some(),
+            cfg!(feature = "e2e"),
+            "WEBKIT_INSPECTOR_SERVER"
+        );
         assert_eq!(std::env::var_os(E2E_CDP_PORT_VAR).unwrap(), "9334");
+    }
+
+    #[test]
+    fn a_release_build_removes_every_inspector_variable() {
+        let release: Vec<_> = removed_inspector_variables(false).collect();
+        assert_eq!(
+            release,
+            [
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+                "WEBKIT_INSPECTOR_SERVER",
+                "WEBKIT_INSPECTOR_HTTP_SERVER",
+            ]
+        );
+        let e2e: Vec<_> = removed_inspector_variables(true).collect();
+        assert_eq!(
+            e2e,
+            [
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+                "WEBKIT_INSPECTOR_HTTP_SERVER",
+            ]
+        );
     }
 
     #[test]
