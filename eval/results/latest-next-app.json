@@ -1,6 +1,6 @@
 {
   "fixture": "next-app",
-  "date": "2026-12-07",
+  "date": "2026-12-08",
   "ok": true,
   "error": null,
   "runStatus": "completed",
@@ -73,17 +73,17 @@
     "catalogShare": null
   },
   "times": {
-    "totalMs": 29925,
-    "firstDiagnosticMs": 35,
+    "totalMs": 28181,
+    "firstDiagnosticMs": 31,
     "phaseMs": {
-      "discovering": 31,
-      "starting_app": 15017,
-      "crawling": 5570,
-      "running": 12759,
-      "analyzing": 40,
-      "reporting": 291
+      "discovering": 28,
+      "starting_app": 13512,
+      "crawling": 5438,
+      "running": 12594,
+      "analyzing": 31,
+      "reporting": 277
     },
-    "wallMs": 31576
+    "wallMs": 29767
   },
   "eventTail": []
 }
