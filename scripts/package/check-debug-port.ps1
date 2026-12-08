@@ -237,7 +237,8 @@ try {
       Start-Sleep -Milliseconds 500
     }
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Host }
-    return [IO.File]::ReadAllText($result).Trim() -eq '0'
+    # Reported through a script variable: COM and P/Invoke calls above can write to the pipeline.
+    $script:StandardUserPassed = [IO.File]::ReadAllText($result).Trim() -eq '0'
   } catch {
     if ($log -and (Test-Path -LiteralPath $log)) {
       Get-Content -LiteralPath $log | Write-Host
@@ -385,11 +386,11 @@ try {
     if ($LimitedSession) {
       throw '[debug-port] inconclusive: the standard-user run still has an administrator token'
     }
-    # Fail closed on anything but a single true result from the standard-user run.
-    $outcome = @(Invoke-AsStandardUser)
-    if ($outcome.Count -ne 1 -or $outcome[0] -ne $true) {
-      $seen = ($outcome | ForEach-Object { "$($_.GetType().Name):$_" }) -join ', '
-      throw "[debug-port] the standard-user check failed (results: $seen)"
+    # Fail closed: only an explicit pass written by the standard-user run counts.
+    $script:StandardUserPassed = $false
+    $null = Invoke-AsStandardUser
+    if ($script:StandardUserPassed -isnot [bool] -or !$script:StandardUserPassed) {
+      throw '[debug-port] the standard-user check failed'
     }
     return
   }
