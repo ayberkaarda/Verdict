@@ -15,7 +15,7 @@ English | [Türkçe](README.tr.md)
 
 </div>
 
-> **Pre-release.** Phases 0 to 6 are implemented and Phase 7 is in progress: `verdict run`, `verdict export` and `verdict mcp` work end to end, the desktop app runs, and Windows and Linux installers are built for tagged releases ([Install](#install)). The screenshots below are still design mockups; real screenshots follow. See [Project status](#project-status).
+> **Pre-release.** All seven phases are implemented: `verdict run`, `verdict export` and `verdict mcp` work end to end, the desktop app runs, and Windows and Linux installers are built for tagged releases ([Install](#install)). The screenshots below are still design mockups; real screenshots follow. See [Project status](#project-status).
 
 **Worth a look:**
 
@@ -49,7 +49,7 @@ Installers are built by the `Release` workflow when a version tag `vX.Y.Z` is pu
 
 ## Features
 
-Phases 0 to 6 are implemented; Phase 7 (installers, first-run provisioning, Verdict's own end-to-end tests and the demo) is in progress, see the [roadmap](#project-status).
+All seven phases are implemented, including installers, first-run provisioning, Verdict's own end-to-end tests and the demo; see the [roadmap](#project-status).
 
 - **Managed launch and attach mode.** Verdict detects JavaScript and TypeScript projects (`npm`, `pnpm`, `yarn`, `bun`, including multi-service workspaces), shows the launch plan and starts every service. Any app already running on a local URL, whatever its stack, can be tested in attach mode.
 - **Deterministic discovery.** Framework, package manager and dev command detection, route extraction (Next.js, React Router, Express, Fastify, NestJS, Vue Router), a same-origin crawler with page errors, console errors, HTTP errors, axe results and Web Vitals, and one smoke test per discovered page.
@@ -341,9 +341,9 @@ Latest numbers from [`eval/results`](eval/results), recorded on **2026-12-07** w
 | 4 | Standard mode with adaptive rounds, spec export to `.spec.ts`, OpenAPI smoke, visual regression, MCP server | Done |
 | 5 | Static security scanner and opt-in dependency audit | Done |
 | 6 | Active security probes, loopback only | Done |
-| 7 | Verdict's own end-to-end tests, Windows and Linux installers, first-run provisioning, demo | In progress |
+| 7 | Verdict's own end-to-end tests, Windows and Linux installers, first-run provisioning, demo | Done |
 
-Phases 0 to 6 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export, the MCP server, the static security scanner, the opt-in dependency audit and Deep-mode loopback security probes. Phase 7 is in progress: the Windows (NSIS) and Linux (AppImage) installers, first-run provisioning, the trust and consent history, report sharing, Verdict's own end-to-end tests and the demo recording. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates from the evaluation harness are in [Evaluation](#evaluation).
+Phases 0 to 7 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export, the MCP server, the static security scanner, the opt-in dependency audit and Deep-mode loopback security probes. Phase 7 added the Windows (NSIS) and Linux (AppImage) installers, first-run provisioning, the trust and consent history, report sharing, Verdict's own end-to-end tests and the demo recording. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates from the evaluation harness are in [Evaluation](#evaluation).
 
 ### Known limitations
 
