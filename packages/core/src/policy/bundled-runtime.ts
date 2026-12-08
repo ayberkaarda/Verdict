@@ -5,6 +5,7 @@
 // nor when a package manager needs an interpreter for a managed launch (SPEC §1.2). The CLI
 // records it once at start-up; everything else asks `bundledRuntime()`.
 
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
 /** The last path segments of the packaged engine's entry point. */
@@ -16,6 +17,19 @@ let current: string | undefined;
 const BUNDLED_NODE_NAME = /^node(?:-[A-Za-z0-9_.-]+)?(?:\.exe)?$/i;
 
 /**
+ * The OS's canonical spelling of `file` (`realpath(3)` / `GetFinalPathNameByHandleW`): resolves
+ * links and expands Windows 8.3 short names, so lexical comparisons with other canonical paths
+ * hold. A path that cannot be resolved is kept as given.
+ */
+function canonical(file: string): string {
+  try {
+    return realpathSync.native(file);
+  } catch {
+    return file;
+  }
+}
+
+/**
  * The runtime executing `entry` when `entry` is the packaged engine
  * (`<root>/engine/dist/<file>.js`) and `execPath` is the Node shipped in the same install:
  * `<root>/node[.exe]` (Windows), `<app>/Contents/MacOS/node` for `<app>/Contents/Resources`
@@ -25,13 +39,18 @@ const BUNDLED_NODE_NAME = /^node(?:-[A-Za-z0-9_.-]+)?(?:\.exe)?$/i;
  * packaged install.
  */
 export function detectBundledRuntime(
-  entry: string | undefined,
-  execPath: string,
+  givenEntry: string | undefined,
+  givenExecPath: string,
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
-  if (entry === undefined || entry === '') return undefined;
+  if (givenEntry === undefined || givenEntry === '') return undefined;
   const pathApi = platform === 'win32' ? path.win32 : path.posix;
-  if (!pathApi.isAbsolute(entry) || !pathApi.isAbsolute(execPath)) return undefined;
+  if (!pathApi.isAbsolute(givenEntry) || !pathApi.isAbsolute(givenExecPath)) return undefined;
+  // On this machine both are spelled canonically before the folders are compared, so an 8.3
+  // short name or a link in one of them cannot hide that they share the install.
+  const host = platform === process.platform;
+  const entry = host ? canonical(givenEntry) : givenEntry;
+  const execPath = host ? canonical(givenExecPath) : givenExecPath;
   const parts = pathApi.normalize(entry).split(pathApi.sep);
   const folders = parts.slice(-3, -1);
   const fold = (value: string): string => (platform === 'win32' ? value.toLowerCase() : value);
@@ -54,9 +73,12 @@ export function detectBundledRuntime(
   return installDirs.some((dir) => fold(dir) === nodeDir) ? node : undefined;
 }
 
-/** Records the bundled runtime (or clears it with `undefined`). */
+/**
+ * Records the bundled runtime (or clears it with `undefined`), canonicalised: the folder is
+ * compared with canonical PATH entries, and `process.execPath` may be spelled with 8.3 names.
+ */
 export function setBundledRuntime(executable: string | undefined): void {
-  current = executable;
+  current = executable === undefined ? undefined : canonical(executable);
 }
 
 /** The bundled runtime's executable, when the engine runs from a packaged install. */

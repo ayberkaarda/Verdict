@@ -1,5 +1,6 @@
-import { realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   bundledRuntime,
@@ -10,6 +11,18 @@ import {
   setBundledRuntime,
 } from '../../src/policy/index.js';
 import { fakeTool, pathOf, tempDir } from '../provisioning/helpers.js';
+
+/** The OS's canonical spelling: long names, on-disk case (what the resolver returns). */
+const canonical = (file: string): string => realpathSync.native(file);
+
+/** The 8.3 short spelling of an existing path on Windows, if the volume has one. */
+function shortName(file: string): string | undefined {
+  const output = spawnSync('cmd.exe', ['/d', '/c', `for %I in ("${file}") do @echo %~sI`], {
+    encoding: 'utf8',
+    windowsVerbatimArguments: true,
+  }).stdout.trim();
+  return output !== '' && output.toLowerCase() !== file.toLowerCase() ? output : undefined;
+}
 
 let workspace: ReturnType<typeof tempDir>;
 let host: ReturnType<typeof tempDir>;
@@ -109,8 +122,8 @@ describe('bundled runtime detection', () => {
 
 describe('node resolution with a bundled runtime', () => {
   it("falls back to the engine's own Node only when it is not the bundled one", async () => {
-    const options = { workspaceRoot: realpathSync(workspace.dir), env: pathOf(host.dir) };
-    await expect(resolveNodeExecutable(options)).resolves.toBe(realpathSync(process.execPath));
+    const options = { workspaceRoot: canonical(workspace.dir), env: pathOf(host.dir) };
+    await expect(resolveNodeExecutable(options)).resolves.toBe(canonical(process.execPath));
 
     setBundledRuntime(process.execPath);
     const refused: unknown = await resolveNodeExecutable(options).catch((error: unknown) => error);
@@ -126,9 +139,53 @@ describe('node resolution with a bundled runtime', () => {
     setBundledRuntime(bundled);
     await expect(
       resolveNodeExecutable({
-        workspaceRoot: realpathSync(workspace.dir),
+        workspaceRoot: canonical(workspace.dir),
         env: pathOf(install, hostBin),
       }),
-    ).resolves.toBe(realpathSync(hostNode));
+    ).resolves.toBe(canonical(hostNode));
+  });
+});
+
+describe.runIf(process.platform === 'win32')('bundled runtime with 8.3 short names', () => {
+  /** A bundled install in a folder long enough to get a short name, or `undefined` without one. */
+  function shortInstall(): { install: string; short: string; bundled: string } | undefined {
+    const install = join(canonical(host.dir), 'Verdict Bundled Install');
+    const bundled = fakeTool(install, 'node');
+    const short = shortName(install);
+    return short === undefined ? undefined : { install, short, bundled };
+  }
+
+  it('never picks the bundled folder from PATH when PATH spells it with a short name', async (context) => {
+    const found = shortInstall();
+    if (found === undefined) return context.skip('no 8.3 names on this volume');
+    const hostNode = fakeTool(join(host.dir, 'bin'), 'node');
+    setBundledRuntime(found.bundled);
+    await expect(
+      resolveNodeExecutable({
+        workspaceRoot: canonical(workspace.dir),
+        env: pathOf(found.short, dirname(hostNode)),
+      }),
+    ).resolves.toBe(canonical(hostNode));
+  });
+
+  it('records the long spelling of a runtime started through a short name', (context) => {
+    const found = shortInstall();
+    if (found === undefined) return context.skip('no 8.3 names on this volume');
+    setBundledRuntime(join(found.short, 'node.exe'));
+    expect(bundledRuntime()).toBe(canonical(found.bundled));
+    expect(bundledRuntimeDir()).toBe(canonical(found.install));
+  });
+
+  it('detects the packaged install when only one of the two paths is short', (context) => {
+    const found = shortInstall();
+    if (found === undefined) return context.skip('no 8.3 names on this volume');
+    const entry = join(found.install, 'engine', 'dist', 'main.js');
+    mkdirSync(dirname(entry), { recursive: true });
+    writeFileSync(entry, '');
+    const shortEntry = join(found.short, 'engine', 'dist', 'main.js');
+    expect(detectBundledRuntime(entry, join(found.short, 'node.exe'))).toBe(
+      canonical(found.bundled),
+    );
+    expect(detectBundledRuntime(shortEntry, found.bundled)).toBe(canonical(found.bundled));
   });
 });
