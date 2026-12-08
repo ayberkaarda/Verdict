@@ -112,6 +112,25 @@ describe('consent history', () => {
     expect(listConsentHistory(db).entries).toEqual([entry]);
   });
 
+  it('aborts replacements and upserts that conflict on an existing rowid', () => {
+    const entry = recordConsent(db, CLOUD);
+    const { rowid } = db.sqlite
+      .prepare('SELECT rowid FROM consent_history WHERE id = ?')
+      .get(entry.id) as { rowid: number };
+    const replace = db.sqlite.prepare(`INSERT OR REPLACE INTO consent_history
+      (rowid, id, at, kind, decision, origin) VALUES (?, 'other', 1, 'cloud_consent', 'revoked', 'https://x.example')`);
+    const upsert = db.sqlite.prepare(`INSERT INTO consent_history
+      (rowid, id, at, kind, decision, origin) VALUES (?, 'other', 1, 'cloud_consent', 'revoked', 'https://x.example')
+      ON CONFLICT DO UPDATE SET decision = 'revoked'`);
+    for (const statement of [replace, upsert]) {
+      expect(() => statement.run(rowid)).toThrow('consent_history is append-only');
+    }
+    expect(listConsentHistory(db).entries).toEqual([entry]);
+    // Ordinary appends still work.
+    recordConsent(db, CLOUD);
+    expect(listConsentHistory(db).entries).toHaveLength(2);
+  });
+
   it('keeps one-run decisions when the run is deleted', () => {
     db.sqlite.exec(`INSERT INTO runs
       (id, target_json, origins_json, mode, status, phase, started_at, partial)

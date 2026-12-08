@@ -22,9 +22,10 @@ CREATE TRIGGER `consent_history_no_delete` BEFORE DELETE ON `consent_history`
 BEGIN
 	SELECT RAISE(ABORT, 'consent_history is append-only');
 END;--> statement-breakpoint
--- REPLACE can bypass DELETE triggers when recursive triggers are off.
+-- REPLACE can bypass DELETE triggers when recursive triggers are off; it can conflict on the
+-- primary key or on an explicitly given rowid.
 CREATE TRIGGER `consent_history_no_replace` BEFORE INSERT ON `consent_history`
-WHEN EXISTS (SELECT 1 FROM `consent_history` WHERE `id` = NEW.`id`)
+WHEN EXISTS (SELECT 1 FROM `consent_history` WHERE `id` = NEW.`id` OR `rowid` = NEW.`rowid`)
 BEGIN
 	SELECT RAISE(ABORT, 'consent_history is append-only');
 END;
