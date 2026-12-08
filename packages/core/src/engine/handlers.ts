@@ -1,4 +1,4 @@
-import { eq, isNull } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type {
   MethodHandlers,
   OpenApiApprovalRequest,
@@ -11,7 +11,7 @@ import { DbSettingsStore, DynamicSecretSet } from '../ai/profiles/index.js';
 import { TestCredentialStore, type TestCredentialSource } from '../auth/credentials.js';
 import { listConsentHistory, recordConsent } from '../consent-history/index.js';
 import type { DatabaseService } from '../db/database.js';
-import { settings, workspaceTrust } from '../db/schema.js';
+import { projects, settings, workspaceTrust } from '../db/schema.js';
 import type { PhaseBudgets } from '../orchestrator/budgets.js';
 import {
   RunOrchestrator,
@@ -26,6 +26,7 @@ import { bundledRuntimeDir } from '../policy/bundled-runtime.js';
 import type { ConfirmationPort } from '../policy/confirmation.js';
 import { PathPolicy } from '../policy/path-policy.js';
 import {
+  appDataDirInsideProject,
   ProvisioningService,
   useAppDataBrowsers,
   type BrowserInstaller,
@@ -815,7 +816,7 @@ function provisioningUnavailable(): Promise<never> {
 
 /**
  * The provisioning service over the app data directory, and that directory's browser install
- * for every Chromium launch in core. Trusted workspaces are never searched for host tools.
+ * for every Chromium launch in core. No known workspace is ever searched for host tools.
  */
 function createProvisioning(
   db: DatabaseService,
@@ -825,7 +826,23 @@ function createProvisioning(
 ): ProvisioningService | undefined {
   const appDataDir = options.appDataDir ?? runs?.dataDir;
   if (appDataDir === undefined) return undefined;
-  useAppDataBrowsers(appDataDir);
+  // Every folder the engine has seen as a workspace, trusted or not: an untrusted or revoked
+  // folder's shims must never run either, and an app data directory in one is not trusted.
+  const knownWorkspaces = (): string[] => [
+    ...db.db
+      .select({ path: workspaceTrust.canonicalPath })
+      .from(workspaceTrust)
+      .all()
+      .map((row) => row.path),
+    ...db.db
+      .select({ path: projects.path })
+      .from(projects)
+      .all()
+      .map((row) => row.path),
+  ];
+  // A browser build in a data directory inside a project could be planted: never launched.
+  const appDataInProject = appDataDirInsideProject(appDataDir, knownWorkspaces());
+  useAppDataBrowsers(appDataInProject ? undefined : appDataDir);
   const env = options.env ?? runs?.env;
   // The Node bundled with the desktop app is never reported as the host's Node.
   const bundledDir = bundledRuntimeDir();
@@ -833,13 +850,8 @@ function createProvisioning(
   const service = new ProvisioningService({
     appDataDir,
     now,
-    workspaceRoots: () =>
-      db.db
-        .select({ path: workspaceTrust.canonicalPath })
-        .from(workspaceTrust)
-        .where(isNull(workspaceTrust.revokedAt))
-        .all()
-        .map((row) => row.path),
+    workspaceRoots: knownWorkspaces,
+    appDataInProject,
     ...(env === undefined ? {} : { env }),
     ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
     excludeDirs: [...(options.excludeDirs ?? []), ...bundledFolder],
@@ -857,6 +869,8 @@ function createProvisioning(
     },
     { once: true },
   );
+  // Leftovers of a download interrupted by a crash or a kill, unless another engine is downloading.
+  void service.sweep();
   return service;
 }
 
