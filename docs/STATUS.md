@@ -14,7 +14,7 @@ green on Windows and Ubuntu, CI and E2E (Phase 6, PR #10).
 
 ## Next step
 
-Phase 7 planning: end-to-end suite design, packaging, first-run provisioning, trust and consent history, report sharing.
+Phase 7 pull request, then the manual clean-VM acceptance run and the first tagged draft release.
 
 ## Phase log
 
@@ -27,7 +27,7 @@ Phase 7 planning: end-to-end suite design, packaging, first-run provisioning, tr
 | 4 | done | #8 | Standard mode with adaptive rounds (8 specs per round, gate, reserved analysis calls), OpenAPI smoke with origin-bound `api_get` and per-origin approval, visual regression with approved baselines, `verdict export` to `.spec.ts`, `verdict mcp` with root and origin grants, CLI exit codes with `--fail-on`, desktop Standard mode, approval dialog and baseline review, eval harness v2 (`openapi`, `visual`, `exit-codes` scenarios) |
 | 5 | done | #9 | SAST rules with a seeded fixture and safe look-alikes, response-header and CORS rules, opt-in dependency audit with per-registry consent and a hardened spawn, LLM verification of low-confidence findings, partial security score, four-weight health score with a scorer-produced breakdown, scanner summary persisted for reload, CLI `--allow-audit-registry`, desktop security view and consent dialog, eval `scanner` and `scanner-quick` |
 | 6 | done | #10 | Six Deep-mode probes; loopback scope enforced by the probe runner, SafeHttpClient and NetworkPolicy; per-run native shell confirmation for attached/reused desktop targets, launch-flag authority for MCP; fixture and hardened-twin evaluation scenarios. |
-| 7 | in progress | — | — |
+| 7 | in progress | — | Desktop end-to-end flows on Windows and Ubuntu, NSIS and AppImage bundles with a pinned Node runtime, packaged smoke (managed refusal without Node, attach run), release-build debug-port check, tag-triggered draft release, first-run provisioning, trust and consent history, shell-mediated redacted report sharing, ADR-0009, demo recording |
 
 ## Known follow-ups
 
@@ -52,3 +52,9 @@ Phase 7 planning: end-to-end suite design, packaging, first-run provisioning, tr
 - Encoded echoes (base64, percent-encoded, case-changed or split) of the probe password or session cookies are not redacted and can reach `verdict.db`.
 - Listeners started by any process in the managed process tree count as owned by the run (by design).
 - Probe browser hops use a 30 s timeout, bounded only by the probe phase budget.
+- Phase 7 clean-VM acceptance is a manual run (`docs/release/vm-checklist.md`) that has not been recorded yet; CI installs the packaged app on hosted runners and covers managed refusal without Node and an attach run.
+- The Linux end-to-end flows, the AppImage layout and the WebView2 debug-port check run only in CI.
+- One-process CLI decisions (terminal answers for highlighted scripts or listener reuse, `--allow-*` session flags) are not recorded in the trust and consent history.
+- The Chromium download does not use a proxy; behind a proxy, pre-install the browser and set `PLAYWRIGHT_BROWSERS_PATH`.
+- A PATH entry that links to the bundled Node runtime from elsewhere is not detected as the bundled runtime.
+- AppImage tool checksums are pinned from the first verified download; their publishers do not publish checksums.
