@@ -1,4 +1,11 @@
-import { mkdirSync, symlinkSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HostToolStatusSchema } from '@verdict/shared';
@@ -9,6 +16,7 @@ import {
   hostPathEntries,
   managedLaunchPossible,
   parseToolVersion,
+  versionEnv,
 } from '../../src/provisioning/index.js';
 import { fakeTool, pathOf, tempDir } from './helpers.js';
 
@@ -111,4 +119,76 @@ describe('host tool discovery', () => {
     const read = defaultVersionReader();
     await expect(read('node', process.execPath)).resolves.toBe(process.versions.node);
   }, 15_000);
+  it('runs the version command with only vetted PATH entries, in a private folder', async () => {
+    const hostBin = join(host.dir, 'bin');
+    const skipped = join(workspace.dir, 'bin');
+    const workRoot = join(host.dir, 'private');
+    const cwdFile = join(host.dir, 'cwd.txt');
+    mkdirSync(hostBin, { recursive: true });
+    mkdirSync(skipped, { recursive: true });
+    const win = process.platform === 'win32';
+    // The tool resolves a helper by name; only the skipped (workspace) entry has one.
+    const tool = join(hostBin, win ? 'npm.cmd' : 'npm');
+    const helper = join(skipped, win ? 'helper.cmd' : 'helper');
+    // A second tool resolves a helper that sits in a vetted entry.
+    const vettedBin = join(host.dir, 'vetted');
+    mkdirSync(vettedBin, { recursive: true });
+    const other = join(hostBin, win ? 'pnpm.cmd' : 'pnpm');
+    const vetted = join(vettedBin, win ? 'vetted.cmd' : 'vetted');
+    if (win) {
+      writeFileSync(tool, `@echo off\r\necho %CD%> "${cwdFile}"\r\ncall helper.cmd\r\n`);
+      writeFileSync(helper, '@echo 6.6.6\r\n');
+      writeFileSync(other, '@echo off\r\ncall vetted.cmd\r\n');
+      writeFileSync(vetted, '@echo 7.7.7\r\n');
+    } else {
+      writeFileSync(tool, `#!/bin/sh\npwd > '${cwdFile}'\nhelper\n`);
+      writeFileSync(helper, '#!/bin/sh\necho 6.6.6\n');
+      writeFileSync(other, '#!/bin/sh\nvetted\n');
+      writeFileSync(vetted, '#!/bin/sh\necho 7.7.7\n');
+      for (const file of [tool, helper, other, vetted]) chmodSync(file, 0o755);
+    }
+    const tools = await detectHostTools({
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !/^path(?:ext)?$/i.test(key)),
+        ),
+        ...pathOf(hostBin, skipped, vettedBin),
+      },
+      excludeRoots: [workspace.dir],
+      workRoot,
+    });
+    expect(tools.find((entry) => entry.name === 'npm')).toMatchObject({
+      found: true,
+      version: null,
+    });
+    expect(tools.find((entry) => entry.name === 'pnpm')).toMatchObject({ version: '7.7.7' });
+    const cwd = readFileSync(cwdFile, 'utf8').trim();
+    expect(realpathSync(join(cwd, '..')).toLowerCase()).toBe(realpathSync(workRoot).toLowerCase());
+  }, 15_000);
+
+  it('drops package-manager configuration from the version environment', () => {
+    const env = versionEnv(
+      {
+        PATH: '/evil',
+        NODE_OPTIONS: '--require x',
+        NODE_PATH: '/evil',
+        npm_config_userconfig: '/evil/.npmrc',
+        YARN_RC_FILENAME: '.evil',
+        COREPACK_HOME: '/evil',
+        HOME: '/home/user',
+      },
+      '/usr/bin/npm',
+      'linux',
+      ['/usr/local/bin'],
+    );
+    expect(env).toEqual({
+      HOME: '/home/user',
+      PATH: '/usr/bin:/usr/local/bin',
+      COREPACK_ENABLE_NETWORK: '0',
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+      COREPACK_ENABLE_PROJECT_SPEC: '0',
+      COREPACK_ENABLE_AUTO_PIN: '0',
+      YARN_IGNORE_PATH: '1',
+    });
+  });
 });

@@ -4,11 +4,11 @@
 
 import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
-import { access, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { HostToolName, HostToolStatus } from '@verdict/shared';
-import { serializeCmdShimLine, systemCmdExe } from '../policy/command-line.js';
+import { assertSafeShimPath, systemCmdExe } from '../policy/command-line.js';
 
 /** Node first, then each package manager (the order of `HostToolNameSchema`). */
 export const HOST_TOOL_NAMES: readonly HostToolName[] = ['node', 'npm', 'pnpm', 'yarn', 'bun'];
@@ -34,6 +34,8 @@ export interface HostToolDiscoveryOptions {
   readonly excludeRoots?: readonly string[];
   /** Reads a found tool's version; default runs its fixed `--version` command outside any project. */
   readonly readVersion?: ReadToolVersion;
+  /** The private folder the default version command's working folder is created in. */
+  readonly workRoot?: string;
 }
 
 function pathApi(platform: NodeJS.Platform): path.PlatformPath {
@@ -166,29 +168,73 @@ export function parseToolVersion(output: string): string | null {
   return version.length <= 64 && VERSION_PATTERN.test(version) ? version : null;
 }
 
+/** Package-manager and Node settings that could point a version command at other code. */
+const REDIRECTING_ENV = [
+  /^NODE_OPTIONS$/,
+  /^NODE_PATH$/,
+  /^NPM_CONFIG_/,
+  /^YARN_/,
+  /^COREPACK_/,
+  /^PNPM_CONFIG_/,
+  /^BUN_CONFIG_/,
+  /^BUNFIG$/,
+];
+
+export interface VersionReaderOptions {
+  /**
+   * The only folders on the version command's `PATH` (after the tool's own folder): a shim that
+   * resolves `node` by name finds it in a vetted folder or not at all. Default: none.
+   */
+  readonly pathEntries?: readonly string[];
+  /** Where the private, empty working folder is created. Default: the OS temp folder. */
+  readonly workRoot?: string;
+}
+
 /**
- * The environment of a version command: no injected Node options, and corepack shims must not
- * fetch a package manager over the network to answer `--version`.
+ * The environment of a version command: the vetted PATH only, no injected Node options or
+ * package-manager configuration, and corepack shims must not fetch a package manager over the
+ * network nor follow a project's `packageManager` field to answer `--version`.
  */
-function versionEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function versionEnv(
+  env: NodeJS.ProcessEnv,
+  executable: string,
+  platform: NodeJS.Platform,
+  pathEntries: readonly string[],
+): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
-    if (key.toUpperCase() === 'NODE_OPTIONS') continue;
+    const upper = key.toUpperCase();
+    if (upper === 'PATH' || upper === 'PATHEXT') continue;
+    if (REDIRECTING_ENV.some((pattern) => pattern.test(upper))) continue;
     result[key] = value;
   }
+  const api = pathApi(platform);
+  const entries: string[] = [];
+  for (const entry of [api.dirname(executable), ...pathEntries]) {
+    if (!entries.some((known) => comparable(known, platform) === comparable(entry, platform))) {
+      entries.push(entry);
+    }
+  }
+  result['PATH'] = entries.join(platform === 'win32' ? ';' : ':');
+  if (platform === 'win32') result['PATHEXT'] = WINDOWS_EXTENSIONS.join(';');
   result['COREPACK_ENABLE_NETWORK'] = '0';
   result['COREPACK_ENABLE_DOWNLOAD_PROMPT'] = '0';
+  result['COREPACK_ENABLE_PROJECT_SPEC'] = '0';
+  result['COREPACK_ENABLE_AUTO_PIN'] = '0';
+  result['YARN_IGNORE_PATH'] = '1';
   return result;
 }
 
 /**
- * Runs `<executable> --version` in a fresh empty folder (never a project, whose configuration
- * could select project code, such as Yarn's `yarnPath`). Windows `.cmd`/`.bat` shims run through
- * `%SystemRoot%\System32\cmd.exe` with a checked, quoted command line.
+ * Runs `<executable> --version` in a private, freshly created empty folder (never a project or
+ * a shared folder whose configuration could select other code, such as Yarn's `yarnPath`).
+ * Windows `.cmd`/`.bat` shims run through `%SystemRoot%\System32\cmd.exe` with a checked,
+ * quoted command line.
  */
 export function defaultVersionReader(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  options: VersionReaderOptions = {},
 ): ReadToolVersion {
   return async (_tool, executable) => {
     let file = executable;
@@ -196,22 +242,28 @@ export function defaultVersionReader(
     let verbatim = false;
     if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(executable)) {
       try {
-        args = ['/d', '/s', '/c', serializeCmdShimLine(executable, ['--version'])];
+        // `--version` is not a package-manager verb, so the line is built here by the same
+        // rules: a checked shim path and one fixed token inside one outer pair of quotes.
+        assertSafeShimPath(executable);
       } catch {
         return null;
       }
+      args = ['/d', '/s', '/c', `""${executable}" --version"`];
       file = systemCmdExe(env);
       verbatim = true;
     }
-    const cwd = await mkdtemp(path.join(tmpdir(), 'verdict-tool-'));
+    const workRoot = options.workRoot ?? tmpdir();
+    await mkdir(workRoot, { recursive: true, mode: 0o700 });
+    const cwd = await mkdtemp(path.join(workRoot, 'verdict-tool-'));
     try {
+      await chmod(cwd, 0o700);
       const output = await new Promise<string | null>((resolve) => {
         execFile(
           file,
           args,
           {
             cwd,
-            env: versionEnv(env),
+            env: versionEnv(env, executable, platform, options.pathEntries ?? []),
             timeout: VERSION_TIMEOUT_MS,
             maxBuffer: 64 * 1024,
             windowsHide: true,
@@ -235,7 +287,10 @@ export async function detectHostTools(
 ): Promise<HostToolStatus[]> {
   const readVersion =
     options.readVersion ??
-    defaultVersionReader(options.env ?? process.env, options.platform ?? process.platform);
+    defaultVersionReader(options.env ?? process.env, options.platform ?? process.platform, {
+      pathEntries: hostPathEntries(options),
+      ...(options.workRoot === undefined ? {} : { workRoot: options.workRoot }),
+    });
   return Promise.all(
     HOST_TOOL_NAMES.map(async (name): Promise<HostToolStatus> => {
       const found = await findHostTool(name, options);
