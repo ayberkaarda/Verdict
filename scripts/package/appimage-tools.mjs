@@ -68,6 +68,8 @@ export async function appImageEnvironment(cacheHome) {
   return {
     ...process.env,
     XDG_CACHE_HOME: cacheHome,
+    // linuxdeploy and its plugins are AppImages; hosted runners have no FUSE.
+    APPIMAGE_EXTRACT_AND_RUN: '1',
     LDAI_RUNTIME_FILE: join(cache, PINNED_APPIMAGE_TOOLS.runtime.cachePath),
   };
 }

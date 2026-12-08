@@ -80,7 +80,8 @@ const tauriCli = join(desktop, 'node_modules', '@tauri-apps', 'cli', 'tauri.js')
 const env = windows ? process.env : await appImageEnvironment(join(packageDir, 'cache', 'xdg'));
 run(
   process.execPath,
-  [tauriCli, 'build', '--ci', '--bundles', windows ? 'nsis' : 'appimage', ...configs],
+  // `--verbose` makes the bundler print the output of linuxdeploy and makensis on failure.
+  [tauriCli, 'build', '--ci', '--verbose', '--bundles', windows ? 'nsis' : 'appimage', ...configs],
   desktop,
   env,
 );
