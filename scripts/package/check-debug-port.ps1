@@ -195,8 +195,8 @@ try {
 "@
     Set-Content -LiteralPath $launcher -Value $command -Encoding utf8
 
-    Initialize-Lsa
-    [VerdictLsa]::Grant($sid, $BatchLogonRight)
+    $null = Initialize-Lsa
+    [void][VerdictLsa]::Grant($sid, $BatchLogonRight)
     $rightGranted = $true
 
     $budget = 2 * $TimeoutSeconds + 35
@@ -208,7 +208,7 @@ try {
     Register-ScheduledTask -TaskName $task -Action $action -Settings $settings `
       -User "$computer\$name" -Password $password -RunLevel Limited | Out-Null
     $registered = $true
-    Start-ScheduledTask -TaskName $task
+    $null = Start-ScheduledTask -TaskName $task
 
     # The result file is the run's last act; a task that ends without one has failed.
     $launchedAt = [DateTime]::UtcNow
@@ -256,7 +256,7 @@ try {
     }
     if ($rightGranted) {
       try {
-        [VerdictLsa]::RevokeAll($sid)
+        [void][VerdictLsa]::RevokeAll($sid)
       } catch {
         Write-Warning "could not revoke the rights of the temporary user ${name}: $_"
       }
@@ -388,7 +388,8 @@ try {
     # Fail closed on anything but a single true result from the standard-user run.
     $outcome = @(Invoke-AsStandardUser)
     if ($outcome.Count -ne 1 -or $outcome[0] -ne $true) {
-      throw '[debug-port] the standard-user check failed'
+      $seen = ($outcome | ForEach-Object { "$($_.GetType().Name):$_" }) -join ', '
+      throw "[debug-port] the standard-user check failed (results: $seen)"
     }
     return
   }
