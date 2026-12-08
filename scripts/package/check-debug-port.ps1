@@ -13,11 +13,14 @@
 #   1. creates a temporary local user with a random password, member of Users only;
 #   2. copies this script and the control executable into a folder only that user,
 #      Administrators and SYSTEM can open, and grants the user read access to the install;
-#   3. starts pwsh as that user (Start-Process -Credential -LoadUserProfile, so the user gets
-#      its own profile, and WebView2 a writable data folder under it), which re-runs this
-#      script with -LimitedSession; that run refuses to probe if its token is still an
-#      administrator's;
-#   4. always revokes the grant and deletes the folder, the user and its profile.
+#   3. runs pwsh as that user through a one-off scheduled task (password logon, limited run
+#      level; the user gets its own profile, and WebView2 a writable data folder under it).
+#      A scheduled task works from the runner's service session, where Start-Process
+#      -Credential (CreateProcessWithLogonW) fails. The user is granted "log on as a batch job"
+#      for the run. The task re-runs this script with -LimitedSession; that run refuses to
+#      probe if its token is an administrator's or has a high integrity level;
+#   4. always removes the task, the right and the grant, stops the user's processes, and
+#      deletes the folder, the user and its profile.
 #
 # Usage: ./scripts/package/check-debug-port.ps1 -InstallDir <dir> -ControlExe <e2e-exe>
 
@@ -42,6 +45,79 @@ function New-RandomPassword {
   return [Convert]::ToBase64String($bytes) + 'aZ7!'
 }
 
+# "Log on as a batch job", which a password-logon scheduled task needs; granted to the temporary
+# user only for the run.
+$BatchLogonRight = 'SeBatchLogonRight'
+
+function Initialize-Lsa {
+  if ('VerdictLsa' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+
+public static class VerdictLsa {
+  [StructLayout(LayoutKind.Sequential)]
+  struct LsaUnicodeString { public ushort Length; public ushort MaximumLength; public IntPtr Buffer; }
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct LsaObjectAttributes {
+    public int Length; public IntPtr RootDirectory; public IntPtr ObjectName; public uint Attributes;
+    public IntPtr SecurityDescriptor; public IntPtr SecurityQualityOfService;
+  }
+
+  [DllImport("advapi32.dll")]
+  static extern uint LsaOpenPolicy(IntPtr system, ref LsaObjectAttributes attributes, uint access, out IntPtr policy);
+  [DllImport("advapi32.dll")]
+  static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, LsaUnicodeString[] rights, uint count);
+  [DllImport("advapi32.dll")]
+  static extern uint LsaRemoveAccountRights(IntPtr policy, byte[] sid, bool allRights, LsaUnicodeString[] rights, uint count);
+  [DllImport("advapi32.dll")]
+  static extern uint LsaClose(IntPtr policy);
+  [DllImport("advapi32.dll")]
+  static extern int LsaNtStatusToWinError(uint status);
+
+  const uint PolicyCreateAccount = 0x10;
+  const uint PolicyLookupNames = 0x800;
+
+  static void Check(uint status, string call) {
+    if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status), call + " failed");
+  }
+
+  static void Change(string sidText, string right, bool add) {
+    SecurityIdentifier sid = new SecurityIdentifier(sidText);
+    byte[] binary = new byte[sid.BinaryLength];
+    sid.GetBinaryForm(binary, 0);
+    LsaObjectAttributes attributes = new LsaObjectAttributes();
+    attributes.Length = Marshal.SizeOf(attributes);
+    IntPtr policy;
+    Check(LsaOpenPolicy(IntPtr.Zero, ref attributes, PolicyCreateAccount | PolicyLookupNames, out policy), "LsaOpenPolicy");
+    IntPtr buffer = add ? Marshal.StringToHGlobalUni(right) : IntPtr.Zero;
+    try {
+      if (add) {
+        LsaUnicodeString name = new LsaUnicodeString();
+        name.Buffer = buffer;
+        name.Length = (ushort)(right.Length * 2);
+        name.MaximumLength = (ushort)(right.Length * 2 + 2);
+        LsaUnicodeString[] rights = new LsaUnicodeString[] { name };
+        Check(LsaAddAccountRights(policy, binary, rights, 1), "LsaAddAccountRights");
+      } else {
+        // Every right of the account, and the account object itself.
+        Check(LsaRemoveAccountRights(policy, binary, true, null, 0), "LsaRemoveAccountRights");
+      }
+    } finally {
+      if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+      LsaClose(policy);
+    }
+  }
+
+  public static void Grant(string sid, string right) { Change(sid, right, true); }
+  public static void RevokeAll(string sid) { Change(sid, null, false); }
+}
+'@
+}
+
 function Invoke-AsStandardUser {
   $computer = $env:COMPUTERNAME
   $name = 'vdprobe' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -51,7 +127,10 @@ function Invoke-AsStandardUser {
   $created = $false
   $sid = $null
   $granted = $false
-  $runner = $null
+  $log = $null
+  $rightGranted = $false
+  $task = "VerdictDebugPort-$([guid]::NewGuid().ToString('N'))"
+  $registered = $false
   try {
     $user = $machine.Create('User', $name)
     $user.SetPassword($password)
@@ -89,7 +168,8 @@ function Invoke-AsStandardUser {
 
     $log = Join-Path $shared 'run.log'
     $result = Join-Path $shared 'run.result'
-    # The process inherits this environment: point the profile folders at the user's own.
+    $launcher = Join-Path $shared 'run.ps1'
+    # Point the profile folders at the user's own, whatever the task's environment holds.
     $command = @"
 `$ErrorActionPreference = 'Stop'
 try {
@@ -113,26 +193,73 @@ try {
   [IO.File]::WriteAllText($(Quote-Literal $result), '1')
 }
 "@
-    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    $credential = [Management.Automation.PSCredential]::new(
-      "$computer\$name", (ConvertTo-SecureString $password -AsPlainText -Force))
-    $runner = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -Credential $credential `
-      -LoadUserProfile -WorkingDirectory $shared -WindowStyle Hidden -PassThru `
-      -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', `
-      '-EncodedCommand', $encoded
-    if (!$runner.WaitForExit((2 * $TimeoutSeconds + 35) * 1000)) {
-      throw 'the standard-user run did not finish in time'
+    Set-Content -LiteralPath $launcher -Value $command -Encoding utf8
+
+    Initialize-Lsa
+    [VerdictLsa]::Grant($sid, $BatchLogonRight)
+    $rightGranted = $true
+
+    $budget = 2 * $TimeoutSeconds + 35
+    $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'pwsh.exe') `
+      -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$launcher`"" `
+      -WorkingDirectory $shared
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+      -ExecutionTimeLimit (New-TimeSpan -Seconds ($budget + 30)) -MultipleInstances IgnoreNew -Hidden
+    Register-ScheduledTask -TaskName $task -Action $action -Settings $settings `
+      -User "$computer\$name" -Password $password -RunLevel Limited | Out-Null
+    $registered = $true
+    Start-ScheduledTask -TaskName $task
+
+    # The result file is the run's last act; a task that ends without one has failed.
+    $launchedAt = [DateTime]::UtcNow
+    $deadline = $launchedAt.AddSeconds($budget)
+    $started = $false
+    $endedAt = $null
+    while (!(Test-Path -LiteralPath $result)) {
+      if ([DateTime]::UtcNow -gt $deadline) { throw 'the standard-user run did not finish in time' }
+      $state = (Get-ScheduledTask -TaskName $task).State
+      if ($state -eq 'Running') {
+        $started = $true
+      } elseif ($started -and $null -eq $endedAt) {
+        $endedAt = [DateTime]::UtcNow
+      }
+      if ($null -ne $endedAt -and [DateTime]::UtcNow -gt $endedAt.AddSeconds(5)) {
+        $code = (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
+        throw ('the standard-user task ended without a result (last result 0x{0:X8})' -f $code)
+      }
+      if (!$started -and [DateTime]::UtcNow -gt $launchedAt.AddSeconds(30)) {
+        $code = (Get-ScheduledTaskInfo -TaskName $task).LastTaskResult
+        if ($code -ne 0x41303 -and $code -ne 0x41325) {
+          # Not "has not yet run" or "queued": the task could not start (logon refused, ...).
+          throw ('the standard-user task did not start (last result 0x{0:X8})' -f $code)
+        }
+      }
+      Start-Sleep -Milliseconds 500
     }
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Write-Host }
-    if (!(Test-Path -LiteralPath $result)) { throw 'the standard-user run did not report a result' }
-    return [IO.File]::ReadAllText($result) -eq '0'
+    return [IO.File]::ReadAllText($result).Trim() -eq '0'
   } catch {
+    if ($log -and (Test-Path -LiteralPath $log)) {
+      Get-Content -LiteralPath $log | Write-Host
+    }
     throw "[debug-port] inconclusive: the standard-user run could not complete. $_"
   } finally {
-    if ($null -ne $runner) {
-      if (!$runner.HasExited) { $runner.Kill($true) }
-      [void]$runner.WaitForExit(5000)
-      $runner.Dispose()
+    if ($registered) {
+      Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+      Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    if ($created) {
+      # Anything the run left behind (a probe, WebView2) holds the profile open.
+      Get-Process -IncludeUserName -ErrorAction SilentlyContinue |
+        Where-Object { $_.UserName -eq "$computer\$name" } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    }
+    if ($rightGranted) {
+      try {
+        [VerdictLsa]::RevokeAll($sid)
+      } catch {
+        Write-Warning "could not revoke the rights of the temporary user ${name}: $_"
+      }
     }
     if ($granted) { & icacls $InstallDir /remove:g "*$sid" /Q | Out-Null }
     Remove-Item -LiteralPath $shared -Force -Recurse -ErrorAction SilentlyContinue
@@ -242,6 +369,18 @@ $scratch = [IO.Directory]::CreateTempSubdirectory('verdict-debug-port-').FullNam
 try {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
   $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+  if ($LimitedSession) {
+    # Medium (S-1-16-8192) or lower: a high or system integrity label means an elevated token.
+    $labels = @($identity.Groups | ForEach-Object { $_.Value } | Where-Object { $_ -match '^S-1-16-' })
+    $labels += @(& "$env:SystemRoot\System32\whoami.exe" /groups /fo csv /nh |
+        Select-String -Pattern 'S-1-16-\d+' -AllMatches | ForEach-Object { $_.Matches.Value })
+    if ($labels | Where-Object { [int64]$_.Substring(7) -ge 12288 }) {
+      throw '[debug-port] inconclusive: the standard-user run has a high integrity token'
+    }
+    if ($labels.Count -eq 0) {
+      throw '[debug-port] inconclusive: the standard-user run could not read its integrity level'
+    }
+  }
   if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     if ($LimitedSession) {
       throw '[debug-port] inconclusive: the standard-user run still has an administrator token'
