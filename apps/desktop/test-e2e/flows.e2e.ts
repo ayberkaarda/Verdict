@@ -1,4 +1,12 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -77,8 +85,34 @@ async function testRows(driver: PageDriver): Promise<string[]> {
   );
 }
 
+/**
+ * Waits for the share dialog to show the folder the report was written to and returns it. A
+ * failed build fails at once with the message the dialog shows.
+ */
+async function savedFolder(
+  driver: PageDriver,
+  what: string,
+  accept: (directory: string) => boolean,
+): Promise<string> {
+  const shown = await waitFor(
+    what,
+    async () => ({
+      directory: (await driver.text(byTestId('share-directory')))?.trim() ?? null,
+      failed: await driver.text(byTestId('share-failed')),
+    }),
+    ({ directory, failed }) => failed !== null || (directory !== null && accept(directory)),
+    60_000,
+  );
+  if (shown.failed !== null || shown.directory === null) {
+    throw new Error(`the report was not shared: ${shown.failed ?? 'no folder shown'}`);
+  }
+  return shown.directory;
+}
+
 test.beforeAll(async () => {
-  work = mkdtempSync(join(tmpdir(), 'verdict-e2e-flows-'));
+  // The long, canonical path, as a native folder picker answers. A runner's TEMP can be an 8.3
+  // short name (C:\Users\RUNNER~1\...), which the engine refuses as a redirected destination.
+  work = realpathSync.native(mkdtempSync(join(tmpdir(), 'verdict-e2e-flows-')));
   dataDir = join(work, 'data');
   mkdirSync(dataDir);
   prepareDatabase(dataDir);
@@ -216,16 +250,9 @@ test('Share report writes report.html and report.json into the chosen folder', a
   await driver.click(byTestId('share-report'));
   await waitForText(driver, 'the share dialog', byTestId('share-build'));
   await driver.click(byTestId('share-build'));
-  const directory = await waitForText(
-    driver,
-    'the saved report folder',
-    byTestId('share-directory'),
-    (text) => text.trim() !== '',
-    60_000,
-  );
+  const written = await savedFolder(driver, 'the saved report folder', (text) => text !== '');
 
   // The bundle is a new subfolder of the chosen folder, with both files.
-  const written = directory.trim();
   expect(relative(destination, written).startsWith('..')).toBe(false);
   const html = join(written, 'report.html');
   const json = join(written, 'report.json');
@@ -245,13 +272,11 @@ test('Share report writes report.html and report.json into the chosen folder', a
     text.includes(destination),
   );
   await driver.click(byTestId('share-build'));
-  const again = await waitForText(
+  const again = await savedFolder(
     driver,
     'the second report folder',
-    byTestId('share-directory'),
-    (text) => text.trim() !== '' && text.trim() !== written,
-    60_000,
+    (text) => text !== '' && text !== written,
   );
-  expect(relative(destination, again.trim()).startsWith('..')).toBe(false);
-  expect(existsSync(join(again.trim(), 'report.html'))).toBe(true);
+  expect(relative(destination, again).startsWith('..')).toBe(false);
+  expect(existsSync(join(again, 'report.html'))).toBe(true);
 });
