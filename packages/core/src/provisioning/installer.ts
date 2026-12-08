@@ -40,8 +40,23 @@ const POLL_MS = 250;
 const PROGRESS_LINE = /\|\s*(\d{1,3})% of ([\d.]+) MiB/;
 
 /**
+ * Settings that could route the download elsewhere or weaken its TLS checks: proxies (SPEC §11.3
+ * names only the CDN as the destination), certificate overrides and injected Node module paths.
+ */
+const REDIRECTING_ENV = [
+  /_PROXY$/,
+  /^NPM_CONFIG_/,
+  /^NODE_TLS_REJECT_UNAUTHORIZED$/,
+  /^NODE_EXTRA_CA_CERTS$/,
+  /^SSL_CERT_(?:FILE|DIR)$/,
+  /^NODE_PATH$/,
+  /^ELECTRON_RUN_AS_NODE$/,
+];
+
+/**
  * The installer's environment: the host's, minus every Playwright download override (another
- * host, a test CDN) and injected Node options, with the registry and temporary folders set.
+ * host, a test CDN), proxy and TLS overrides and injected Node options, with the registry and
+ * temporary folders set.
  */
 export function installerEnv(
   env: NodeJS.ProcessEnv,
@@ -52,6 +67,7 @@ export function installerEnv(
   for (const [key, value] of Object.entries(env)) {
     const upper = key.toUpperCase();
     if (upper.startsWith('PLAYWRIGHT_') || upper.startsWith('PW_')) continue;
+    if (REDIRECTING_ENV.some((pattern) => pattern.test(upper))) continue;
     if (upper === 'NODE_OPTIONS' || upper === 'TMP' || upper === 'TEMP' || upper === 'TMPDIR') {
       continue;
     }
@@ -86,17 +102,28 @@ async function stagedBytes(stagingDir: string): Promise<number> {
   return total;
 }
 
-function killTree(pid: number, platform: NodeJS.Platform): void {
+/** How long a cancel waits for the installer to exit before giving up on it. */
+const KILL_TIMEOUT_MS = 5_000;
+
+/** Kills the installer's process tree; `fallback` runs when the tree kill cannot be started. */
+function killTree(
+  pid: number,
+  platform: NodeJS.Platform,
+  taskkill: string,
+  fallback: () => void,
+): void {
   if (platform === 'win32') {
-    execFile(taskkillExe(), ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => {
-      // Exits non-zero when part of the tree is already gone.
+    execFile(taskkill, ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, (error) => {
+      // A non-zero exit (part of the tree already gone) has a numeric code; a spawn failure
+      // (taskkill missing or blocked) has a string one: then kill at least the direct child.
+      if (error !== null && typeof error.code === 'string') fallback();
     });
     return;
   }
   try {
     process.kill(-pid, 'SIGKILL');
   } catch {
-    // Already gone.
+    fallback();
   }
 }
 
@@ -108,6 +135,10 @@ export interface PlaywrightInstallerOptions {
   /** Default: the pinned `playwright-core` CLI (tests pass a stand-in). */
   readonly cliPath?: string;
   readonly platform?: NodeJS.Platform;
+  /** Windows: the `taskkill.exe` that stops the tree. Default: the one in `%SystemRoot%`. */
+  readonly taskkillPath?: string;
+  /** How long a cancel waits for the installer to exit. Default 5 s. */
+  readonly killTimeoutMs?: number;
 }
 
 /**
@@ -187,16 +218,33 @@ export function playwrightInstaller(options: PlaywrightInstallerOptions = {}): B
       createInterface({ input: child.stderr }).on('line', (line) => {
         if (line.trim() !== '') lastError = line.trim();
       });
-      const onAbort = (): void => {
-        if (child.pid !== undefined) killTree(child.pid, platform);
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
+      let settled = false;
+      let abortTimer: ReturnType<typeof setTimeout> | undefined;
       const finish = (error: Error | null): void => {
+        if (settled) return;
+        settled = true;
         clearInterval(poll);
+        if (abortTimer !== undefined) clearTimeout(abortTimer);
         signal.removeEventListener('abort', onAbort);
         if (error === null) resolve();
         else reject(error);
       };
+      const killChild = (): void => {
+        child.kill('SIGKILL');
+      };
+      function onAbort(): void {
+        if (child.pid === undefined) killChild();
+        else {
+          killTree(child.pid, platform, options.taskkillPath ?? taskkillExe(), killChild);
+        }
+        // A cancel never waits forever: if the installer has not exited by then, kill the
+        // direct child and settle as cancelled.
+        abortTimer = setTimeout(() => {
+          killChild();
+          finish(new BrowserInstallError('cancelled'));
+        }, options.killTimeoutMs ?? KILL_TIMEOUT_MS);
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
       child.once('error', (error) => {
         finish(new BrowserInstallError(`the installer could not start: ${error.message}`));
       });

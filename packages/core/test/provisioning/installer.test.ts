@@ -55,8 +55,13 @@ afterEach(() => {
   root.cleanup();
 });
 
-function run(mode: string, signal: AbortSignal, updates: InstallerProgress[]) {
-  return playwrightInstaller({ cliPath: cli, env: { ...process.env, FAKE_MODE: mode } })({
+function run(
+  mode: string,
+  signal: AbortSignal,
+  updates: InstallerProgress[],
+  extra: { taskkillPath?: string; killTimeoutMs?: number } = {},
+) {
+  return playwrightInstaller({ cliPath: cli, env: { ...process.env, FAKE_MODE: mode }, ...extra })({
     browsersDir: browsers,
     stagingDir: staging,
     signal,
@@ -74,6 +79,14 @@ describe("Playwright's installer", () => {
         PW_TEST_CDN_THAT_SHOULD_WORK: 'https://evil.example',
         NODE_OPTIONS: '--require /tmp/x.js',
         TEMP: '/elsewhere',
+        HTTPS_PROXY: 'http://proxy.example:8080',
+        all_proxy: 'socks5://proxy.example',
+        npm_config_https_proxy: 'http://proxy.example',
+        NODE_TLS_REJECT_UNAUTHORIZED: '0',
+        NODE_EXTRA_CA_CERTS: '/tmp/ca.pem',
+        SSL_CERT_FILE: '/tmp/ca.pem',
+        NODE_PATH: '/tmp/modules',
+        ELECTRON_RUN_AS_NODE: '1',
       },
       '/data/browsers',
       '/data/staging',
@@ -125,6 +138,17 @@ describe("Playwright's installer", () => {
     const controller = new AbortController();
     const updates: InstallerProgress[] = [];
     const pending = run('hang', controller.signal, updates);
+    await expect.poll(() => updates.some((update) => update.phase === 'downloading')).toBe(true);
+    controller.abort();
+    await expect(pending).rejects.toThrow(/cancelled/);
+  }, 20_000);
+  it('still cancels when the tree kill cannot be started', async () => {
+    const controller = new AbortController();
+    const updates: InstallerProgress[] = [];
+    const pending = run('hang', controller.signal, updates, {
+      taskkillPath: join(root.dir, 'missing', 'taskkill.exe'),
+      killTimeoutMs: 3_000,
+    });
     await expect.poll(() => updates.some((update) => update.phase === 'downloading')).toBe(true);
     controller.abort();
     await expect(pending).rejects.toThrow(/cancelled/);
