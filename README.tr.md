@@ -15,7 +15,7 @@
 
 </div>
 
-> **Sürüm öncesi.** 0. ile 6. Aşamalar tamamlandı, 7. Aşama sürüyor: `verdict run`, `verdict export` ve `verdict mcp` baştan sona çalışıyor, masaüstü uygulaması kullanılabilir ve etiketlenen sürümler için Windows ve Linux kurulum paketleri derleniyor ([Kurulum](#kurulum)). Aşağıdaki ekran görüntüleri hâlâ tasarım taslağıdır; gerçek ekran görüntüleri gelecek. Bkz. [Proje durumu](#project-status).
+> **Sürüm öncesi.** Yedi aşamanın tamamı tamamlandı: `verdict run`, `verdict export` ve `verdict mcp` baştan sona çalışıyor, masaüstü uygulaması kullanılabilir ve etiketlenen sürümler için Windows ve Linux kurulum paketleri derleniyor ([Kurulum](#kurulum)). Aşağıdaki ekran görüntüleri hâlâ tasarım taslağıdır; gerçek ekran görüntüleri gelecek. Bkz. [Proje durumu](#project-status).
 
 **Öne çıkanlar:**
 
@@ -49,7 +49,7 @@ Kurulum paketleri, `vX.Y.Z` biçiminde bir sürüm etiketi gönderildiğinde `Re
 
 ## Özellikler
 
-0. ile 6. Aşamalar tamamlandı; 7. Aşama (kurulum paketleri, ilk çalıştırma hazırlığı, Verdict'in kendi uçtan uca testleri ve demo) sürüyor, bkz. [yol haritası](#project-status).
+Kurulum paketleri, ilk çalıştırma hazırlığı, Verdict'in kendi uçtan uca testleri ve demo dahil yedi aşamanın tamamı tamamlandı; bkz. [yol haritası](#project-status).
 
 - **Yönetilen başlatma ve attach modu.** Verdict, JavaScript ve TypeScript projelerini (`npm`, `pnpm`, `yarn`, `bun`; çok servisli workspace'ler dâhil) algılar, başlatma planını gösterir ve tüm servisleri başlatır. Yerel URL'de zaten çalışan, teknoloji yığınından bağımsız her uygulama attach modunda test edilebilir.
 - **Deterministik keşif.** Framework, paket yöneticisi ve geliştirme komutu algılama; rota çıkarımı (Next.js, React Router, Express, Fastify, NestJS, Vue Router); sayfa hataları, konsol hataları, HTTP hataları, axe sonuçları ve Web Vitals toplayan aynı origin'le sınırlı tarayıcı; keşfedilen her sayfa için bir temel test.
@@ -341,9 +341,9 @@ Bunlar şartnamedeki tasarım taahhütleridir; her birini uygulayan aşamada, bu
 | 4 | Uyarlamalı turlarla Standard modu, spec'i `.spec.ts` dosyasına aktarma, OpenAPI temel testleri, görsel regresyon, MCP sunucusu | Tamamlandı |
 | 5 | Statik güvenlik tarayıcısı ve isteğe bağlı bağımlılık denetimi | Tamamlandı |
 | 6 | Etkin güvenlik sondaları, yalnızca loopback | Tamamlandı |
-| 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri, ilk çalıştırma hazırlığı, demo | Sürüyor |
+| 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri, ilk çalıştırma hazırlığı, demo | Tamamlandı |
 
-0. ile 6. Aşamalar birleştirildi: workspace ve CI, engine sözleşmesi ve sidecar, keşif, başlatma ve attach, tarayıcı ve temel testler, model sağlayıcıları, hata analizi ve regresyon belleği, Standard modu, OpenAPI temel testleri, görsel regresyon, dışa aktarma, MCP sunucusu, statik güvenlik tarayıcısı, isteğe bağlı bağımlılık denetimi ve Deep modunda loopback güvenlik sondaları. 7. Aşama sürüyor: Windows (NSIS) ve Linux (AppImage) kurulum paketleri, ilk çalıştırma hazırlığı, güven ve onay geçmişi, rapor paylaşımı, Verdict'in kendi uçtan uca testleri ve demo kaydı. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Değerlendirme düzeneğinin ölçtüğü çalışma süreleri ve algılama oranları [Değerlendirme](#değerlendirme) bölümündedir.
+0. ile 7. Aşamalar birleştirildi: workspace ve CI, engine sözleşmesi ve sidecar, keşif, başlatma ve attach, tarayıcı ve temel testler, model sağlayıcıları, hata analizi ve regresyon belleği, Standard modu, OpenAPI temel testleri, görsel regresyon, dışa aktarma, MCP sunucusu, statik güvenlik tarayıcısı, isteğe bağlı bağımlılık denetimi ve Deep modunda loopback güvenlik sondaları. 7. Aşama şunları ekledi: Windows (NSIS) ve Linux (AppImage) kurulum paketleri, ilk çalıştırma hazırlığı, güven ve onay geçmişi, rapor paylaşımı, Verdict'in kendi uçtan uca testleri ve demo kaydı. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Değerlendirme düzeneğinin ölçtüğü çalışma süreleri ve algılama oranları [Değerlendirme](#değerlendirme) bölümündedir.
 
 ### Bilinen sınırlamalar
 
