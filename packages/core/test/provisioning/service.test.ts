@@ -1,4 +1,5 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -212,5 +213,39 @@ describe('browser provisioning', () => {
     expect(appDataChromiumExecutable({})).toBe(location.executablePath);
     // A pre-provisioned path wins: Playwright then uses it by itself.
     expect(appDataChromiumExecutable({ PLAYWRIGHT_BROWSERS_PATH: data.dir })).toBeUndefined();
+  });
+});
+
+describe('download leftovers across engine processes', () => {
+  function leftovers() {
+    const staging = join(data.dir, 'browser-download-old');
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, 'archive.zip'), 'partial');
+    const build = writeBuild(data.dir, false);
+    return { staging, build };
+  }
+
+  it('sweeps an interrupted download at start when its lock holder is gone', async () => {
+    const { staging, build } = leftovers();
+    const gone = spawnSync(process.execPath, ['-e', '']).pid;
+    writeFileSync(join(data.dir, 'browser-download.lock'), String(gone));
+    await expect(service(fakeInstaller(data.dir)).sweep()).resolves.toBe(true);
+    expect(existsSync(staging)).toBe(false);
+    expect(existsSync(build)).toBe(false);
+    expect(existsSync(join(data.dir, 'browser-download.lock'))).toBe(false);
+  });
+
+  it("never touches another live engine's download", async () => {
+    const { staging, build } = leftovers();
+    // The parent of this test process stands in for another engine that is downloading.
+    writeFileSync(join(data.dir, 'browser-download.lock'), String(process.ppid));
+    const svc = service(fakeInstaller(data.dir));
+    await expect(svc.sweep()).resolves.toBe(false);
+    await svc.install();
+    await svc.settled();
+    expect(progress.at(-1)).toMatchObject({ phase: 'failed' });
+    expect(progress.at(-1)?.message).toContain('another Verdict process');
+    expect(existsSync(staging)).toBe(true);
+    expect(existsSync(build)).toBe(true);
   });
 });

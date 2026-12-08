@@ -12,18 +12,17 @@ import type {
   ProvisioningProgressParams,
   ProvisioningStatus,
 } from '@verdict/shared';
+import { acquireDownloadLock, sweepStaleDownloads } from './download-lock.js';
 import {
   INSTALL_MARKER,
   appDataBrowsersDir,
+  type BrowserLocation,
   isBrowserInstalled,
   resolveBrowserLocation,
 } from './browser-location.js';
-import {
-  detectHostTools,
-  findHostTool,
-  managedLaunchPossible,
-  type ReadToolVersion,
-} from './host-tools.js';
+import { resolveNodeExecutable } from '../policy/executable-resolver.js';
+import { isInsideRoot, realpathNative } from '../policy/path-policy.js';
+import { detectHostTools, managedLaunchPossible, type ReadToolVersion } from './host-tools.js';
 import { playwrightInstaller, type BrowserInstaller, type InstallerProgress } from './installer.js';
 
 const DEFAULT_PROGRESS_INTERVAL_MS = 250;
@@ -37,7 +36,7 @@ export interface ProvisioningServiceOptions {
   readonly platform?: NodeJS.Platform;
   /** Receives every progress notification (`engine.provisioning.progress`). */
   readonly onProgress?: (progress: ProvisioningProgressParams) => void;
-  /** Project folders known to the engine (trusted workspaces); never searched for tools. */
+  /** Every project folder known to the engine (opened, trusted or revoked); never searched. */
   readonly workspaceRoots?: () => readonly string[] | Promise<readonly string[]>;
   /** Further folders never searched, such as the folder of the Node bundled with the app. */
   readonly excludeDirs?: readonly string[];
@@ -48,6 +47,11 @@ export interface ProvisioningServiceOptions {
   readonly newId?: () => string;
   /** Minimum time between two `downloading` notifications. Default 250 ms. */
   readonly progressIntervalMs?: number;
+  /**
+   * The app data directory lies inside a project (`appDataDirInsideProject`): its browser build
+   * is never reported as installed, and nothing is downloaded into it.
+   */
+  readonly appDataInProject?: boolean;
 }
 
 interface ActiveDownload {
@@ -72,6 +76,8 @@ export class ProvisioningService {
   readonly #newId: () => string;
   readonly #interval: number;
   #active: ActiveDownload | undefined;
+  /** A start-up sweep in progress; a download waits for it before taking the lock. */
+  #sweeping: Promise<unknown> = Promise.resolve();
 
   constructor(options: ProvisioningServiceOptions) {
     this.#options = options;
@@ -89,6 +95,11 @@ export class ProvisioningService {
     return [...extra, ...known, ...(this.#options.excludeDirs ?? [])];
   }
 
+  /** A build in an app data directory inside a project may be planted: never used. */
+  #usable(location: BrowserLocation): boolean {
+    return location.location === 'env' || this.#options.appDataInProject !== true;
+  }
+
   #location() {
     return resolveBrowserLocation({ appDataDir: this.#options.appDataDir, env: this.#env });
   }
@@ -99,13 +110,15 @@ export class ProvisioningService {
       env: this.#env,
       ...(this.#options.platform === undefined ? {} : { platform: this.#options.platform }),
       excludeRoots: await this.#excludeRoots([]),
+      // Version commands run in a private folder below app data, never in a shared temp folder.
+      workRoot: path.join(this.#options.appDataDir, 'tool-check'),
       ...(this.#options.readVersion === undefined
         ? {}
         : { readVersion: this.#options.readVersion }),
     });
     const location = this.#location();
     const downloading = this.#active !== undefined && location.location === 'app_data';
-    const installed = !downloading && isBrowserInstalled(location);
+    const installed = !downloading && this.#usable(location) && isBrowserInstalled(location);
     return {
       tools,
       browser: {
@@ -121,16 +134,29 @@ export class ProvisioningService {
   }
 
   /**
-   * Node is on the host PATH outside `projectRoot` and every known workspace (a managed launch
-   * is refused with `node_missing` otherwise). Reads the file system only.
+   * The Node a managed launch of `projectRoot` would use exists and lies outside every known
+   * workspace (a managed launch is refused with `node_missing` otherwise). Uses the launch's own
+   * resolver, so this check and the launch share one definition of the host's Node. Reads the
+   * file system only.
    */
   async nodeAvailable(projectRoot?: string): Promise<boolean> {
-    const found = await findHostTool('node', {
-      env: this.#env,
-      ...(this.#options.platform === undefined ? {} : { platform: this.#options.platform }),
-      excludeRoots: await this.#excludeRoots(projectRoot === undefined ? [] : [projectRoot]),
-    });
-    return found !== null;
+    const canonical = async (folder: string): Promise<string> =>
+      realpathNative(folder).catch(() => path.resolve(folder));
+    let node: string;
+    try {
+      node = await resolveNodeExecutable({
+        workspaceRoot: await canonical(projectRoot ?? this.#options.appDataDir),
+        env: this.#env,
+        ...(this.#options.platform === undefined ? {} : { platform: this.#options.platform }),
+      });
+    } catch {
+      return false;
+    }
+    const roots = await this.#excludeRoots(projectRoot === undefined ? [] : [projectRoot]);
+    for (const root of roots) {
+      if (isInsideRoot(await canonical(root), node)) return false;
+    }
+    return true;
   }
 
   /** Starts the download and returns at once; while one runs, returns its id. */
@@ -142,6 +168,14 @@ export class ProvisioningService {
         code: 'env_managed',
         message:
           'PLAYWRIGHT_BROWSERS_PATH points to a pre-provisioned browser; Verdict uses it as is and does not download into it',
+      };
+    }
+    if (!this.#usable(location)) {
+      return {
+        ok: false,
+        code: 'not_writable',
+        message:
+          'the app data directory is inside a project folder; start Verdict with a data directory outside any repository',
       };
     }
     if (this.#active !== undefined) {
@@ -189,6 +223,20 @@ export class ProvisioningService {
     return { cancelled: true };
   }
 
+  /**
+   * Removes what an interrupted download left behind (staging folders, unmarked builds), unless
+   * another live engine holds the download lock. Run once at engine start.
+   */
+  sweep(): Promise<boolean> {
+    if (this.#active !== undefined) return Promise.resolve(false);
+    const browsersDir = appDataBrowsersDir(this.#options.appDataDir);
+    const sweeping = sweepStaleDownloads(this.#options.appDataDir, () =>
+      removeIncompleteBuilds(browsersDir),
+    ).catch(() => false);
+    this.#sweeping = sweeping;
+    return sweeping;
+  }
+
   /** Resolves once no download is running (engine shutdown, tests). */
   async settled(): Promise<void> {
     await this.#active?.done;
@@ -206,7 +254,15 @@ export class ProvisioningService {
     let stagingDir: string | undefined;
     let terminal: TerminalPhase = 'failed';
     let message: string | undefined;
+    let release: (() => Promise<void>) | null = null;
     try {
+      await this.#sweeping;
+      // Another engine on the same app data directory may be downloading: never touch its files.
+      release = await acquireDownloadLock(this.#options.appDataDir);
+      if (release === null) {
+        message = 'another Verdict process is downloading the browser; try again when it finishes';
+        return;
+      }
       stagingDir = await mkdtemp(path.join(this.#options.appDataDir, 'browser-download-'));
       const installer = this.#options.installer ?? playwrightInstaller({ env: this.#env });
       await installer({ browsersDir, stagingDir, signal, report: emitter.report });
@@ -225,7 +281,10 @@ export class ProvisioningService {
         await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
       }
       // Nothing partial is ever used: builds without Playwright's completion marker go.
-      if (terminal !== 'done') await removeIncompleteBuilds(browsersDir);
+      if (release !== null) {
+        if (terminal !== 'done') await removeIncompleteBuilds(browsersDir);
+        await release();
+      }
       emitter.finish(terminal, message);
     }
   }

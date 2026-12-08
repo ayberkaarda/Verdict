@@ -1,6 +1,7 @@
 export {
   INSTALL_MARKER,
   appDataBrowsersDir,
+  appDataDirInsideProject,
   appDataChromiumExecutable,
   browsersPathOverride,
   isBrowserInstalled,
@@ -19,8 +20,10 @@ export {
   hostPathEntries,
   managedLaunchPossible,
   parseToolVersion,
+  versionEnv,
   type HostToolDiscoveryOptions,
   type ReadToolVersion,
+  type VersionReaderOptions,
 } from './host-tools.js';
 export {
   BrowserInstallError,
