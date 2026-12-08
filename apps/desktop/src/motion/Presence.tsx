@@ -1,7 +1,24 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { runMotion } from './animate';
 import { prefersReducedMotion } from './reduced-motion';
-import { panelMotion } from './tokens';
+import { type MotionSpec, panelMotion } from './tokens';
+
+/**
+ * Plays an exit motion on `element` and calls `done` once it has finished; returns a cleanup
+ * that stops listening. A hidden document renders no frames, so its animations never finish:
+ * there `done` runs at once and nothing is animated.
+ */
+export function runExit(element: HTMLElement, spec: MotionSpec, done: () => void): () => void {
+  if (document.visibilityState === 'hidden') {
+    done();
+    return () => undefined;
+  }
+  const exit = runMotion(element, spec);
+  exit.addEventListener('finish', done, { once: true });
+  return () => {
+    exit.removeEventListener('finish', done);
+  };
+}
 
 interface PresenceProps {
   /** Whether the content should be on screen. */
@@ -37,14 +54,9 @@ export function Presence({ show, children, className, fade = false }: PresencePr
       runMotion(element, panelMotion('enter', reduced));
       return undefined;
     }
-    const exit = runMotion(element, panelMotion('exit', reduced));
-    const unmount = () => {
+    return runExit(element, panelMotion('exit', reduced), () => {
       setMounted(false);
-    };
-    exit.addEventListener('finish', unmount, { once: true });
-    return () => {
-      exit.removeEventListener('finish', unmount);
-    };
+    });
   }, [show, mounted, fade]);
 
   if (!mounted) {

@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { runMotion } from './animate';
+import { runExit } from './Presence';
 import { prefersReducedMotion } from './reduced-motion';
 import { viewMotion } from './tokens';
 
@@ -102,14 +103,9 @@ function ViewLayer({ id, exiting, animateEnter, onExited, children }: ViewLayerP
       }
       return undefined;
     }
-    const exit = runMotion(element, viewMotion('exit', reduced));
-    const remove = () => {
+    return runExit(element, viewMotion('exit', reduced), () => {
       onExited(id);
-    };
-    exit.addEventListener('finish', remove, { once: true });
-    return () => {
-      exit.removeEventListener('finish', remove);
-    };
+    });
   }, [exiting, animateEnter, id, onExited]);
 
   return (
