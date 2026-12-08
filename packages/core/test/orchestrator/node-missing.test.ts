@@ -1,4 +1,5 @@
-import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { contract, type RunSummary } from '@verdict/shared';
 import type { DatabaseService } from '../../src/db/database.js';
@@ -57,6 +58,11 @@ async function trust(handlers: ReturnType<typeof handlersWithPath>): Promise<voi
 }
 
 describe('managed launch without Node on the host', () => {
+  // The packaged engine runs on its own Node, which is never the host's.
+  beforeEach(() => {
+    setBundledRuntime(process.execPath);
+  });
+
   it('refuses a managed run with node_missing, even with Node inside the project', async () => {
     // Only the project itself has a Node: its node_modules/.bin and a shim folder.
     const localBin = join(project.root, 'node_modules', '.bin');
@@ -126,9 +132,7 @@ describe('managed launch without Node on the host', () => {
 
   it("refuses a managed run when only the app's bundled Node is on PATH, and still attaches", async () => {
     // The packaged install: its own Node next to the shell, the host has a package manager only.
-    const install = join(host.dir, 'install');
-    const bundled = fakeTool(install, 'node');
-    setBundledRuntime(bundled);
+    const install = dirname(process.execPath);
     const hostBin = join(host.dir, 'bin');
     fakeTool(hostBin, 'pnpm');
     let finished: ((summary: RunSummary) => void) | undefined;
@@ -155,4 +159,42 @@ describe('managed launch without Node on the host', () => {
     expect(attach).toMatchObject({ ok: true });
     await done;
   });
+});
+
+describe('one definition of the host Node for the check and the launch', () => {
+  it("accepts the engine's own Node when it is not the bundled runtime", async () => {
+    // A CLI started by absolute path: no Node on PATH, but the engine's Node is the host's.
+    const hostBin = join(host.dir, 'bin');
+    fakeTool(hostBin, 'pnpm');
+    let finished: ((summary: RunSummary) => void) | undefined;
+    const done = new Promise<RunSummary>((resolve) => {
+      finished = resolve;
+    });
+    const handlers = handlersWithPath(pathOf(hostBin), (summary) => finished?.(summary));
+    await trust(handlers);
+    const result = await handlers['engine.run.start']({
+      target: { kind: 'managed', projectPath: project.root },
+      mode: 'quick',
+    });
+    expect(result).toMatchObject({ ok: true });
+    await done;
+  });
+
+  it.runIf(process.platform === 'win32')(
+    'refuses a node.bat the launch resolver would not use',
+    async () => {
+      setBundledRuntime(process.execPath);
+      const hostBin = join(host.dir, 'bin');
+      fakeTool(hostBin, 'pnpm');
+      writeFileSync(join(hostBin, 'node.bat'), '');
+      const handlers = handlersWithPath(pathOf(hostBin));
+      await trust(handlers);
+      await expect(
+        handlers['engine.run.start']({
+          target: { kind: 'managed', projectPath: project.root },
+          mode: 'quick',
+        }),
+      ).resolves.toMatchObject({ ok: false, code: 'node_missing' });
+    },
+  );
 });

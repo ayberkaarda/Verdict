@@ -62,6 +62,40 @@ describe('bundled runtime detection', () => {
     expect(detectBundledRuntime('', '/usr/bin/node', 'linux')).toBeUndefined();
   });
 
+  it('takes only the Node inside the same install, not the host Node running the entry', () => {
+    expect(
+      detectBundledRuntime(
+        String.raw`C:\Program Files\Verdict\engine\dist\main.js`,
+        String.raw`C:\Program Files\nodejs\node.exe`,
+        'win32',
+      ),
+    ).toBeUndefined();
+    expect(
+      detectBundledRuntime('/opt/Verdict/engine/dist/main.js', '/usr/bin/node', 'linux'),
+    ).toBeUndefined();
+    expect(
+      detectBundledRuntime(
+        String.raw`C:\Program Files\Verdict\engine\dist\main.js`,
+        String.raw`C:\Program Files\Verdict\evil.exe`,
+        'win32',
+      ),
+    ).toBeUndefined();
+    expect(
+      detectBundledRuntime(
+        '/Applications/Verdict.app/Contents/Resources/engine/dist/main.js',
+        '/Applications/Verdict.app/Contents/MacOS/node',
+        'darwin',
+      ),
+    ).toBe('/Applications/Verdict.app/Contents/MacOS/node');
+    expect(
+      detectBundledRuntime(
+        '/usr/lib/Verdict/engine/dist/main.js',
+        '/usr/bin/node-x86_64-unknown-linux-gnu',
+        'linux',
+      ),
+    ).toBe('/usr/bin/node-x86_64-unknown-linux-gnu');
+  });
+
   it('records and clears the runtime', () => {
     const node = join(host.dir, 'app', 'node');
     setBundledRuntime(node);

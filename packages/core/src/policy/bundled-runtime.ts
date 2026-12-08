@@ -12,10 +12,17 @@ const PACKAGED_ENTRY = ['engine', 'dist'] as const;
 
 let current: string | undefined;
 
+/** The bundled Node's file name: `node`, or Tauri's `node-<target triple>`, with `.exe`. */
+const BUNDLED_NODE_NAME = /^node(?:-[A-Za-z0-9_.-]+)?(?:\.exe)?$/i;
+
 /**
  * The runtime executing `entry` when `entry` is the packaged engine
- * (`…/engine/dist/<file>.js`), else `undefined`. A workspace build runs from
- * `packages/cli/dist`, so it is never taken for a packaged install.
+ * (`<root>/engine/dist/<file>.js`) and `execPath` is the Node shipped in the same install:
+ * `<root>/node[.exe]` (Windows), `<app>/Contents/MacOS/node` for `<app>/Contents/Resources`
+ * (macOS), or `<prefix>/bin/node` for `<prefix>/lib/<name>` (Linux packages), else
+ * `undefined`. A workspace build runs from `packages/cli/dist`, and the host's Node running the
+ * packaged entry (an MCP client configuration) is not in the install, so neither is taken for a
+ * packaged install.
  */
 export function detectBundledRuntime(
   entry: string | undefined,
@@ -32,7 +39,19 @@ export function detectBundledRuntime(
     folders.length === PACKAGED_ENTRY.length &&
     folders.every((folder, index) => fold(folder) === PACKAGED_ENTRY[index]) &&
     /\.(?:c|m)?js$/i.test(parts.at(-1) ?? '');
-  return packaged ? pathApi.normalize(execPath) : undefined;
+  if (!packaged) return undefined;
+
+  const node = pathApi.normalize(execPath);
+  if (!BUNDLED_NODE_NAME.test(pathApi.basename(node))) return undefined;
+  const root = pathApi.dirname(pathApi.dirname(pathApi.dirname(pathApi.normalize(entry))));
+  const parent = pathApi.dirname(root);
+  const nodeDir = fold(pathApi.dirname(node));
+  const installDirs = [root];
+  if (pathApi.basename(root) === 'Resources') installDirs.push(pathApi.join(parent, 'MacOS'));
+  if (pathApi.basename(parent) === 'lib') {
+    installDirs.push(pathApi.join(pathApi.dirname(parent), 'bin'));
+  }
+  return installDirs.some((dir) => fold(dir) === nodeDir) ? node : undefined;
 }
 
 /** Records the bundled runtime (or clears it with `undefined`). */
