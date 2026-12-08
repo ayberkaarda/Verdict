@@ -140,6 +140,22 @@ describe('shared report', () => {
     }
   });
 
+  it('masks paths with spaces and known roots but keeps app routes', async () => {
+    const text = String.raw`open C:\Users\Jane Doe\Secret Client\app failed; <C:\Users\jane\x>; app-C:\Users\jane\y; /home/jane doe/proj/.env; ${PROJECT_PATH}/src/a.ts; Navigating to /settings/billing returns 500 via ws://host/x`;
+    seeded.db.db
+      .update(findings)
+      .set({ recommendation: text })
+      .where(eq(findings.id, seeded.findings.llm))
+      .run();
+    const result = await share();
+    if (!result.ok) throw new Error(result.message);
+    const json = await readFile(join(result.directory, 'report.json'), 'utf8');
+    for (const leaked of ['Doe', 'Secret Client', 'jane', 'shop-secret-folder', 'src/a.ts']) {
+      expect(json).not.toContain(leaked);
+    }
+    expect(json).toContain('Navigating to /settings/billing returns 500 via ws://host/x');
+  });
+
   it('returns not_found for an unknown or unsafe run identifier', async () => {
     expect(await share(destination, 'missing')).toMatchObject({ ok: false, code: 'not_found' });
     expect(await share(destination, '../outside')).toMatchObject({ ok: false, code: 'not_found' });
@@ -184,6 +200,14 @@ describe('shared report', () => {
     expect(directories.sort()).toEqual([`${base}-1`, `${base}-2`]);
     expect(await readFile(join(base, 'report.json'), 'utf8')).toBe('existing report');
   });
+
+  it('gives up with write_failed after 1000 suffixes', async () => {
+    const base = join(destination, `verdict-report-${seeded.run2}`);
+    await mkdir(base);
+    for (let suffix = 1; suffix <= 1_000; suffix += 1) await mkdir(`${base}-${String(suffix)}`);
+    expect(await share()).toMatchObject({ ok: false, code: 'write_failed' });
+    expect(await readdir(destination)).toHaveLength(1_001);
+  }, 30_000);
 
   it('returns write_failed and removes the bundle if the second file cannot be created', async () => {
     const { open: realOpen } =

@@ -10,13 +10,12 @@ import {
 } from '@verdict/shared';
 import type { DatabaseService } from '../../db/database.js';
 import { PathPolicy, realpathNative } from '../../policy/path-policy.js';
-import type { RunExportOptions } from '../json-export.js';
-import { buildSharedReport } from './document.js';
+import { buildSharedReport, type SharedReportOptions } from './document.js';
 import { renderSharedReport } from './html.js';
 
 export type ReportShareParams = ParamsOf<'engine.runs.share'>;
 
-export interface ReportShareDeps extends RunExportOptions {
+export interface ReportShareDeps extends SharedReportOptions {
   /** App data and evidence root. Defaults to the directory of the on-disk database. */
   readonly dataDir?: string | undefined;
 }
@@ -98,9 +97,12 @@ async function validateDestination(
   return verified;
 }
 
+/** Highest `-n` suffix tried before giving up (one `mkdir` per existing folder). */
+const MAX_SUFFIX = 1_000;
+
 async function reserveDirectory(parent: CheckedDirectory, runId: string): Promise<string> {
   const base = `verdict-report-${runId}`;
-  for (let suffix = 0; ; suffix += 1) {
+  for (let suffix = 0; suffix <= MAX_SUFFIX; suffix += 1) {
     await verifyDirectory(parent);
     const directory = path.join(parent.path, suffix === 0 ? base : `${base}-${String(suffix)}`);
     try {
@@ -110,6 +112,7 @@ async function reserveDirectory(parent: CheckedDirectory, runId: string): Promis
       if (errorCode(error) !== 'EEXIST') throw error;
     }
   }
+  throw new Error('Too many shared reports of this run in the destination');
 }
 
 async function writeBundleFile(
