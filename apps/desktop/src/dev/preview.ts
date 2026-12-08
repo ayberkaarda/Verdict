@@ -101,7 +101,7 @@ export function startPreview(params: URLSearchParams): {
     },
   };
   installProvisioningStore(createProvisioningStore(system, { storage }));
-  installShareStore(createShareStore(() => system, { storage }));
+  installShareStore(createShareStore(() => system));
 
   const speed = Number(params.get('speed') ?? '1');
   const backend = createDemoBackend({

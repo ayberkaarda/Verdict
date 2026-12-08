@@ -3,9 +3,6 @@ import { type StoreApi, createStore } from 'zustand/vanilla';
 import { errorMessage } from '../app/backend';
 import { type ReportShareFile, type SystemBackend, systemBackend } from '../engine/system-backend';
 
-/** localStorage key: the folder the last report was saved into. */
-export const SHARE_DESTINATION_KEY = 'verdict.share.destination';
-
 /** The four things the engine does, shown while it works (DESIGN.md "Share report"). */
 export const SHARE_STEPS = [
   'Read the run from the database',
@@ -32,7 +29,10 @@ export interface ShareState {
   open: boolean;
   request: ShareRequest | null;
   view: ShareView;
-  /** The folder the report goes into (a new subfolder is created inside it). */
+  /**
+   * The folder the shell remembers for reports (a new subfolder is created inside it), for
+   * display only: the shell chooses the destination, never the renderer.
+   */
   destination: string | null;
   /** Index of the step shown as running while building. */
   step: number;
@@ -40,38 +40,35 @@ export interface ShareState {
   failure: ShareFailure | null;
   /** The last saved report, announced after the dialog closes. */
   toast: { directory: string; runLabel: string } | null;
+  /** The shell's folder picker may be open: the share waits for the user's choice. */
   picking: boolean;
   openFor: (request: ShareRequest) => void;
   close: () => void;
-  chooseFolder: () => Promise<boolean>;
+  /** Builds into a folder the user picks now ("Change…", "Choose another folder…"). */
+  chooseFolder: () => Promise<void>;
+  /** Builds into the remembered folder, or asks for one when none is remembered. */
   build: () => Promise<void>;
   dismissToast: () => void;
 }
 
 interface Options {
-  storage?: Pick<Storage, 'getItem' | 'setItem'> | undefined;
   /** Cadence of the step list while the engine works. */
   stepMs?: number;
 }
 
 /**
- * The Share report flow (SPEC §9.8): explain → building → done, or failed. The engine writes the
- * bundle in one call; the step list advances on a cadence and waits on the last step until the
- * engine replies. Building cannot be cancelled: the engine leaves nothing partial on failure.
+ * The Share report flow (SPEC §9.8): explain → building → done, or failed. The shell chooses the
+ * folder (the remembered one, or one picked in its native dialog) and asks the engine to write
+ * the bundle in one call; the renderer never names a destination. While the shell may be showing
+ * its picker the dialog stays on "explain" with a busy button; with a remembered folder the step
+ * list advances on a cadence and waits on the last step until the engine replies. Building
+ * cannot be cancelled: the engine leaves nothing partial on failure.
  */
 export function createShareStore(
   backend: () => SystemBackend,
   options: Options = {},
 ): StoreApi<ShareState> {
   const stepMs = options.stepMs ?? 650;
-  const remembered = (): string | null => {
-    try {
-      const value = options.storage?.getItem(SHARE_DESTINATION_KEY) ?? null;
-      return value === null || value === '' ? null : value;
-    } catch {
-      return null;
-    }
-  };
   let ticker: ReturnType<typeof setInterval> | undefined;
   const stopTicker = () => {
     if (ticker !== undefined) {
@@ -79,84 +76,13 @@ export function createShareStore(
       ticker = undefined;
     }
   };
+  /** Bumped by every share and every open: a reply for an older one is ignored. */
   let generation = 0;
+  let opens = 0;
 
-  return createStore<ShareState>()((set, get) => ({
-    open: false,
-    request: null,
-    view: 'explain',
-    destination: null,
-    step: 0,
-    result: null,
-    failure: null,
-    toast: null,
-    picking: false,
-    openFor(request) {
-      generation += 1;
-      stopTicker();
-      set({
-        open: true,
-        request,
-        view: 'explain',
-        destination: get().destination ?? remembered(),
-        step: 0,
-        result: null,
-        failure: null,
-        toast: null,
-      });
-    },
-    close() {
-      const { view, result, request } = get();
-      if (view === 'building') {
-        return;
-      }
-      set({
-        open: false,
-        toast:
-          view === 'done' && result !== null && request !== null
-            ? { directory: result.directory, runLabel: request.runLabel }
-            : null,
-      });
-    },
-    async chooseFolder() {
-      if (get().picking) {
-        return false;
-      }
-      set({ picking: true });
-      try {
-        const path = await backend().pickFolder('Choose where to save the report');
-        if (path === null) {
-          return false;
-        }
-        try {
-          options.storage?.setItem(SHARE_DESTINATION_KEY, path);
-        } catch {
-          // Storage unavailable: the folder holds for this session.
-        }
-        set({
-          destination: path,
-          failure: null,
-          view: get().view === 'failed' ? 'explain' : get().view,
-        });
-        return true;
-      } finally {
-        set({ picking: false });
-      }
-    },
-    async build() {
-      const { request, view } = get();
-      if (request === null || view === 'building') {
-        return;
-      }
-      if (get().destination === null && !(await get().chooseFolder())) {
-        return;
-      }
-      const destination = get().destination;
-      if (destination === null) {
-        return;
-      }
-      const mine = ++generation;
-      set({ view: 'building', step: 0, failure: null, result: null });
+  return createStore<ShareState>()((set, get) => {
+    const startSteps = () => {
+      set({ view: 'building', step: 0, failure: null, result: null, picking: false });
       stopTicker();
       ticker = setInterval(() => {
         set((state) =>
@@ -165,8 +91,23 @@ export function createShareStore(
             : state,
         );
       }, stepMs);
+    };
+
+    const share = async (chooseFolder: boolean) => {
+      const { request, view, picking } = get();
+      if (request === null || view === 'building' || picking) {
+        return;
+      }
+      const mine = ++generation;
+      // The shell opens its picker when asked to, or when it remembers no folder.
+      const asks = chooseFolder || get().destination === null;
+      if (asks) {
+        set({ picking: true });
+      } else {
+        startSteps();
+      }
       try {
-        const result = await backend().shareRun(request.runId, destination);
+        const result = await backend().shareRun(request.runId, { chooseFolder });
         if (mine !== generation) {
           return;
         }
@@ -174,10 +115,18 @@ export function createShareStore(
           set({
             view: 'done',
             step: SHARE_STEPS.length,
+            destination: result.folder,
             result: { directory: result.directory, files: result.files },
           });
+        } else if (result.code === 'cancelled') {
+          set({ view: view === 'failed' ? 'failed' : 'explain' });
         } else {
-          set({ view: 'failed', failure: { code: result.code, message: result.message } });
+          set({
+            view: 'failed',
+            // An unusable folder is forgotten by the shell; another failure keeps it.
+            destination: result.code === 'invalid_destination' ? null : result.folder,
+            failure: { code: result.code, message: result.message },
+          });
         }
       } catch (error) {
         if (mine === generation) {
@@ -186,13 +135,72 @@ export function createShareStore(
       } finally {
         if (mine === generation) {
           stopTicker();
+          set({ picking: false });
         }
       }
-    },
-    dismissToast() {
-      set({ toast: null });
-    },
-  }));
+    };
+
+    return {
+      open: false,
+      request: null,
+      view: 'explain',
+      destination: null,
+      step: 0,
+      result: null,
+      failure: null,
+      toast: null,
+      picking: false,
+      openFor(request) {
+        generation += 1;
+        const mine = ++opens;
+        stopTicker();
+        set({
+          open: true,
+          request,
+          view: 'explain',
+          step: 0,
+          result: null,
+          failure: null,
+          toast: null,
+          picking: false,
+        });
+        backend()
+          .shareFolder()
+          .then(
+            (folder) => {
+              if (mine === opens) {
+                set({ destination: folder });
+              }
+            },
+            () => {
+              // Unknown: the shell asks for a folder when building.
+            },
+          );
+      },
+      close() {
+        const { view, result, request, picking } = get();
+        if (view === 'building' || picking) {
+          return;
+        }
+        set({
+          open: false,
+          toast:
+            view === 'done' && result !== null && request !== null
+              ? { directory: result.directory, runLabel: request.runLabel }
+              : null,
+        });
+      },
+      chooseFolder() {
+        return share(true);
+      },
+      build() {
+        return share(false);
+      },
+      dismissToast() {
+        set({ toast: null });
+      },
+    };
+  });
 }
 
 /** "412 KB", "1.4 MB", "820 B". */

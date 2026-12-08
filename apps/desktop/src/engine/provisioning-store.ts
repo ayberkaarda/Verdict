@@ -320,7 +320,7 @@ const INERT_BACKEND: SystemBackend = {
   onProvisioningProgress: () => () => undefined,
   listConsentHistory: () => Promise.resolve({ entries: [], nextCursor: null }),
   shareRun: () => Promise.reject(new Error('No engine')),
-  pickFolder: () => Promise.resolve(null),
+  shareFolder: () => Promise.resolve(null),
 };
 let inertStore: StoreApi<ProvisioningState> | undefined;
 

@@ -6,7 +6,7 @@ import {
   type ProvisioningProgressParams,
   ProvisioningProgressParamsSchema,
   type ProvisioningStatus,
-  type ReportShareResult,
+  type ShellReportShareResult,
 } from '@verdict/shared';
 import { engineCall, onEngineEvent } from './client';
 
@@ -23,7 +23,7 @@ export type {
   ProvisioningProgressParams,
   ProvisioningStatus,
   ReportShareFile,
-  ReportShareResult,
+  ShellReportShareResult,
 } from '@verdict/shared';
 
 /** One page of the trust and consent history, newest first. */
@@ -53,10 +53,14 @@ export interface SystemBackend {
     limit?: number | undefined;
     cursor?: string | undefined;
   }): Promise<ConsentHistoryPage>;
-  /** Writes the run's read-only redacted report into a new folder inside `destination`. */
-  shareRun(runId: string, destination: string): Promise<ReportShareResult>;
-  /** The shell's folder picker; `null` when the user dismissed it. */
-  pickFolder(title: string): Promise<string | null>;
+  /**
+   * Writes the run's read-only redacted report into a new folder inside the folder the shell
+   * chooses: the remembered one, or one the user picks in the native picker (always with
+   * `chooseFolder`, or when none is remembered). The renderer never names the destination.
+   */
+  shareRun(runId: string, options: { chooseFolder: boolean }): Promise<ShellReportShareResult>;
+  /** The folder the next share writes into, for display; `null` when none is remembered. */
+  shareFolder(): Promise<string | null>;
 }
 
 /** The engine behind the desktop shell. */
@@ -107,11 +111,11 @@ export function createEngineSystemBackend(): SystemBackend {
         ...(cursor === undefined ? {} : { cursor }),
       });
     },
-    shareRun(runId, destination) {
-      return engineCall('engine.runs.share', { runId, destination });
+    shareRun(runId, { chooseFolder }) {
+      return engineCall('shell.runs.share', chooseFolder ? { runId, chooseFolder } : { runId });
     },
-    async pickFolder(title) {
-      return (await engineCall('shell.pickFolder', { title })).path;
+    async shareFolder() {
+      return (await engineCall('shell.runs.shareFolder', {})).folder;
     },
   };
 }

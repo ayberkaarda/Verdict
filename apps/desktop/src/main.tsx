@@ -23,7 +23,13 @@ async function boot(): Promise<{ run: RunBackend; history: HistoryBackend }> {
   const system = createEngineSystemBackend();
   installSystemBackend(system);
   installProvisioningStore(createProvisioningStore(system, { storage: window.localStorage }));
-  installShareStore(createShareStore(() => system, { storage: window.localStorage }));
+  installShareStore(createShareStore(() => system));
+  try {
+    // The share folder used to be kept here; the shell remembers it now.
+    window.localStorage.removeItem('verdict.share.destination');
+  } catch {
+    // Storage unavailable: nothing to clean up.
+  }
   return { run: createEngineBackend(), history: createEngineHistoryBackend() };
 }
 

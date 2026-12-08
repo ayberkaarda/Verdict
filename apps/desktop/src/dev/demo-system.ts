@@ -9,7 +9,7 @@ import type {
   HostToolStatus,
   ProvisioningProgressParams,
   ProvisioningStatus,
-  ReportShareResult,
+  ShellReportShareResult,
   SystemBackend,
 } from '../engine/system-backend';
 import { DEMO_PROJECT_PATH } from './demo-run';
@@ -31,13 +31,15 @@ export interface DemoSystemOptions {
   bytesPerTick?: number;
   /** The trust and consent history; `empty` for none. Default: a sample of every kind. */
   history?: readonly ConsentHistoryEntry[] | 'empty';
-  /** Answer of `engine.runs.share`; `not_found` for runs this list does not contain. */
+  /** Answer of the engine's share; `not_found` for runs `storedRuns` does not contain. */
   share?: 'ok' | 'invalid_destination' | 'write_failed';
-  /** Runs `engine.runs.share` knows; default every run id. */
+  /** Runs the engine's share knows; default every run id. */
   storedRuns?: (runId: string) => boolean;
   shareDelayMs?: number;
-  /** The folder picker's answer (default: the reports folder). */
+  /** The shell's folder picker's answer (default: the reports folder). */
   pickFolder?: () => string | null;
+  /** The folder the shell remembers from an earlier share (default none). */
+  shareFolder?: string;
   now?: () => number;
 }
 
@@ -211,6 +213,9 @@ export function createDemoSystemBackend(options: DemoSystemOptions = {}): DemoSy
     };
   };
 
+  // The shell's remembered share folder (`shell.runs.share` / `shell.runs.shareFolder`).
+  let shareFolder: string | null = options.shareFolder ?? null;
+
   return {
     kind: 'demo',
     nodeFound: () => node,
@@ -293,16 +298,34 @@ export function createDemoSystemBackend(options: DemoSystemOptions = {}): DemoSy
         nextCursor: from + size < all.length && last !== undefined ? cursorOf(last) : null,
       });
     },
-    shareRun(runId, destination) {
-      const answer = (): ReportShareResult => {
+    shareRun(runId, { chooseFolder }) {
+      const folder =
+        chooseFolder || shareFolder === null
+          ? options.pickFolder === undefined
+            ? DEMO_REPORTS_FOLDER
+            : options.pickFolder()
+          : shareFolder;
+      if (folder === null) {
+        return Promise.resolve({
+          ok: false,
+          code: 'cancelled',
+          message: 'No folder was chosen; nothing was written.',
+          folder: null,
+        });
+      }
+      const answer = (): ShellReportShareResult => {
         if (options.storedRuns !== undefined && !options.storedRuns(runId)) {
-          return { ok: false, code: 'not_found', message: `Run ${runId} is not stored.` };
+          return { ok: false, code: 'not_found', message: `Run ${runId} is not stored.`, folder };
         }
         if (options.share === 'invalid_destination') {
+          if (shareFolder === folder) {
+            shareFolder = null;
+          }
           return {
             ok: false,
             code: 'invalid_destination',
             message: 'The folder does not exist or cannot be written.',
+            folder,
           };
         }
         if (options.share === 'write_failed') {
@@ -310,9 +333,11 @@ export function createDemoSystemBackend(options: DemoSystemOptions = {}): DemoSy
             ok: false,
             code: 'write_failed',
             message: 'The disk is full. Nothing was left behind.',
+            folder,
           };
         }
-        const directory = `${destination}\\verdict-report-${runId}`;
+        shareFolder = folder;
+        const directory = `${folder}\\verdict-report-${runId}`;
         return {
           ok: true,
           directory,
@@ -320,6 +345,7 @@ export function createDemoSystemBackend(options: DemoSystemOptions = {}): DemoSy
             { name: 'report.html', path: `${directory}\\report.html`, bytes: 412_318 },
             { name: 'report.json', path: `${directory}\\report.json`, bytes: 188_204 },
           ],
+          folder,
         };
       };
       const delay = options.shareDelayMs ?? 0;
@@ -331,10 +357,8 @@ export function createDemoSystemBackend(options: DemoSystemOptions = {}): DemoSy
             }, delay);
           });
     },
-    pickFolder() {
-      return Promise.resolve(
-        options.pickFolder === undefined ? DEMO_REPORTS_FOLDER : options.pickFolder(),
-      );
+    shareFolder() {
+      return Promise.resolve(shareFolder);
     },
   };
 }

@@ -1,16 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ShareReportBody } from '../src/components/ShareReportDialog';
 import { DEMO_REPORTS_FOLDER, createDemoSystemBackend } from '../src/dev/demo-system';
-import {
-  SHARE_DESTINATION_KEY,
-  type ShareState,
-  createShareStore,
-  fileSize,
-  shortPath,
-} from '../src/ui/share';
+import { type ShareState, createShareStore, fileSize, shortPath } from '../src/ui/share';
 
-const SOURCES = import.meta.glob<string>(['../src/**/*.tsx'], {
+const SOURCES = import.meta.glob<string>(['../src/**/*.tsx', '../src/ui/share.ts'], {
   query: '?raw',
   import: 'default',
   eager: true,
@@ -21,29 +15,22 @@ const source = (name: string): string => {
   return entry[1];
 };
 
-const memory = (initial: Record<string, string> = {}) => {
-  const values = new Map(Object.entries(initial));
-  return {
-    values,
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => {
-      values.set(key, value);
-    },
-  };
-};
-
 const FROM_RUN_VIEW = { runId: '41', runLabel: '#41', projectName: 'northwind-shop' };
 const FROM_HISTORY = { runId: '38', runLabel: '#38', projectName: 'northwind-shop' };
 
 const render = (state: ShareState): string =>
   renderToStaticMarkup(<ShareReportBody state={state} onChange={() => undefined} />);
 
+/** Lets the shell's folder lookup (started by `openFor`) settle. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
 describe('share report from the run view', () => {
-  it('explains, asks for a folder, builds, and announces the saved folder', async () => {
-    const storage = memory();
+  it('explains, lets the shell pick a folder, builds, and announces the saved folder', async () => {
     const backend = createDemoSystemBackend();
-    const store = createShareStore(() => backend, { storage, stepMs: 1 });
+    const shared = vi.spyOn(backend, 'shareRun');
+    const store = createShareStore(() => backend, { stepMs: 1 });
     store.getState().openFor(FROM_RUN_VIEW);
+    await settle();
     let state = store.getState();
     expect(state).toMatchObject({ open: true, view: 'explain', destination: null });
     const explain = render(state);
@@ -51,18 +38,16 @@ describe('share report from the run view', () => {
     expect(explain).toContain('[REDACTED]');
     expect(explain).toContain('No folder chosen yet');
 
-    // With no folder chosen yet, Build asks for one first.
-    const seen: string[] = [];
-    const stop = store.subscribe((next) => {
-      if (seen.at(-1) !== next.view) seen.push(next.view);
-    });
-    await store.getState().build();
-    stop();
+    // With no folder remembered, the shell asks for one; the renderer never names it.
+    const building = store.getState().build();
+    expect(store.getState()).toMatchObject({ view: 'explain', picking: true });
+    await building;
+    expect(shared).toHaveBeenCalledWith('41', { chooseFolder: false });
     state = store.getState();
-    expect(seen).toContain('building');
     expect(state.view).toBe('done');
+    expect(state.picking).toBe(false);
     expect(state.destination).toBe(DEMO_REPORTS_FOLDER);
-    expect(storage.values.get(SHARE_DESTINATION_KEY)).toBe(DEMO_REPORTS_FOLDER);
+    expect(await backend.shareFolder()).toBe(DEMO_REPORTS_FOLDER);
     expect(state.result?.directory).toBe(`${DEMO_REPORTS_FOLDER}\\verdict-report-41`);
     const done = render(state);
     expect(done).toContain('report.html');
@@ -76,36 +61,67 @@ describe('share report from the run view', () => {
     });
   });
 
-  it('uses the last folder next time and stays open while building', async () => {
-    const backend = createDemoSystemBackend({ shareDelayMs: 20 });
-    const store = createShareStore(() => backend, {
-      storage: memory({ [SHARE_DESTINATION_KEY]: 'D:\\reports' }),
-      stepMs: 1,
+  it('shows the folder the shell remembers and stays open while building', async () => {
+    const picker = vi.fn(() => 'E:\\elsewhere');
+    const backend = createDemoSystemBackend({
+      shareDelayMs: 20,
+      shareFolder: 'D:\\reports',
+      pickFolder: picker,
     });
+    const store = createShareStore(() => backend, { stepMs: 1 });
     store.getState().openFor(FROM_RUN_VIEW);
+    await settle();
     expect(store.getState().destination).toBe('D:\\reports');
+    expect(render(store.getState())).toContain('D:\\reports');
     const building = store.getState().build();
     expect(store.getState().view).toBe('building');
     store.getState().close();
     expect(store.getState().open).toBe(true);
     expect(render(store.getState())).toContain('Write report.json');
     await building;
+    expect(picker).not.toHaveBeenCalled();
     expect(store.getState().result?.directory).toBe('D:\\reports\\verdict-report-41');
+  });
+
+  it('asks the shell for another folder on Change', async () => {
+    const backend = createDemoSystemBackend({
+      shareFolder: 'D:\\reports',
+      pickFolder: () => 'E:\\elsewhere',
+    });
+    const shared = vi.spyOn(backend, 'shareRun');
+    const store = createShareStore(() => backend, { stepMs: 1 });
+    store.getState().openFor(FROM_RUN_VIEW);
+    await settle();
+    await store.getState().chooseFolder();
+    expect(shared).toHaveBeenCalledWith('41', { chooseFolder: true });
+    expect(store.getState()).toMatchObject({ view: 'done', destination: 'E:\\elsewhere' });
+    expect(await backend.shareFolder()).toBe('E:\\elsewhere');
   });
 
   it('builds nothing when the folder picker is dismissed', async () => {
     const backend = createDemoSystemBackend({ pickFolder: () => null });
-    const store = createShareStore(() => backend, { storage: memory() });
+    const store = createShareStore(() => backend);
     store.getState().openFor(FROM_RUN_VIEW);
+    await settle();
     await store.getState().build();
-    expect(store.getState()).toMatchObject({ view: 'explain', destination: null, result: null });
+    expect(store.getState()).toMatchObject({
+      view: 'explain',
+      destination: null,
+      result: null,
+      picking: false,
+    });
+  });
+
+  it('never stores the folder in the renderer', () => {
+    const share = source('ui/share.ts');
+    expect(share).not.toMatch(/localStorage|getItem|setItem/);
   });
 });
 
 describe('share report from History', () => {
   it('builds the report of the row it was opened from', async () => {
     const backend = createDemoSystemBackend();
-    const store = createShareStore(() => backend, { storage: memory(), stepMs: 1 });
+    const store = createShareStore(() => backend, { stepMs: 1 });
     store.getState().openFor(FROM_HISTORY);
     await store.getState().build();
     expect(store.getState().result?.directory).toBe(`${DEMO_REPORTS_FOLDER}\\verdict-report-38`);
@@ -113,7 +129,7 @@ describe('share report from History', () => {
 
   it('says so when the run is not stored', async () => {
     const backend = createDemoSystemBackend({ storedRuns: (runId) => runId !== '38' });
-    const store = createShareStore(() => backend, { storage: memory(), stepMs: 1 });
+    const store = createShareStore(() => backend, { stepMs: 1 });
     store.getState().openFor(FROM_HISTORY);
     await store.getState().build();
     expect(store.getState()).toMatchObject({ view: 'failed', failure: { code: 'not_found' } });
@@ -122,12 +138,16 @@ describe('share report from History', () => {
 
   it('lets the user choose another folder after an unusable one', async () => {
     const backend = createDemoSystemBackend({ share: 'invalid_destination' });
-    const store = createShareStore(() => backend, { storage: memory(), stepMs: 1 });
+    const shared = vi.spyOn(backend, 'shareRun');
+    const store = createShareStore(() => backend, { stepMs: 1 });
     store.getState().openFor(FROM_HISTORY);
     await store.getState().build();
-    expect(store.getState().failure?.code).toBe('invalid_destination');
+    expect(store.getState()).toMatchObject({
+      failure: { code: 'invalid_destination' },
+      destination: null,
+    });
     await store.getState().chooseFolder();
-    expect(store.getState()).toMatchObject({ view: 'explain', failure: null });
+    expect(shared).toHaveBeenLastCalledWith('38', { chooseFolder: true });
   });
 
   it('is offered on finished runs in the run view and on History rows', () => {
