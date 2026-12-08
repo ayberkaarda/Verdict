@@ -14,7 +14,7 @@ green on Windows and Ubuntu: CI, E2E and bundles with the packaged smoke and the
 
 ## Next step
 
-Manual clean-VM acceptance run with `docs/release/vm-checklist.md` against the v0.1.0 draft release bundles.
+Manual clean-VM acceptance run with `docs/release/vm-checklist.md` against the published v0.1.0 release bundles.
 
 ## Phase log
 
