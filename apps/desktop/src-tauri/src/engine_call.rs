@@ -18,7 +18,10 @@ use crate::probe_confirm::{
     StartWithProbesParams, pending_upstreams,
 };
 use crate::rpc::{CallError, RpcError};
-use crate::shell_local::{PICK_FOLDER, PickFolderParams};
+use crate::shell_local::{
+    ENGINE_SHARE_REPORT, PICK_FOLDER, PickFolderParams, SHARE_FOLDER, SHARE_PICKER_TITLE,
+    SHARE_REPORT, ShareFolderMemory, ShareReportParams, parse_share_folder_params, share_cancelled,
+};
 
 /// Maximum size of one renderer request, measured as its complete serialized form
 /// `{"method":…,"params":…}` (see [`request_size`]): 1 MiB.
@@ -133,6 +136,8 @@ pub struct Dispatcher<F, P, C> {
     pub confirmer: C,
     /// One probe confirmation at a time.
     pub confirmations: ConfirmationGate,
+    /// The folder reports are shared into (SPEC §9.8), chosen and remembered by the shell.
+    pub share: ShareFolderMemory,
 }
 
 impl<F: Forwarder, P: FolderPicker, C: ProbeConfirmer> Dispatcher<F, P, C> {
@@ -225,6 +230,20 @@ impl<F: Forwarder, P: FolderPicker, C: ProbeConfirmer> Dispatcher<F, P, C> {
                 let accepted = reply.get("accepted").and_then(Value::as_bool) == Some(true);
                 Ok(json!({ "confirmed": true, "accepted": accepted }))
             }
+            SHARE_REPORT => {
+                let params = ShareReportParams::parse(params).map_err(|message| {
+                    log_rejection(method, &message);
+                    EngineCallError::new(ErrorCode::InvalidParams, message)
+                })?;
+                self.share_report(method, &params).await
+            }
+            SHARE_FOLDER => {
+                parse_share_folder_params(params).map_err(|message| {
+                    log_rejection(method, &message);
+                    EngineCallError::new(ErrorCode::InvalidParams, message)
+                })?;
+                Ok(json!({ "folder": self.share.get() }))
+            }
             START_WITH_PROBES => {
                 let params = StartWithProbesParams::parse(params).map_err(|message| {
                     log_rejection(method, &message);
@@ -250,6 +269,66 @@ impl<F: Forwarder, P: FolderPicker, C: ProbeConfirmer> Dispatcher<F, P, C> {
 }
 
 impl<F: Forwarder, P: FolderPicker, C: ProbeConfirmer> Dispatcher<F, P, C> {
+    /// `shell.runs.share`: the remembered folder, or one the user picks now, then
+    /// `engine.runs.share` with that folder. The renderer never names the destination.
+    async fn share_report(
+        &self,
+        method: &str,
+        params: &ShareReportParams,
+    ) -> Result<Value, EngineCallError> {
+        let Some(_ticket) = self.share.gate.try_open() else {
+            log_rejection(method, "a report is already being shared");
+            return Err(EngineCallError::new(
+                ErrorCode::ShellError,
+                "a report is already being shared",
+            ));
+        };
+        let remembered = if params.choose_folder {
+            None
+        } else {
+            self.share.get()
+        };
+        let folder = match remembered {
+            Some(folder) => folder,
+            None => {
+                let picked = self
+                    .picker
+                    .pick_folder(PickFolderParams {
+                        title: Some(SHARE_PICKER_TITLE.to_owned()),
+                    })
+                    .await?;
+                let Some(folder) = picked else {
+                    return Ok(share_cancelled());
+                };
+                folder
+            }
+        };
+        let mut reply = self
+            .forwarder
+            .forward(ENGINE_SHARE_REPORT, Some(params.engine_params(&folder)))
+            .await?;
+        let Value::Object(result) = &mut reply else {
+            return Err(EngineCallError::new(
+                ErrorCode::ShellError,
+                "the engine sent an invalid share result",
+            ));
+        };
+        match (result.get("ok"), result.get("code").and_then(Value::as_str)) {
+            (Some(Value::Bool(true)), _) => self.share.set(Some(folder.clone())),
+            // A folder that can no longer be used is asked for again next time.
+            (Some(Value::Bool(false)), Some("invalid_destination")) => self.share.forget(&folder),
+            (Some(Value::Bool(false)), _) => {}
+            _ => {
+                return Err(EngineCallError::new(
+                    ErrorCode::ShellError,
+                    "the engine sent an invalid share result",
+                ));
+            }
+        }
+        result.insert("folder".into(), Value::String(folder));
+        Ok(reply)
+    }
+
     /// Shows the native confirmation; `true` only for an explicit "Authorise". Refused while
     /// another confirmation is open.
     async fn confirm(
@@ -313,7 +392,10 @@ mod tests {
         { "name": "engine.run.probeAuthorisation.pending", "exposure": "internal" },
         { "name": "shell.pickFolder", "exposure": "shell-local" },
         { "name": "shell.probeAuthorisation.confirm", "exposure": "shell-local" },
-        { "name": "shell.run.startWithProbes", "exposure": "shell-local" }
+        { "name": "shell.run.startWithProbes", "exposure": "shell-local" },
+        { "name": "engine.runs.share", "exposure": "internal" },
+        { "name": "shell.runs.share", "exposure": "shell-local" },
+        { "name": "shell.runs.shareFolder", "exposure": "shell-local" }
     ]"#;
 
     #[derive(Default)]
@@ -345,13 +427,34 @@ mod tests {
                     }
                 }
                 ENGINE_START_WITH_PROBES => json!({ "ok": true, "runId": "9" }),
+                // Run "gone" is not stored; a folder named "locked" cannot be written to.
+                ENGINE_SHARE_REPORT => {
+                    let params = params.unwrap_or_default();
+                    let destination = params["destination"].as_str().unwrap_or_default();
+                    if params["runId"] == "gone" {
+                        json!({ "ok": false, "code": "not_found", "message": "no run" })
+                    } else if destination.ends_with("locked") {
+                        json!({ "ok": false, "code": "invalid_destination", "message": "no" })
+                    } else {
+                        let directory = format!("{destination}/verdict-report-41");
+                        json!({
+                            "ok": true,
+                            "directory": directory,
+                            "files": [
+                                { "name": "report.html", "path": format!("{directory}/report.html"), "bytes": 1 },
+                                { "name": "report.json", "path": format!("{directory}/report.json"), "bytes": 2 },
+                            ],
+                        })
+                    }
+                }
                 _ => json!({ "pong": true }),
             })
         }
     }
 
+    /// Answers with `answer` (the default: `/projects/shop`; `Some(None)`: cancelled).
     #[derive(Default)]
-    struct RecordingPicker(Mutex<Vec<PickFolderParams>>);
+    struct RecordingPicker(Mutex<Vec<PickFolderParams>>, Mutex<Option<Option<String>>>);
 
     impl FolderPicker for RecordingPicker {
         async fn pick_folder(
@@ -359,7 +462,12 @@ mod tests {
             params: PickFolderParams,
         ) -> Result<Option<String>, EngineCallError> {
             self.0.lock().unwrap().push(params);
-            Ok(Some("/projects/shop".into()))
+            Ok(self
+                .1
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| Some("/projects/shop".into())))
         }
     }
 
@@ -387,6 +495,7 @@ mod tests {
             picker: RecordingPicker::default(),
             confirmer: RecordingConfirmer::default(),
             confirmations: ConfirmationGate::default(),
+            share: ShareFolderMemory::in_memory(None),
         }
     }
 
@@ -826,5 +935,169 @@ mod tests {
         }
         assert_eq!(prompts(&dispatcher), 0);
         assert_eq!(forwarded(&dispatcher), 0);
+    }
+    fn folder(name: &str) -> String {
+        std::env::temp_dir().join(name).to_str().unwrap().to_owned()
+    }
+
+    fn picks(dispatcher: &TestDispatcher) -> Vec<PickFolderParams> {
+        dispatcher.picker.0.lock().unwrap().clone()
+    }
+
+    fn answer_picker(dispatcher: &TestDispatcher, answer: Option<&str>) {
+        *dispatcher.picker.1.lock().unwrap() = Some(answer.map(str::to_owned));
+    }
+
+    fn engine_calls(dispatcher: &TestDispatcher) -> Vec<(String, Option<Value>)> {
+        dispatcher.forwarder.0.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn the_renderer_cannot_name_a_share_destination() {
+        let dispatcher = dispatcher();
+        let params = json!({ "runId": "41", "destination": folder("anywhere") });
+        let error = call(&dispatcher, ENGINE_SHARE_REPORT, Some(params.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::MethodNotAllowed);
+        let error = call(&dispatcher, SHARE_REPORT, Some(params))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams);
+        assert_eq!(forwarded(&dispatcher), 0);
+        assert!(picks(&dispatcher).is_empty());
+        // The same holds for the allowlist generated from the contract.
+        let generated = Allowlist::generated();
+        assert_eq!(generated.exposure(ENGINE_SHARE_REPORT), None);
+        assert_eq!(generated.exposure(SHARE_REPORT), Some(Exposure::ShellLocal));
+        assert_eq!(generated.exposure(SHARE_FOLDER), Some(Exposure::ShellLocal));
+    }
+
+    #[tokio::test]
+    async fn a_share_without_a_remembered_folder_asks_and_forwards_the_picked_one() {
+        let dispatcher = dispatcher();
+        let picked = folder("reports");
+        answer_picker(&dispatcher, Some(&picked));
+        assert_eq!(
+            call(&dispatcher, SHARE_FOLDER, Some(json!({}))).await,
+            Ok(json!({ "folder": null }))
+        );
+        let reply = call(&dispatcher, SHARE_REPORT, Some(json!({ "runId": "41" })))
+            .await
+            .unwrap();
+        assert_eq!(reply["ok"], json!(true));
+        assert_eq!(reply["folder"], json!(picked));
+        assert_eq!(
+            reply["directory"],
+            json!(format!("{picked}/verdict-report-41"))
+        );
+        assert_eq!(
+            picks(&dispatcher),
+            [PickFolderParams {
+                title: Some(SHARE_PICKER_TITLE.into())
+            }]
+        );
+        assert_eq!(
+            engine_calls(&dispatcher),
+            [(
+                ENGINE_SHARE_REPORT.to_owned(),
+                Some(json!({ "runId": "41", "destination": picked }))
+            )]
+        );
+        assert_eq!(
+            call(&dispatcher, SHARE_FOLDER, Some(json!({}))).await,
+            Ok(json!({ "folder": picked }))
+        );
+    }
+
+    #[tokio::test]
+    async fn the_next_share_reuses_the_remembered_folder_without_a_picker() {
+        let dispatcher = dispatcher();
+        let remembered = folder("remembered");
+        dispatcher.share.set(Some(remembered.clone()));
+        let reply = call(&dispatcher, SHARE_REPORT, Some(json!({ "runId": "41" })))
+            .await
+            .unwrap();
+        assert_eq!(reply["folder"], json!(remembered));
+        assert!(
+            picks(&dispatcher).is_empty(),
+            "no picker for a remembered folder"
+        );
+        assert_eq!(
+            engine_calls(&dispatcher)[0].1,
+            Some(json!({ "runId": "41", "destination": remembered }))
+        );
+
+        // "Change…" asks again and remembers the new folder.
+        let other = folder("other");
+        answer_picker(&dispatcher, Some(&other));
+        let reply = call(
+            &dispatcher,
+            SHARE_REPORT,
+            Some(json!({ "runId": "41", "chooseFolder": true })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["folder"], json!(other));
+        assert_eq!(picks(&dispatcher).len(), 1);
+        assert_eq!(dispatcher.share.get(), Some(other));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_picker_writes_nothing_and_keeps_the_remembered_folder() {
+        let dispatcher = dispatcher();
+        let remembered = folder("remembered");
+        dispatcher.share.set(Some(remembered.clone()));
+        answer_picker(&dispatcher, None);
+        assert_eq!(
+            call(
+                &dispatcher,
+                SHARE_REPORT,
+                Some(json!({ "runId": "41", "chooseFolder": true }))
+            )
+            .await,
+            Ok(share_cancelled())
+        );
+        assert_eq!(forwarded(&dispatcher), 0, "nothing reached the engine");
+        assert_eq!(dispatcher.share.get(), Some(remembered));
+    }
+
+    #[tokio::test]
+    async fn an_unusable_folder_is_forgotten_and_other_failures_keep_it() {
+        let dispatcher = dispatcher();
+        let remembered = folder("remembered");
+        dispatcher.share.set(Some(remembered.clone()));
+        let reply = call(&dispatcher, SHARE_REPORT, Some(json!({ "runId": "gone" })))
+            .await
+            .unwrap();
+        assert_eq!(reply["code"], json!("not_found"));
+        assert_eq!(reply["folder"], json!(remembered));
+        assert_eq!(dispatcher.share.get(), Some(remembered));
+
+        let locked = folder("locked");
+        dispatcher.share.set(Some(locked.clone()));
+        let reply = call(&dispatcher, SHARE_REPORT, Some(json!({ "runId": "41" })))
+            .await
+            .unwrap();
+        assert_eq!(reply["code"], json!("invalid_destination"));
+        assert_eq!(reply["folder"], json!(locked));
+        assert_eq!(dispatcher.share.get(), None, "asked for again next time");
+    }
+
+    #[tokio::test]
+    async fn one_share_runs_at_a_time() {
+        let dispatcher = dispatcher();
+        let open = dispatcher.share.gate.try_open().unwrap();
+        let error = call(&dispatcher, SHARE_REPORT, Some(json!({ "runId": "41" })))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ShellError);
+        assert!(picks(&dispatcher).is_empty());
+        drop(open);
+        assert!(
+            call(&dispatcher, SHARE_REPORT, Some(json!({ "runId": "41" })))
+                .await
+                .is_ok()
+        );
     }
 }

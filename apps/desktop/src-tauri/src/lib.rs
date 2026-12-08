@@ -36,7 +36,7 @@ use crate::probe_confirm::{
     AUTHORISE, CANCEL, ConfirmationGate, ProbeConfirmer, ProbePrompt, TITLE,
 };
 use crate::rpc::Notification;
-use crate::shell_local::PickFolderParams;
+use crate::shell_local::{PickFolderParams, ShareFolderMemory};
 use crate::supervisor::{
     EngineStatus, SidecarPaths, Supervisor, SupervisorConfig, SupervisorEvents,
 };
@@ -65,6 +65,9 @@ const E2E_UNSANITIZED_WEBVIEW2_VAR: &str = "VERDICT_E2E_UNSANITIZED_WEBVIEW2";
 pub const E2E_CDP_PORT_VAR: &str = "VERDICT_E2E_CDP_PORT";
 /// E2E build only: overrides the app data directory handed to the engine.
 pub const E2E_DATA_DIR_VAR: &str = "VERDICT_E2E_DATA_DIR";
+/// The shell's own state in the app data directory: the remembered report share folder.
+pub const SHELL_STATE_FILE: &str = "shell-state.json";
+
 /// E2E build only: the WebView2 profile directory (a fresh one per test run).
 pub const E2E_WEBVIEW_DATA_DIR_VAR: &str = "VERDICT_E2E_WEBVIEW_DATA_DIR";
 
@@ -268,7 +271,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let origins = allowed_origins(&handle);
 
     // A release build without its bundled Node and engine does not start.
-    let config = SupervisorConfig::for_build(&sidecar_paths(&handle)?)?;
+    let paths = sidecar_paths(&handle)?;
+    let share = ShareFolderMemory::load(paths.data_dir.join(SHELL_STATE_FILE));
+    let config = SupervisorConfig::for_build(&paths)?;
     let supervisor = Arc::new(Supervisor::start(
         config,
         Arc::new(TauriEvents(handle.clone())),
@@ -281,6 +286,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         picker: DialogPicker(handle.clone()),
         confirmer: DialogConfirmer(handle.clone()),
         confirmations: ConfirmationGate::default(),
+        share,
     });
 
     let window_config = app
