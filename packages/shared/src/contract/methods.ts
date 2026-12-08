@@ -1214,6 +1214,28 @@ export const ReportShareResultSchema = z.discriminatedUnion('ok', [
 ]);
 export type ReportShareResult = z.infer<typeof ReportShareResultSchema>;
 
+/**
+ * The shell's answer to `shell.runs.share`: the engine's result plus the folder the shell chose
+ * (picked now or remembered). `cancelled`: the user dismissed the folder picker; nothing was
+ * written and `folder` is `null`.
+ */
+export const ShellReportShareResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    directory: z.string(),
+    files: z.array(ReportShareFileSchema).length(2),
+    /** The destination folder the shell used; the shell remembers it for the next share. */
+    folder: z.string(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    code: z.enum(['not_found', 'invalid_destination', 'write_failed', 'cancelled']),
+    message: z.string(),
+    folder: z.string().nullable(),
+  }),
+]);
+export type ShellReportShareResult = z.infer<typeof ShellReportShareResultSchema>;
+
 // Trust and consent history (SPEC §4.9): an append-only record of every trust, consent and
 // approval decision. Entries name what was decided about (a canonical folder, an origin, or both)
 // and never carry a secret, a script body or a prompt.
@@ -1944,11 +1966,13 @@ export const contract = Object.freeze({
   /**
    * Writes a read-only redacted report of the run (SPEC §9.8): `report.html` and `report.json`
    * in a new folder created inside `destination`, an existing folder. Never evidence or logs.
+   * Engine-only: the desktop shell sends it with a folder the user picked (`shell.runs.share`);
+   * the CLI calls it in-process with its `--out` folder.
    */
   'engine.runs.share': defineMethod('engine.runs.share', {
     params: z.strictObject({ runId: HistoryIdSchema, destination: FolderParam }),
     result: ReportShareResultSchema,
-    exposure: 'renderer',
+    exposure: 'internal',
   }),
   /** Findings of a run, most severe first. */
   'engine.findings.list': defineMethod('engine.findings.list', {
@@ -1989,6 +2013,23 @@ export const contract = Object.freeze({
   'shell.pickFolder': defineMethod('shell.pickFolder', {
     params: z.strictObject({ title: z.string().max(120).optional() }),
     result: z.object({ path: z.string().nullable() }),
+    exposure: 'shell-local',
+  }),
+  /**
+   * Shares run `runId` as a read-only report (SPEC §9.8) into a folder the shell chooses: the
+   * folder remembered from the last successful share, or, with `chooseFolder` or when none is
+   * remembered, one the user picks in the native folder picker. The shell then sends
+   * `engine.runs.share` itself; the renderer never names a destination.
+   */
+  'shell.runs.share': defineMethod('shell.runs.share', {
+    params: z.strictObject({ runId: HistoryIdSchema, chooseFolder: z.boolean().optional() }),
+    result: ShellReportShareResultSchema,
+    exposure: 'shell-local',
+  }),
+  /** The folder the next `shell.runs.share` writes into, for display; `null` when none is remembered. */
+  'shell.runs.shareFolder': defineMethod('shell.runs.shareFolder', {
+    params: z.strictObject({}),
+    result: z.object({ folder: z.string().nullable() }),
     exposure: 'shell-local',
   }),
   /**

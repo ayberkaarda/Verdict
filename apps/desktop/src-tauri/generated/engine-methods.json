@@ -172,10 +172,6 @@
     "exposure": "renderer"
   },
   {
-    "name": "engine.runs.share",
-    "exposure": "renderer"
-  },
-  {
     "name": "engine.visual.approve",
     "exposure": "renderer"
   },
@@ -201,6 +197,14 @@
   },
   {
     "name": "shell.run.startWithProbes",
+    "exposure": "shell-local"
+  },
+  {
+    "name": "shell.runs.share",
+    "exposure": "shell-local"
+  },
+  {
+    "name": "shell.runs.shareFolder",
     "exposure": "shell-local"
   }
 ]

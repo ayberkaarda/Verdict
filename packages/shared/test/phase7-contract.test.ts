@@ -9,6 +9,7 @@ import {
   ReportShareResultSchema,
   RunExportSchema,
   SharedReportSchema,
+  ShellReportShareResultSchema,
 } from '@verdict/shared';
 import { getEngineMethods } from '../scripts/gen-engine-methods.js';
 
@@ -144,7 +145,8 @@ describe('report share contract', () => {
 
   it('takes a run id and a destination folder and returns both files', () => {
     const share = contract['engine.runs.share'];
-    expect(share.exposure).toBe('renderer');
+    // Engine-only: the renderer cannot name a destination folder.
+    expect(share.exposure).toBe('internal');
     expect(share.params.safeParse({ runId: 'run-1', destination: 'C:/out' }).success).toBe(true);
     expect(share.params.safeParse({ runId: '../run', destination: 'C:/out' }).success).toBe(false);
     expect(share.params.safeParse({ runId: 'run-1', destination: '' }).success).toBe(false);
@@ -163,6 +165,41 @@ describe('report share contract', () => {
       ReportShareResultSchema.safeParse({ ok: false, code: 'not_found', message: 'no run' })
         .success,
     ).toBe(true);
+  });
+
+  it('lets the renderer share only through the shell, which chooses the folder', () => {
+    const share = contract['shell.runs.share'];
+    expect(share.exposure).toBe('shell-local');
+    expect(share.params.safeParse({ runId: 'run-1' }).success).toBe(true);
+    expect(share.params.safeParse({ runId: 'run-1', chooseFolder: true }).success).toBe(true);
+    expect(share.params.safeParse({ runId: 'run-1', destination: 'C:/out' }).success).toBe(false);
+    expect(share.params.safeParse({ runId: '../run' }).success).toBe(false);
+    expect(share.params.safeParse({ runId: 'run-1', chooseFolder: 'yes' }).success).toBe(false);
+    const files = [
+      { name: 'report.html', path: 'C:/out/verdict-report-run-1/report.html', bytes: 10 },
+      { name: 'report.json', path: 'C:/out/verdict-report-run-1/report.json', bytes: 20 },
+    ];
+    const directory = 'C:/out/verdict-report-run-1';
+    expect(
+      ShellReportShareResultSchema.safeParse({ ok: true, directory, files, folder: 'C:/out' })
+        .success,
+    ).toBe(true);
+    expect(ShellReportShareResultSchema.safeParse({ ok: true, directory, files }).success).toBe(
+      false,
+    );
+    expect(
+      ShellReportShareResultSchema.safeParse({
+        ok: false,
+        code: 'cancelled',
+        message: 'No folder was chosen.',
+        folder: null,
+      }).success,
+    ).toBe(true);
+    const folder = contract['shell.runs.shareFolder'];
+    expect(folder.exposure).toBe('shell-local');
+    expect(folder.params.safeParse({}).success).toBe(true);
+    expect(folder.params.safeParse({ folder: 'C:/out' }).success).toBe(false);
+    expect(folder.result.safeParse({ folder: null }).success).toBe(true);
   });
 });
 
@@ -248,9 +285,11 @@ describe('provisioning contract', () => {
       'engine.provisioning.status',
       'engine.provisioning.browser.install',
       'engine.provisioning.browser.cancel',
-      'engine.runs.share',
+      'shell.runs.share',
+      'shell.runs.shareFolder',
     ]) {
       expect(names).toContain(name);
     }
+    expect(names).not.toContain('engine.runs.share');
   });
 });
