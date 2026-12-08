@@ -7,8 +7,6 @@
 [English](README.md) | Türkçe
 
 [![CI](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml/badge.svg)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
-[![CI (windows-latest)](https://img.shields.io/github/check-runs/ayberkaarda/Verdict/main?nameFilter=CI%20%28windows-latest%29&label=CI%20%28windows-latest%29)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
-[![CI (ubuntu-latest)](https://img.shields.io/github/check-runs/ayberkaarda/Verdict/main?nameFilter=CI%20%28ubuntu-latest%29&label=CI%20%28ubuntu-latest%29)](https://github.com/ayberkaarda/Verdict/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 <img src="docs/images/design/02-run-view.png" alt="Verdict çalışma görünümünün tasarım taslağı: beş dakikalık süreyi gösteren aşama çubuğu, servis rozetleri, canlı günlük, test tablosu ve geçici sağlık puanı" width="900">
