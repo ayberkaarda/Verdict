@@ -48,7 +48,9 @@ export const NODE_ARCHIVES = {
     sha256: 'd60acfe00a2932254bb0ad20e01b0d74397a0875595de719654b214f4b03f307',
     binary: `node-v${NODE_VERSION}-linux-x64/bin/node`,
     license: `node-v${NODE_VERSION}-linux-x64/LICENSE`,
-    prebuilds: ['linux-x64', 'linuxmusl-x64'],
+    // Only the glibc build: the bundled Node is glibc, so better-sqlite3 never picks the musl
+    // one, and linuxdeploy fails the AppImage on an ELF file whose libc it cannot resolve.
+    prebuilds: ['linux-x64'],
   },
 };
 
