@@ -234,4 +234,24 @@ test('Share report writes report.html and report.json into the chosen folder', a
   expect(readFileSync(html, 'utf8')).toContain('<html');
   const report = JSON.parse(readFileSync(json, 'utf8')) as Record<string, unknown>;
   expect(Object.keys(report).length).toBeGreaterThan(0);
+
+  // The shell remembers the folder: the next share goes there without asking (a picker would
+  // now answer "cancelled").
+  answerPicker('');
+  await driver.click(byTestId('share-close'));
+  await waitForGone(driver, 'the share dialog', byTestId('share-dialog'));
+  await driver.click(byTestId('share-report'));
+  await waitForText(driver, 'the remembered folder', byTestId('share-destination'), (text) =>
+    text.includes(destination),
+  );
+  await driver.click(byTestId('share-build'));
+  const again = await waitForText(
+    driver,
+    'the second report folder',
+    byTestId('share-directory'),
+    (text) => text.trim() !== '' && text.trim() !== written,
+    60_000,
+  );
+  expect(relative(destination, again.trim()).startsWith('..')).toBe(false);
+  expect(existsSync(join(again.trim(), 'report.html'))).toBe(true);
 });
