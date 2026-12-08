@@ -4,6 +4,7 @@
 
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
 /** Playwright writes this file into a browser folder once its download is complete. */
@@ -149,4 +150,32 @@ export function appDataChromiumExecutable(
   if (appDataDir === undefined || browsersPathOverride(env) !== undefined) return undefined;
   const location = resolveBrowserLocation({ appDataDir, env });
   return isBrowserInstalled(location) ? location.executablePath : undefined;
+}
+
+function isAtOrBelow(child: string, root: string): boolean {
+  const relative = path.relative(root, child);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+/**
+ * The app data directory lies in a project: at or below a known workspace, or in a Git
+ * repository (a `.git` entry in it or a parent below the home folder). A browser build found
+ * there could have been planted by the project, so it is never launched and never installed.
+ */
+export function appDataDirInsideProject(
+  appDataDir: string,
+  knownRoots: readonly string[],
+  home: string = homedir(),
+): boolean {
+  const dir = path.resolve(appDataDir);
+  const fold = (value: string): string =>
+    process.platform === 'win32' ? value.toLowerCase() : value;
+  if (knownRoots.some((root) => isAtOrBelow(fold(dir), fold(path.resolve(root))))) return true;
+  const homeDir = home === '' ? undefined : fold(path.resolve(home));
+  for (let current = dir; ; current = path.dirname(current)) {
+    // The home folder itself may be a dotfiles repository; it and its parents are not checked.
+    if (homeDir !== undefined && isAtOrBelow(homeDir, fold(current))) return false;
+    if (existsSync(path.join(current, '.git'))) return true;
+    if (path.dirname(current) === current) return false;
+  }
 }
