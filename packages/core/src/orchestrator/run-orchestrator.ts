@@ -184,7 +184,12 @@ const MAX_SURFACE_PAGES = 100;
 /** How long each address of a multi-address loopback name gets to accept the pin probe. */
 const PIN_PROBE_TIMEOUT_MS = 1_000;
 
-export type RunRefusalCode = 'workspace_untrusted' | 'non_loopback_refused' | 'invalid_target';
+export type RunRefusalCode =
+  'workspace_untrusted' | 'non_loopback_refused' | 'invalid_target' | 'node_missing';
+
+/** Why a managed run without Node on the host is refused (SPEC §1.2). */
+export const NODE_MISSING_MESSAGE =
+  'Node.js was not found on PATH outside the project folder; managed launch needs it. Install Node.js (https://nodejs.org) and a package manager, then check again, or use attach mode';
 
 /** A run that is refused before it starts (nothing is persisted or launched). */
 export class RunRefusedError extends Error {
@@ -249,6 +254,11 @@ export interface RunOrchestratorOptions {
   readonly totalMs?: number;
   readonly phaseBudgets?: Partial<PhaseBudgets>;
   readonly now?: () => number;
+  /**
+   * Node is on the host outside `projectRoot` (SPEC §1.2); a managed run without it is refused
+   * with `node_missing`. Attach runs never ask. Without it no check is made.
+   */
+  readonly hostNode?: (projectRoot: string) => Promise<boolean>;
 }
 
 export interface RunHandle {
@@ -415,6 +425,9 @@ export class RunOrchestrator {
     if (target.kind === 'managed') {
       if (paths === undefined)
         throw new RunRefusedError('invalid_target', 'missing project folder');
+      if (this.options.hostNode !== undefined && !(await this.options.hostNode(paths.root))) {
+        throw new RunRefusedError('node_missing', NODE_MISSING_MESSAGE);
+      }
       const inspection = await this.trust.inspect(paths);
       if (inspection.state !== 'trusted') {
         if (options.trustWorkspace === true) {

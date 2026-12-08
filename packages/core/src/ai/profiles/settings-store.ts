@@ -27,6 +27,11 @@ export class DbSettingsStore implements SettingsStore {
     this.db = db;
   }
 
+  /** The connection the settings live on, so a decision and its history entry share a transaction. */
+  get connection(): DatabaseService {
+    return this.db;
+  }
+
   read(key: string): unknown {
     const row = this.db.db
       .select({ value: settings.valueJson })

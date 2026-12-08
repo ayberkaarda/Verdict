@@ -1,9 +1,11 @@
 // `verdict export <runId> | --latest --out <dir>`: writes the specs a run executed as Playwright
-// `.spec.ts` files (PHASES Phase 4, SpecExporter), against the origin the run tested.
+// `.spec.ts` files (PHASES Phase 4, SpecExporter), against the origin the run tested. With
+// `--share`, it writes a read-only report bundle instead (SPEC §9.8).
 import type { Writable } from 'node:stream';
 import type { Command } from 'commander';
-import { RunStore } from '@verdict/core';
+import { createEngineHandlers, RunStore } from '@verdict/core';
 import type { TestSpec } from '@verdict/shared';
+import { TEST_PASSWORD_VARIABLE, TEST_USERNAME_VARIABLE } from './auth.js';
 import { openDataDirDatabase } from './db-check.js';
 import { defaultDataDir } from './run.js';
 
@@ -22,6 +24,7 @@ export type SpecExporter = (
 export interface ExportCommandOptions {
   readonly runId?: string | undefined;
   readonly latest: boolean;
+  readonly share?: boolean;
   readonly out: string;
   readonly dataDir: string;
 }
@@ -33,12 +36,12 @@ export interface ExportCommandIo {
 }
 
 /**
- * Exit codes of `verdict export`: `0` when at least one spec was written (specs the exporter
- * skipped are listed on stderr), `2` when nothing could be exported or the export failed.
+ * Exit codes of `verdict export`: `0` when a report or at least one spec was written, `2` when
+ * nothing could be exported or the export failed. Skipped specs are listed on stderr.
  */
 export const EXPORT_EXIT_CODES = Object.freeze({ exported: 0, failed: 2 });
 
-/** Resolves the run, loads its specs and hands them to the exporter. Resolves to the exit code. */
+/** Resolves the selected run and exports its specs or report. Resolves to the exit code. */
 export async function exportCommand(
   options: ExportCommandOptions,
   io: ExportCommandIo,
@@ -62,6 +65,20 @@ export async function exportCommand(
     const store = new RunStore(db);
     const runId = options.latest ? store.latestRunId() : (options.runId ?? null);
     if (runId === null) return fail('there is no run to export');
+    if (options.share === true) {
+      const extraSecrets = [
+        process.env[TEST_USERNAME_VARIABLE]?.trim(),
+        process.env[TEST_PASSWORD_VARIABLE],
+      ].filter((value): value is string => value !== undefined && value !== '');
+      const handlers = createEngineHandlers({
+        db,
+        runs: { dataDir: options.dataDir, extraSecrets },
+      });
+      const result = await handlers['engine.runs.share']({ runId, destination: options.out });
+      if (!result.ok) return fail(result.message);
+      for (const file of result.files) io.stdout.write(`${file.path}\n`);
+      return EXPORT_EXIT_CODES.exported;
+    }
     const run = store.runSpecs(runId);
     if (run === null) return fail(`run ${runId} not found`);
     if (run.baseUrl === null) return fail(`run ${runId} has no origin to export against`);
@@ -91,20 +108,22 @@ export async function exportCommand(
 export function registerExportCommand(program: Command, exportSpecs: SpecExporter): void {
   program
     .command('export')
-    .description("write a run's specs as Playwright .spec.ts files")
+    .description("write a run's Playwright specs or a read-only redacted report")
     .argument('[runId]', 'the run to export')
     .option('--latest', 'export the most recent run')
-    .requiredOption('--out <dir>', 'directory for the .spec.ts files and playwright.config.ts')
+    .option('--share', 'write a redacted HTML and JSON report')
+    .requiredOption('--out <dir>', 'output directory (an existing absolute directory for --share)')
     .option('--data-dir <dir>', 'directory holding the database')
     .action(
       async (
         runId: string | undefined,
-        options: { latest?: boolean; out: string; dataDir?: string },
+        options: { latest?: boolean; share?: boolean; out: string; dataDir?: string },
       ) => {
         const code = await exportCommand(
           {
             runId,
             latest: options.latest === true,
+            share: options.share === true,
             out: options.out,
             dataDir: options.dataDir ?? defaultDataDir(),
           },

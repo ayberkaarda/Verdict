@@ -29,6 +29,13 @@ export function dialogKeyAction(input: {
   return null;
 }
 
+const ICON_TONE = {
+  warn: 'bg-warn/14 text-warn',
+  accent: 'bg-accent/14 text-accent',
+  passed: 'bg-passed/14 text-passed',
+  failed: 'bg-failed/14 text-failed',
+} as const;
+
 /**
  * Modal dialog: scrim plus a centred panel that enters and leaves through Presence (the scrim
  * only fades). Focus moves into the dialog, stays there while it is open, and returns to where
@@ -38,6 +45,7 @@ export function Dialog({
   open,
   onClose,
   icon,
+  iconTone = 'warn',
   title,
   description,
   children,
@@ -51,6 +59,8 @@ export function Dialog({
   open: boolean;
   onClose: () => void;
   icon?: ReactNode;
+  /** The icon tile's colour; warn by default (consent and approval questions). */
+  iconTone?: keyof typeof ICON_TONE;
   title: ReactNode;
   /** One or two lines under the title, aligned with it; also the dialog's description. */
   description?: ReactNode;
@@ -159,7 +169,9 @@ export function Dialog({
           <div className="min-h-0 flex-1 overflow-y-auto px-7 pt-7 pb-6" data-dialog-body>
             <div className="flex items-start gap-4">
               {icon === undefined ? null : (
-                <div className="grid size-10 shrink-0 place-items-center rounded-card bg-warn/14 text-warn">
+                <div
+                  className={`status-colour grid size-10 shrink-0 place-items-center rounded-card ${ICON_TONE[iconTone]}`}
+                >
                   {icon}
                 </div>
               )}

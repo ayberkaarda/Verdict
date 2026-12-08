@@ -11,6 +11,26 @@ use crate::test_support::{KillOnDrop, ProcessWatch, fixture, node, parent_proces
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
+#[test]
+fn node_inspector_overrides_are_filtered_without_matching_other_node_settings() {
+    for name in [
+        "NODE_OPTIONS",
+        "node_OPTIONS",
+        "NODE_INSPECT",
+        "NODE_INSPECTOR_PORT",
+    ] {
+        assert!(is_node_inspector_variable(OsStr::new(name)), "{name}");
+    }
+    for name in [
+        "PATH",
+        "NODE_ENV",
+        "NODE_EXTRA_CA_CERTS",
+        "NODE_OPTIONS_BACKUP",
+    ] {
+        assert!(!is_node_inspector_variable(OsStr::new(name)), "{name}");
+    }
+}
+
 #[derive(Default)]
 struct Recorder {
     log: Mutex<(Vec<EngineStatus>, Vec<Notification>)>,
@@ -546,7 +566,11 @@ fn the_bundled_sidecar_is_resolved_from_the_install_and_never_falls_back() {
     let missing = SupervisorConfig::bundled(&paths).unwrap_err();
     assert_eq!(missing.what, "engine entry point");
 
-    let entry = paths.resource_dir.join("engine").join("main.js");
+    let entry = paths
+        .resource_dir
+        .join("engine")
+        .join("dist")
+        .join("main.js");
     std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
     std::fs::write(&entry, b"").unwrap();
     let config = SupervisorConfig::bundled(&paths).unwrap();

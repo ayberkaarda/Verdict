@@ -3,6 +3,7 @@
 // test, calibration and inference alike. Revoking a consent stops all use of that origin, because
 // the provider gate checks it on every request.
 import { z } from 'zod';
+import { withConsentHistory } from '../consent-history/settings.js';
 import { normaliseOrigin } from '../network/origin-set.js';
 import type { SettingsStore } from './profiles/settings-store.js';
 
@@ -88,21 +89,34 @@ export class CloudConsentStore implements CloudConsentCheck {
 
   grant(origin: string): CloudConsentRecord {
     const key = parseConsentOrigin(origin);
-    const existing = this.list().find((record) => record.origin === key);
-    if (existing !== undefined) return existing;
-    const record: CloudConsentRecord = { origin: key, grantedAt: this.now() };
-    this.settings.write(CONSENTS_SETTINGS_KEY, [...this.list(), record]);
-    return record;
+    return withConsentHistory(this.settings, (recordDecision) => {
+      const records = this.list();
+      const existing = records.find((record) => record.origin === key);
+      if (existing !== undefined) return existing;
+      const record: CloudConsentRecord = { origin: key, grantedAt: this.now() };
+      this.settings.write(CONSENTS_SETTINGS_KEY, [...records, record]);
+      recordDecision({
+        kind: 'cloud_consent',
+        decision: 'granted',
+        origin: key,
+        at: record.grantedAt,
+      });
+      return record;
+    });
   }
 
   /** Resolves `true` if a consent was removed. */
   revoke(origin: string): boolean {
     const key = canonical(origin);
-    const records = this.list();
-    const remaining = records.filter((record) => record.origin !== key);
-    if (remaining.length === records.length) return false;
-    this.settings.write(CONSENTS_SETTINGS_KEY, remaining);
-    return true;
+    if (key === null) return false;
+    return withConsentHistory(this.settings, (recordDecision) => {
+      const records = this.list();
+      const remaining = records.filter((record) => record.origin !== key);
+      if (remaining.length === records.length) return false;
+      this.settings.write(CONSENTS_SETTINGS_KEY, remaining);
+      recordDecision({ kind: 'cloud_consent', decision: 'revoked', origin: key, at: this.now() });
+      return true;
+    });
   }
 }
 

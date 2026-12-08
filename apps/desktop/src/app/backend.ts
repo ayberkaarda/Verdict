@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 import { EngineCallError } from '../engine/client';
 import type { RunBackend } from '../engine/run-backend';
-import type { RunStartParams } from '../engine/run-events';
+import type { RunRefusalCode, RunStartParams } from '../engine/run-events';
 import { runStore } from '../engine/run-store';
 
 export const BackendContext = createContext<RunBackend | null>(null);
@@ -18,6 +18,20 @@ export function useBackend(): RunBackend {
 export class RunInProgressError extends Error {
   constructor() {
     super('A run is in progress. Open it or cancel it before starting another.');
+  }
+}
+
+/**
+ * The engine refused to start the run; nothing was started. `code` says why, so a screen can
+ * offer the way out (`node_missing`: attach mode).
+ */
+export class RunRefusedError extends Error {
+  readonly code: RunRefusalCode;
+
+  constructor(code: RunRefusalCode, message: string) {
+    super(message);
+    this.name = 'RunRefusedError';
+    this.code = code;
   }
 }
 
@@ -53,7 +67,7 @@ export async function startRun(
       probeDeclined: options.probeDeclined,
     });
     if (!result.ok) {
-      throw new Error(result.message);
+      throw new RunRefusedError(result.code, result.message);
     }
     const { runId } = result;
     const store = runStore().getState();

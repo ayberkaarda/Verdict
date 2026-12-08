@@ -6,6 +6,7 @@
   "scripts": {
     "build:renderer": "vite build",
     "tauri": "tauri",
+    "bundle": "node ../../scripts/package/bundle.mjs",
     "build:e2e": "vite build && cargo build -p verdict-desktop --features e2e --target-dir ../../target/e2e"
   },
   "dependencies": {

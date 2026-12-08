@@ -15,7 +15,7 @@
 
 </div>
 
-> **Sürüm öncesi.** 0. ile 6. Aşamalar tamamlandı: `verdict run`, `verdict export` ve `verdict mcp` baştan sona çalışıyor; masaüstü uygulaması da kullanılabilir. Kurulum paketleri ve ilk çalıştırma hazırlığı 7. Aşamada gelecek; ekran görüntüleri hâlâ tasarım taslağıdır. Bkz. [Proje durumu](#project-status).
+> **Sürüm öncesi.** 0. ile 6. Aşamalar tamamlandı, 7. Aşama sürüyor: `verdict run`, `verdict export` ve `verdict mcp` baştan sona çalışıyor, masaüstü uygulaması kullanılabilir ve etiketlenen sürümler için Windows ve Linux kurulum paketleri derleniyor ([Kurulum](#kurulum)). Aşağıdaki ekran görüntüleri hâlâ tasarım taslağıdır; gerçek ekran görüntüleri gelecek. Bkz. [Proje durumu](#project-status).
 
 **Öne çıkanlar:**
 
@@ -26,9 +26,30 @@
 - **Bulut modelleri yalnızca onayla ve her zaman hassas bilgilerden arındırılmış olarak.** Varsayılan model yerel çalışır. Bulut sağlayıcı, tam origin'ine bağlı onay alınmadan hiçbir istek almaz; model listesi isteği bile gönderilmez. API anahtarları yalnızca işletim sisteminin keyring'inde tutulur ve sadece girildikleri origin'e gönderilir. Her payload, olay ve günlük satırı önce redactor'dan geçirilir; belgelerde bunun garanti değil, katmanlı savunma olduğu belirtilir ([SPEC §4.8](docs/SPEC.md#48-trust-model), [§11.1](docs/SPEC.md#111-redaction)).
 - **Kanıta dayalı bulgular, deterministik bir eleştirmen tarafından denetlenir.** Modelin bulgusundaki her gözlem, hata paketinde bulunan bir kanıta atıfta bulunmalıdır. Dosyalar `PathPolicy` ile doğrulanır; önerilen yama, doğrulanmış dosyalar üzerinde bellekte uygulanır ve denetimler başarısız olursa güven düzeyi düşürülür. Bunların hiçbiri için ek model çağrısı yapılmaz ([SPEC §8.4](docs/SPEC.md#84-llm-finding-schema), [§8.5](docs/SPEC.md#85-findingcritic-deterministic-verification)).
 
+## Demo
+
+<img src="docs/images/demo/quick-run.webp" alt="Verdict masaüstü uygulamasında, kasıtlı hatalar yerleştirilmiş bir fixture'a karşı yapılan Hızlı çalıştırmanın kaydı: çalıştırma başlıyor, aşamalar, testler ve bulgular akarak geliyor, ardından rapor açılıyor" width="900">
+
+Kayıt, Verdict'in kendi uçtan uca test paketi tarafından [fixture'lardan](fixtures/README.md) birine karşı görünmez pencerede üretilir; yani bir taslak değil, gerçek uygulamadır.
+
+## Kurulum
+
+Kurulum paketleri, `vX.Y.Z` biçiminde bir sürüm etiketi gönderildiğinde `Release` workflow'u tarafından derlenir ve **taslak** (draft) bir sürüme eklenir; taslak yayımlandığında paketler [Releases sayfasında](https://github.com/ayberkaarda/Verdict/releases) görünür. Pull request'ler aynı paketleri yalnızca workflow artifact'ı olarak üretir. İki paket de yalnızca geçerli kullanıcı için kurulur; yönetici yetkisi gerekmez.
+
+**Windows 10 veya 11 (x64), NSIS kurulum programı.** `Verdict_<sürüm>_x64-setup.exe` dosyasını indirip çalıştırın. Uygulama kullanıcıya özel olarak `%LOCALAPPDATA%` altına kurulur, Başlat menüsüne eklenir ve bir kaldırma programıyla gelir; Microsoft WebView2 çalışma zamanı eksikse kurulum onu da indirir (Windows 11'de zaten bulunur). Kurulum programı henüz **kod imzalı değildir**; bu yüzden Microsoft Defender SmartScreen "Windows bilgisayarınızı korudu" uyarısı gösterebilir. **Ek bilgi**'yi, ardından **Yine de çalıştır**'ı seçin. Bunu yalnızca bu deponun Releases sayfasından indirdiğiniz dosya için yapın.
+
+**Linux (x64), AppImage.** `Verdict_<sürüm>_amd64.AppImage` dosyasını indirin, çalıştırılabilir yapın (`chmod +x Verdict_*.AppImage`) ve çalıştırın. Temel hedef Ubuntu 22.04 ve sonrasıdır (AppImage 22.04 üzerinde derlenir); uygulama WebKitGTK 4.1 kullanır. Sisteme genel hiçbir şey kurulmaz.
+
+### Ana makine gereksinimleri
+
+- **Uygulamanın kendisi için hiçbir şey.** Engine, uygulamayla birlikte gelen bir Node çalışma zamanında çalışır; bu yüzden attach modu Node.js kurulu olmayan bir bilgisayarda da çalışır.
+- **Yönetilen başlatma** (projeyi Verdict'in başlatması), Node.js LTS'in ve projenin paket yöneticisinin (`npm`, `pnpm`, `yarn` veya `bun`) proje klasörü dışında kurulu ve `PATH` üzerinde olmasını gerektirir. Projeye ait `node_modules/.bin` ve Verdict'le gelen Node asla kullanılmaz. Node.js yoksa yönetilen çalıştırma reddedilir; mesaj neyin eksik olduğunu ve nasıl kurulacağını söyler. Attach modu ise kullanılabilir kalır: uygulamanızı kendiniz başlatıp yerel adresini Verdict'e verirsiniz.
+- **Tarayıcı, ilk çalıştırma.** Uygulama bir tarayıcıyla birlikte gelmez. İlk çalıştırmada, sabitlenmiş Playwright sürümüne uyan tarayıcıyı, yani Playwright'ın Chromium headless shell derlemesini (açıldıktan sonra diskte yaklaşık 300 MB) uygulama veri klasörüne indirmeyi önerir: Windows'ta `%APPDATA%\dev.verdict.desktop\browsers`, Linux'ta `~/.local/share/dev.verdict.desktop/browsers`. İndirme yalnızca **Download Chromium** düğmesine tıkladığınızda başlar, ilerlemesini gösterir, iptal edilip yeniden denenebilir ve yarım kalmış hiçbir dosya kullanılmaz. `PLAYWRIGHT_BROWSERS_PATH` tanımlıysa Verdict oradaki tarayıcıyı olduğu gibi kullanır ve o klasöre hiçbir zaman indirme yapmaz. Verdict, Playwright'ın tarayıcı CDN'ine yalnızca bu indirme için bağlanır ([SPEC §1.2](docs/SPEC.md#12-first-run-provisioning), [§11.3](docs/SPEC.md#113-outbound-connections)).
+- **Dil modeli, isteğe bağlı.** Yerel bir sunucu (Ollama veya LM Studio, llama.cpp, vLLM gibi OpenAI uyumlu bir sunucu) ya da onay verdikten sonra kendi API anahtarınızla bir bulut sağlayıcı. Model yoksa Verdict deterministik, LLM kullanmayan akışıyla çalışır.
+
 ## Özellikler
 
-0. ile 6. Aşamalar tamamlandı; kurulum paketleri ve ilk çalıştırma hazırlığının hangi aşamada geleceğini [yol haritası](#project-status) gösterir.
+0. ile 6. Aşamalar tamamlandı; 7. Aşama (kurulum paketleri, ilk çalıştırma hazırlığı, Verdict'in kendi uçtan uca testleri ve demo) sürüyor, bkz. [yol haritası](#project-status).
 
 - **Yönetilen başlatma ve attach modu.** Verdict, JavaScript ve TypeScript projelerini (`npm`, `pnpm`, `yarn`, `bun`; çok servisli workspace'ler dâhil) algılar, başlatma planını gösterir ve tüm servisleri başlatır. Yerel URL'de zaten çalışan, teknoloji yığınından bağımsız her uygulama attach modunda test edilebilir.
 - **Deterministik keşif.** Framework, paket yöneticisi ve geliştirme komutu algılama; rota çıkarımı (Next.js, React Router, Express, Fastify, NestJS, Vue Router); sayfa hataları, konsol hataları, HTTP hataları, axe sonuçları ve Web Vitals toplayan aynı origin'le sınırlı tarayıcı; keşfedilen her sayfa için bir temel test.
@@ -46,6 +67,12 @@
 - **Güvenlik tarayıcısı.** Sabit kodlanmış sırlar, eval / new Function, SQL metin birleştirme, sabit olmayan girdiyle child_process, dangerouslySetInnerHTML, kimlik bilgileriyle CORS `*` ve taranan sayfalardaki eksik güvenlik başlıkları için deterministik SAST uygular; güveni 0,8'in altındaki bulgular, çağrı hakkı kaldıkça analiz modeli tarafından denetlenir; doğrulanmamış yüksek güvenli bulgular güvenlik puanını kısmi yapar; eşleşen sır değerleri saklanmadan veya gönderilmeden önce maskelenir.
 - **İsteğe bağlı bağımlılık denetimi.** Varsayılan olarak kapalıdır; proje ve tam kayıt deposu origin'i başına izin gerekir. Onay, kayıt deposunu ve kilit dosyasındaki bağımlılık adları ile sürümlerinin gönderileceğini belirtir. Güvenilen bir workspace'te ortam değişkenleri ayıklanmış şekilde sabit `<pm> audit --json` komutu çalıştırılır. Onay yoksa çalıştırılmadığı bildirilir ve puanı düşürmez; bkz. [ADR-0007](docs/adr/0007-dependency-audit-consent.md).
 - **Üç arayüz, tek engine.** Masaüstü uygulaması, pipeline'lar için CLI (`verdict run --json`, çıkış kodları) ve MCP sunucusu (`verdict mcp`); hepsi `@verdict/core` üzerinden aynı `packages/cli` giriş noktasını kullanır.
+
+## Güven, onay ve paylaşım
+
+- **Uygulama içi hesap yok; sınır işletim sistemi kullanıcısıdır.** Verdict tek kullanıcılı bir masaüstü aracıdır: oturum açma, rol veya ekip yoktur. İşletim sistemi hesabınızı kullanabilen herkes Verdict'i ve verilerini açabilir; bu verileri koruyan şey o hesap (ve disk şifrelemesi) olur. Çok kullanıcılı ve sunucu modları kapsam dışıdır ([ADR-0009](docs/adr/0009-os-user-is-the-boundary.md)).
+- **Güven ve onay geçmişi.** Her karar bir geçmişe eklenir: workspace güveninin verilmesi veya geri alınması, bulut sağlayıcı onayı, bağımlılık denetimi onayı, MCP elicitation onayları ve sonda yetkilendirmeleri; her biri zamanı, kararı ve hedef klasör ya da origin ile birlikte. Kayıtlar hiçbir zaman API anahtarı, kimlik bilgisi, betik içeriği veya prompt içermez. Geçmiş yalnızca eklemeyle büyür (veritabanı güncelleme ve silmeyi reddeder; bir çalıştırmayı silmek kayıtlarını silmez) ve **Settings › Trust and consent** altında, en yenisi üstte ve türe göre süzülebilir şekilde salt okunur gösterilir. CLI ve MCP sunucusu üzerinden verilen kararlar da kaydedilir. Geçmiş bir kayıttır, yetki kaynağı değildir: izinler yine kendi depolarından okunur ([SPEC §4.9](docs/SPEC.md#49-trust-and-consent-history)).
+- **Rapor paylaşımı.** Bir çalıştırmada ya da History'deki satırında **Share** seçildiğinde, Verdict kullanmayan kişiler için salt okunur ve hassas bilgilerden arındırılmış bir raporla yeni bir `verdict-report-<runId>` klasörü yazılır: betik ve dış kaynak içermeyen, kendi içinde bütün statik bir sayfa olan `report.html` ve aynı verileri taşıyan `report.json`. İlk paylaşımda hedef klasör sorulur ve hatırlanır. Paylaşılan rapor hiçbir zaman ham günlükler, stderr, konsol çıktısı, HTTP alışverişleri, ekran görüntüleri, ARIA anlık görüntüleri veya başka kanıt dosyaları içermez; yerel mutlak yollar, API anahtarları ve test kimlik bilgileri de raporda yer almaz. Komut satırından: `verdict export --latest --share --out <klasör>`; klasör önceden var olmalı ve mutlak yolla verilmelidir ([SPEC §9.8](docs/SPEC.md#98-report-sharing)).
 
 ## Mimari
 
@@ -76,7 +103,7 @@ Süreç diyagramı, shell güvenliği, politika katmanı, süreç yönetimi ve g
 
 ## Tasarım önizlemesi
 
-Bunlar planlanan arayüzün tasarım taslaklarıdır; uygulama yayımlandığında gerçek ekran görüntüleriyle değiştirilecekler. Arkalarındaki tasarım sistemi [docs/DESIGN.md](docs/DESIGN.md) içindedir.
+Bunlar arayüzün tasarım taslaklarıdır; yerlerini uygulamanın gerçek ekran görüntüleri alacak. Arkalarındaki tasarım sistemi [docs/DESIGN.md](docs/DESIGN.md) içindedir.
 
 ### Kontrol paneli
 
@@ -194,7 +221,7 @@ Sağlık paneli sonda kapsamını bildirir ve güvenlik denetimi tamamlanmadığ
 
 ## Hızlı başlangıç
 
-Verdict sürüm öncesi aşamadadır: henüz kurulum paketi yok (7. Aşama). Aşağıdaki adımlar workspace'i derler ve kalite kapılarını çalıştırır; CLI derleme çıktısından çalışır ([Komut satırı](#komut-satırı)).
+Verdict sürüm öncesi aşamadadır: kurulum paketleri etiketlenen sürümler için derlenir ([Kurulum](#kurulum)). Aşağıdaki adımlar workspace'i kaynaktan derler ve kalite kapılarını çalıştırır; CLI derleme çıktısından çalışır ([Komut satırı](#komut-satırı)).
 
 **Gereksinimler:**
 
@@ -230,6 +257,17 @@ echo '{"jsonrpc":"2.0","id":1,"method":"engine.ping","params":{"message":"hello"
 ```
 
 `node packages/cli/dist/main.js --version` engine sürümünü yazdırır. `node packages/cli/dist/main.js db check --data-dir <dir>` ise `<dir>` içindeki veritabanını açıp migration'ları uygular ve tablolarını JSON olarak yazdırır.
+
+## Kaynaktan derleme
+
+Kurulum paketleri, normal derlemenin üzerine Tauri bundler ile üretilir. [Hızlı başlangıç](#hızlı-başlangıç) bölümündeki gereksinimler geçerlidir; ilk hazırlık için ağ erişimi gerekir:
+
+```sh
+pnpm bundle                       # derle, sabitlenmiş Node'u ve engine'i hazırla, bu işletim sistemi için paketle
+pnpm bundle:smoke target/release  # paketlenmiş düzeni uçtan uca denetle
+```
+
+`pnpm bundle`, [`.node-version`](.node-version) içinde sabitlenmiş resmi Node ikili dosyasını indirir, SHA-256 değerini doğrular, onu engine ve engine'in üretim bağımlılıklarıyla birlikte uygulamanın yanına yerleştirir ve `tauri build` çalıştırır: NSIS kurulum programı Windows'ta `target/release/bundle/nsis/`, AppImage Linux'ta `target/release/bundle/appimage/` altında oluşur. `pnpm bundle:smoke <klasör>` bir kurulum klasörü, açılmış bir AppImage (`squashfs-root`) veya `target/release` kabul eder. Paketteki engine'i `PATH` üzerindeki her `node` ve `verdict` kaldırılmış olarak başlatır, yönetilen başlatmanın `node_missing` ile reddedildiğini denetler ve yerel bir fixture'a karşı Hızlı bir attach çalıştırması yapar. Bunun için sabitlenmiş Playwright Chromium gerekir (`pnpm --filter @verdict/core exec playwright install chromium` ya da `PLAYWRIGHT_BROWSERS_PATH`). CI ikisini de Windows'ta ve Ubuntu 22.04'te çalıştırır, NSIS paketini sessiz kipte kurar ve release derlemesinin WebView2 hata ayıklama portu açmadığını da denetler.
 
 ## Komut satırı
 
@@ -281,6 +319,17 @@ Bunlar şartnamedeki tasarım taahhütleridir; her birini uygulayan aşamada, bu
 - **Gizli bilgiler:** API anahtarları ve test kimlik bilgileri yalnızca OS keyring'de (Windows Credential Manager, Linux Secret Service) tutulur; daha zayıf bir depolama yerine yalnızca oturum boyunca geçerli yedek kullanılır. Anahtarlar girildikleri origin'e bağlanır.
 - **Dış bağlantılar:** test edilen uygulamanın yanı sıra Verdict yalnızca model sağlayıcısına, tek seferlik tarayıcı indirmesine ve ayrıca etkinleştirme izni verildikten sonra bağımlılık denetimi için paket kayıt deposuna bağlanır ([SPEC §11.3](docs/SPEC.md#113-outbound-connections)).
 
+## Değerlendirme
+
+[`eval/results`](eval/results) içindeki en son sonuçlar **7 Aralık 2026**'da `pnpm eval:smoke` ile kaydedildi: her fixture için LLM kullanmayan bir Hızlı yönetilen çalıştırma, referans donanım değil bir geliştirme makinesi üzerinde. Düzenek, çalıştırmanın olay akışını her fixture'ın `bugs.json` dosyasıyla karşılaştırarak puanlar ([eval/README.md](eval/README.md)).
+
+| Fixture | Yerleştirilen hata | Bulunan | Kaçırılan | Yanlış pozitif | Çalıştırma süresi | İlk teşhis olayı |
+|---|---|---|---|---|---|---|
+| [`next-app`](fixtures/README.md#next-app) | 4 | 4 | 0 | 0 | 29,9 sn | 35 ms |
+| [`vite-express`](fixtures/README.md#vite-express) | 5 | 5 | 0 | 0 | 12,8 sn | 32 ms |
+
+**Senaryolar.** LLM gerektirmeyen her senaryo, 3. ile 6. Aşamaların her biri birleştirilirken yapılan son tam çalıştırmasında geçti: `catalog-econnrefused`, `server-location`, `history-diff`, `flaky`, `heal-a`, `heal-b`, `openapi`, `openapi-attach`, `visual`, `exit-codes`, `scanner`, `scanner-quick`, `probe`, `probe-hardened` ve `probe-attach`. Model gerektiren senaryolar (`llm-detection`, `standard-adaptive`) bir model sağlayıcı bulunmadığı için henüz çalıştırılmadı; o zamana kadar LLM davranışı kayıtlı yanıtlarla çalışan testlerle kapsanıyor.
+
 ## Proje durumu
 
 | Aşama | Kapsam | Durum |
@@ -292,13 +341,13 @@ Bunlar şartnamedeki tasarım taahhütleridir; her birini uygulayan aşamada, bu
 | 4 | Uyarlamalı turlarla Standard modu, spec'i `.spec.ts` dosyasına aktarma, OpenAPI temel testleri, görsel regresyon, MCP sunucusu | Tamamlandı |
 | 5 | Statik güvenlik tarayıcısı ve isteğe bağlı bağımlılık denetimi | Tamamlandı |
 | 6 | Etkin güvenlik sondaları, yalnızca loopback | Tamamlandı |
-| 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri, ilk çalıştırma hazırlığı, demo | Planlandı |
+| 7 | Verdict'in kendi uçtan uca testleri, Windows ve Linux kurulum paketleri, ilk çalıştırma hazırlığı, demo | Sürüyor |
 
-0. ile 6. Aşamalar birleştirildi: workspace ve CI, engine sözleşmesi ve sidecar, keşif, başlatma ve attach, tarayıcı ve temel testler, model sağlayıcıları, hata analizi ve regresyon belleği, Standard modu, OpenAPI temel testleri, görsel regresyon, dışa aktarma, MCP sunucusu, statik güvenlik tarayıcısı, isteğe bağlı bağımlılık denetimi ve Deep modunda loopback güvenlik sondaları. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Ölçülen çalışma süreleri ve algılama oranları, 1. ve 3. Aşamalar tamamlandığında değerlendirme düzeneğinden yayımlanacak.
+0. ile 6. Aşamalar birleştirildi: workspace ve CI, engine sözleşmesi ve sidecar, keşif, başlatma ve attach, tarayıcı ve temel testler, model sağlayıcıları, hata analizi ve regresyon belleği, Standard modu, OpenAPI temel testleri, görsel regresyon, dışa aktarma, MCP sunucusu, statik güvenlik tarayıcısı, isteğe bağlı bağımlılık denetimi ve Deep modunda loopback güvenlik sondaları. 7. Aşama sürüyor: Windows (NSIS) ve Linux (AppImage) kurulum paketleri, ilk çalıştırma hazırlığı, güven ve onay geçmişi, rapor paylaşımı, Verdict'in kendi uçtan uca testleri ve demo kaydı. Her aşamanın kabul ölçütleri [docs/PHASES.md](docs/PHASES.md) içinde, güncel durum ise [docs/STATUS.md](docs/STATUS.md) içinde izleniyor. Değerlendirme düzeneğinin ölçtüğü çalışma süreleri ve algılama oranları [Değerlendirme](#değerlendirme) bölümündedir.
 
 ### Bilinen sınırlamalar
 
-- **Henüz kurulum paketi yok:** CLI'ı veya masaüstü uygulamasını kaynaktan derlenmiş hâliyle çalıştırın; kurulum paketleri ve ilk çalıştırma hazırlığı 7. Aşamada gelecek.
+- **Kurulum paketleri imzasız ve sürüm öncesi:** Windows kurulum programı henüz kod imzalı olmadığı için SmartScreen çalıştırmadan önce uyarır; bir sürüm yayımlanana kadar paketler taslak sürümlerden gelir ([Kurulum](#kurulum)).
 - **Sandbox değildir:** yönetilen başlatma, projenin script'lerini ve bağımlılıklarını terminal gibi sizin yetkilerinizle çalıştırır. Politikalar Verdict'in yaptıklarını sınırlar, uygulamanızın yaptıklarını değil ([SPEC §1.1](docs/SPEC.md#11-scope)).
 - **Redaction en iyi çabadır:** herhangi bir şey saklanmadan veya gönderilmeden önce gizli bilgiler kalıplara ve bilinen değerlere göre maskelenir. Ancak görüntülerdeki metin güvenilir biçimde arındırılamaz ve hiçbir kalıp kümesi her şeyi yakalayamaz ([SPEC §11.1](docs/SPEC.md#111-redaction)).
 - **Süreçleri kapsamanın açıkları var:** iki adet 500 ms örnekleme arasında ayrılan bir alt süreç engine tarafından kaçırılabilir; Linux'ta sidecar'ın süreç grubundan ayrılan süreçler sidecar veya shell çöktüğünde çalışmayı sürdürebilir. Sahip olunan bir cgroup ve CLI için Job Object yardımcısı sonraki işler arasındadır ([ADR-0004](docs/adr/0004-process-supervision.md)).
@@ -332,7 +381,7 @@ Tohumlanmış hatalar içeren demo uygulamalarından oluşan `fixtures/` ve değ
 |---|---|
 | [docs/SPEC.md](docs/SPEC.md) | Ürün ve teknik şartname: hız bütçesi, mimari, shell güvenliği, politika katmanı, güven modeli, TestSpec DSL, veri modeli, sağlık puanı, hata analizi, arayüz, güvenlik ve gizlilik |
 | [docs/PHASES.md](docs/PHASES.md) | 0'dan 7'ye kadar aşamaların kapsamı ve kabul ölçütleri, çalışma anlaşması ve tamamlanma tanımı |
-| [docs/adr/](docs/adr/) | Mimari karar kayıtları: [0001](docs/adr/0001-monorepo-core-package.md) shell'den bağımsız core içeren monorepo, [0002](docs/adr/0002-sqlite-driver-abi.md) SQLite sürücüsü, [0003](docs/adr/0003-testspec-dsl.md) TestSpec DSL, [0004](docs/adr/0004-process-supervision.md) süreç gözetimi, [0005](docs/adr/0005-tauri-shell-node-sidecar.md) Node sidecar kullanan Tauri shell |
+| [docs/adr/](docs/adr/) | Mimari karar kayıtları: [0001](docs/adr/0001-monorepo-core-package.md) shell'den bağımsız core içeren monorepo, [0002](docs/adr/0002-sqlite-driver-abi.md) SQLite sürücüsü, [0003](docs/adr/0003-testspec-dsl.md) TestSpec DSL, [0004](docs/adr/0004-process-supervision.md) süreç gözetimi, [0005](docs/adr/0005-tauri-shell-node-sidecar.md) Node sidecar kullanan Tauri shell, [0006](docs/adr/0006-openapi-approval-and-origin-binding.md) OpenAPI işlem onayı ve origin bağlama, [0007](docs/adr/0007-dependency-audit-consent.md) bağımlılık denetimi onayı, [0008](docs/adr/0008-active-security-probes.md) etkin güvenlik sondaları, [0009](docs/adr/0009-os-user-is-the-boundary.md) uygulama içi hesap yok, sınır işletim sistemi kullanıcısı |
 | [docs/DESIGN.md](docs/DESIGN.md) | Arayüz tasarım referansı: token'lar, Tailwind tema eşlemesi, bileşenler, ekran düzenleri |
 | [docs/STATUS.md](docs/STATUS.md) | Güncel aşama, açık pull request, son CI sonucu, sıradaki adım |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Dallar ve commit'ler, pull request öncesi kalite kapıları, oluşturulan dosyalar |

@@ -20,6 +20,7 @@ const journal = JSON.parse(
 const EXPECTED_TABLES = [
   'ai_runs',
   'calibration',
+  'consent_history',
   'evidence',
   'findings',
   'locator_fingerprints',
@@ -38,6 +39,9 @@ const EXPECTED_TABLES = [
 ];
 
 const EXPECTED_TRIGGERS = [
+  'consent_history_no_delete',
+  'consent_history_no_replace',
+  'consent_history_no_update',
   'locator_fingerprints_immutable',
   'locator_fingerprints_no_replace',
   'locator_fingerprints_retained',
@@ -346,8 +350,13 @@ describe('DatabaseService', () => {
         .all()
         .map((row) => (row as { name: string }).name);
       expect(triggers).toEqual(EXPECTED_TRIGGERS);
-      // The history guards that read `runs` are recreated word for word.
-      expect(triggerStatements(sqlite)).toEqual(triggerSql);
+      // The history guards that read `runs` are recreated word for word (later migrations only
+      // add their own triggers).
+      expect(
+        triggerStatements(sqlite).filter(
+          (statement) => !(statement as { name: string }).name.startsWith('consent_history_'),
+        ),
+      ).toEqual(triggerSql);
       expect(sqlite.pragma('foreign_key_check')).toEqual([]);
       expect(sqlite.pragma('integrity_check', { simple: true })).toBe('ok');
       // Child tables still reference the rebuilt table: orphans are refused, deletes cascade.

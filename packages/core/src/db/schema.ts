@@ -19,11 +19,14 @@ import {
 import {
   AiRunPurposeValues,
   AxeStatusValues,
+  ConsentDecisionSchema,
+  ConsentHistoryKindSchema,
   EvidenceKindValues,
   EvidenceOwnerKindValues,
   FindingCategoryValues,
   FindingSourceValues,
   FindingVerificationValues,
+  McpApprovalActionSchema,
   PatchStatusValues,
   RunEventTypeValues,
   RunModeValues,
@@ -38,6 +41,17 @@ import {
 } from '@verdict/shared';
 
 /** `column IN ('a', 'b', ...)`; the values come from the shared enums, never from input. */
+/** Narrows a Zod 4 enum's `options` array to the non-empty tuple Drizzle's `enum` expects. */
+function enumTuple<T extends string>(values: readonly T[]): [T, ...T[]] {
+  const [first, ...rest] = values;
+  if (first === undefined) throw new Error('enum column needs at least one value');
+  return [first, ...rest];
+}
+
+const ConsentHistoryKindValues = enumTuple(ConsentHistoryKindSchema.options);
+const ConsentDecisionValues = enumTuple(ConsentDecisionSchema.options);
+const McpApprovalActionValues = enumTuple(McpApprovalActionSchema.options);
+
 function oneOf(column: AnySQLiteColumn, values: readonly string[]): SQL {
   const list = values.map((value) => `'${value.replaceAll("'", "''")}'`).join(', ');
   return sql`${column} in (${sql.raw(list)})`;
@@ -69,6 +83,28 @@ export const workspaceTrust = sqliteTable(
     revokedAt: integer('revoked_at'),
   },
   (t) => [index('workspace_trust_path_idx').on(t.canonicalPath)],
+);
+
+export const consentHistory = sqliteTable(
+  'consent_history',
+  {
+    id: text('id').primaryKey(),
+    at: integer('at').notNull(),
+    kind: text('kind', { enum: ConsentHistoryKindValues }).notNull(),
+    decision: text('decision', { enum: ConsentDecisionValues }).notNull(),
+    path: text('path'),
+    origin: text('origin'),
+    action: text('action', { enum: McpApprovalActionValues }),
+    // Retain the decision when its run is removed.
+    runId: text('run_id'),
+  },
+  (t) => [
+    index('consent_history_at_id_idx').on(t.at, t.id),
+    index('consent_history_kind_at_id_idx').on(t.kind, t.at, t.id),
+    check('consent_history_kind_check', oneOf(t.kind, ConsentHistoryKindValues)),
+    check('consent_history_decision_check', oneOf(t.decision, ConsentDecisionValues)),
+    check('consent_history_action_check', oneOf(t.action, McpApprovalActionValues)),
+  ],
 );
 
 export const runs = sqliteTable(

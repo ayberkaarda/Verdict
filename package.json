@@ -24,7 +24,10 @@
     "eval": "tsc -b eval && node eval/dist/main.js",
     "eval:smoke": "tsc -b eval && node eval/dist/main.js --smoke",
     "probe:providers": "tsc -b scripts/probe-providers && node scripts/probe-providers/dist/main.js",
-    "gen:check": "node --experimental-strip-types packages/shared/scripts/gen-engine-methods.ts --check"
+    "gen:check": "node --experimental-strip-types packages/shared/scripts/gen-engine-methods.ts --check",
+    "bundle": "tsc -b && node scripts/package/bundle.mjs",
+    "bundle:stage": "node scripts/package/stage.mjs",
+    "bundle:smoke": "node scripts/package/smoke.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

@@ -123,12 +123,26 @@ export class WebDriverDriver implements PageDriver {
     private readonly session: string,
   ) {}
 
-  static async connect(endpoint: string, application: string): Promise<WebDriverDriver> {
-    const created = await WebDriverDriver.request(endpoint, 'POST', '/session', {
-      capabilities: {
-        alwaysMatch: { browserName: 'wry', 'tauri:options': { application } },
+  /**
+   * Opens a session on the app. Bounded, so a driver that never reaches the app fails the start
+   * with its output instead of running into the hook timeout.
+   */
+  static async connect(
+    endpoint: string,
+    application: string,
+    timeoutMs = 90_000,
+  ): Promise<WebDriverDriver> {
+    const created = await WebDriverDriver.request(
+      endpoint,
+      'POST',
+      '/session',
+      {
+        capabilities: {
+          alwaysMatch: { browserName: 'wry', 'tauri:options': { application } },
+        },
       },
-    });
+      AbortSignal.timeout(timeoutMs),
+    );
     const value = created.value as { sessionId?: string };
     if (value.sessionId === undefined) {
       throw new Error(`no WebDriver session: ${JSON.stringify(created.value)}`);
@@ -141,11 +155,13 @@ export class WebDriverDriver implements PageDriver {
     method: string,
     path: string,
     body?: unknown,
+    signal?: AbortSignal,
   ): Promise<WebDriverResponse> {
     const response = await fetch(`${endpoint}${path}`, {
       method,
       headers: { 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(signal === undefined ? {} : { signal }),
     });
     const json = (await response.json()) as WebDriverResponse;
     if (!response.ok) {

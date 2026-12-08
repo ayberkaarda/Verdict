@@ -15,7 +15,7 @@ English | [Türkçe](README.tr.md)
 
 </div>
 
-> **Pre-release.** Phases 0 to 4 are implemented: `verdict run`, `verdict export` and `verdict mcp` work end to end and the desktop app runs. Installers come in Phase 7, and the screenshots are still design mockups. See [Project status](#project-status).
+> **Pre-release.** Phases 0 to 6 are implemented and Phase 7 is in progress: `verdict run`, `verdict export` and `verdict mcp` work end to end, the desktop app runs, and Windows and Linux installers are built for tagged releases ([Install](#install)). The screenshots below are still design mockups; real screenshots follow. See [Project status](#project-status).
 
 **Worth a look:**
 
@@ -26,9 +26,30 @@ English | [Türkçe](README.tr.md)
 - **Cloud models only with consent, always redacted.** The default model runs locally. A cloud provider receives no request of any kind, not even a model listing, before a consent bound to its exact origin; API keys live only in the OS keyring and are sent only to the origin they were entered for. Every payload, event and log line passes a redactor first, which the documentation calls defence in depth, not a guarantee ([SPEC §4.8](docs/SPEC.md#48-trust-model), [§11.1](docs/SPEC.md#111-redaction)).
 - **Evidence-backed findings, checked by a deterministic critic.** Every observation in a model's finding must cite evidence present in the failure bundle; files are verified through `PathPolicy`, a suggested patch is applied in memory against the verified files, and confidence is cut when checks fail, all without another model call ([SPEC §8.4](docs/SPEC.md#84-llm-finding-schema), [§8.5](docs/SPEC.md#85-findingcritic-deterministic-verification)).
 
+## Demo
+
+<img src="docs/images/demo/quick-run.webp" alt="Recording of a Quick run in the Verdict desktop app against a fixture with seeded defects: the run starts, phases, tests and findings stream in, and the report opens" width="900">
+
+The recording is produced headlessly by Verdict's own end-to-end suite against one of the [fixtures](fixtures/README.md), so it shows the real app, not a mockup.
+
+## Install
+
+Installers are built by the `Release` workflow when a version tag `vX.Y.Z` is pushed and are attached to a **draft** release; once the draft is published they appear on the [Releases page](https://github.com/ayberkaarda/Verdict/releases). Pull requests build the same bundles as workflow artifacts only. Both packages install for the current user: no administrator rights are needed.
+
+**Windows 10 or 11 (x64), NSIS installer.** Download `Verdict_<version>_x64-setup.exe` and run it. It installs per user under `%LOCALAPPDATA%`, with a Start menu entry and an uninstaller, and fetches the Microsoft WebView2 runtime if it is missing (Windows 11 already has it). The installer is **not code-signed** yet, so Microsoft Defender SmartScreen may show "Windows protected your PC": choose **More info**, then **Run anyway**. Do this only for a file downloaded from this repository's Releases page.
+
+**Linux (x64), AppImage.** Download `Verdict_<version>_amd64.AppImage`, make it executable (`chmod +x Verdict_*.AppImage`) and run it. The baseline is Ubuntu 22.04 or later (the AppImage is built on 22.04); the app uses WebKitGTK 4.1. Nothing is installed system-wide.
+
+### Host prerequisites
+
+- **Nothing for the app itself.** The engine runs on a Node runtime bundled with the app, so attach mode works on a computer without Node.js.
+- **Managed launch** (Verdict starts your project) needs Node.js LTS and the project's package manager (`npm`, `pnpm`, `yarn` or `bun`) on `PATH`, installed outside the project folder. A project-local `node_modules/.bin` and the Node bundled with Verdict are never used. Without Node.js, a managed run is refused with a message that names what is missing and how to install it, and attach mode stays available: start your app yourself and give Verdict its local URL.
+- **Browser, first run.** The app does not ship a browser. On first run it offers to download the browser that matches its pinned Playwright version, Playwright's Chromium headless shell (about 300 MB on disk once unpacked), into its app data folder: `%APPDATA%\dev.verdict.desktop\browsers` on Windows, `~/.local/share/dev.verdict.desktop/browsers` on Linux. The download starts only when you click **Download Chromium**, shows progress, can be cancelled and retried, and nothing partial is ever used. If `PLAYWRIGHT_BROWSERS_PATH` is set, Verdict uses the browser found there as is and never downloads into it. This download is the only time Verdict contacts Playwright's browser CDN ([SPEC §1.2](docs/SPEC.md#12-first-run-provisioning), [§11.3](docs/SPEC.md#113-outbound-connections)).
+- **Language model, optional.** A local server (Ollama, or an OpenAI-compatible server such as LM Studio, llama.cpp or vLLM) or, after consent, a cloud provider with your own API key. Without one, Verdict runs its deterministic, LLM-free pipeline.
+
 ## Features
 
-Phases 0 to 6 are implemented; the [roadmap](#project-status) shows that installers and first-run provisioning remain.
+Phases 0 to 6 are implemented; Phase 7 (installers, first-run provisioning, Verdict's own end-to-end tests and the demo) is in progress, see the [roadmap](#project-status).
 
 - **Managed launch and attach mode.** Verdict detects JavaScript and TypeScript projects (`npm`, `pnpm`, `yarn`, `bun`, including multi-service workspaces), shows the launch plan and starts every service. Any app already running on a local URL, whatever its stack, can be tested in attach mode.
 - **Deterministic discovery.** Framework, package manager and dev command detection, route extraction (Next.js, React Router, Express, Fastify, NestJS, Vue Router), a same-origin crawler with page errors, console errors, HTTP errors, axe results and Web Vitals, and one smoke test per discovered page.
@@ -46,6 +67,12 @@ Phases 0 to 6 are implemented; the [roadmap](#project-status) shows that install
 - **Security scanner.** Deterministic SAST for hardcoded secrets, eval / new Function, SQL string concatenation, child_process with non-literal input, dangerouslySetInnerHTML, CORS `*` with credentials, plus missing security headers on crawled pages; findings below 0.8 confidence are checked by the analyzer model while calls remain, unverified high findings mark the security score as partial; matched secret values are redacted before anything is stored or sent.
 - **Dependency audit, opt-in.** Off by default; per project and exact registry origin; the consent names the registry and that the dependency names and versions from the lockfile are sent; runs the fixed `<pm> audit --json` in a trusted workspace with a stripped environment; without consent it is reported as not run and never lowers the score; see [ADR-0007](docs/adr/0007-dependency-audit-consent.md).
 - **Three front ends, one engine.** The desktop app, a CLI for pipelines (`verdict run --json`, exit codes) and an MCP server (`verdict mcp`), all running the same `packages/cli` entry point over `@verdict/core`.
+
+## Trust, consent and sharing
+
+- **No in-app accounts; the OS user is the boundary.** Verdict is a single-user desktop tool with no sign-in, roles or teams. Whoever can use your operating-system account can open Verdict and its data, so that account (and disk encryption) is what protects them. Multi-user and server modes are out of scope ([ADR-0009](docs/adr/0009-os-user-is-the-boundary.md)).
+- **Trust and consent history.** Every decision is appended to a history: workspace trust granted or revoked, cloud provider consent, dependency audit consent, MCP elicitation approvals and probe authorisations, each with its time, decision and target folder or origin. Entries never contain an API key, a credential, a script body or a prompt. The history is append-only (the database refuses updates and deletes, and deleting a run keeps its entries) and is shown read-only under **Settings › Trust and consent**, newest first and filterable by kind. Decisions made through the CLI and the MCP server are recorded too. It is a record, not a source of authority: grants are still read from their own stores ([SPEC §4.9](docs/SPEC.md#49-trust-and-consent-history)).
+- **Report sharing.** **Share** on a run, or on its row in History, writes a new folder `verdict-report-<runId>` with a read-only redacted report for people who do not use Verdict: `report.html`, a self-contained static page with no script and no external resource, and `report.json` with the same data. The first share asks for a destination folder and remembers it. A shared report never contains raw logs, stderr, console output, HTTP exchanges, screenshots, ARIA snapshots or other evidence files, nor local absolute paths, API keys or test credentials. From the command line: `verdict export --latest --share --out <folder>`, where the folder already exists and is given as an absolute path ([SPEC §9.8](docs/SPEC.md#98-report-sharing)).
 
 ## Architecture
 
@@ -76,7 +103,7 @@ The process diagram, shell security, policy layer, process handling and trust mo
 
 ## Design preview
 
-These are design mockups of the planned interface; they will be replaced by real screenshots when the app ships. The design system behind them is in [docs/DESIGN.md](docs/DESIGN.md).
+These are design mockups of the interface; real screenshots of the app will follow and replace them. The design system behind them is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ### Dashboard
 
@@ -194,7 +221,7 @@ The health panel reports probe coverage and marks an incomplete security result 
 
 ## Quick start
 
-Verdict is pre-release: there are no installers yet (Phase 7). The steps below build the workspace and run the gates; the CLI works from the build output (see [Command line](#command-line)).
+Verdict is pre-release: installers are built for tagged releases ([Install](#install)). The steps below build the workspace from source and run the gates; the CLI works from the build output (see [Command line](#command-line)).
 
 **Requirements:**
 
@@ -230,6 +257,17 @@ echo '{"jsonrpc":"2.0","id":1,"method":"engine.ping","params":{"message":"hello"
 ```
 
 `node packages/cli/dist/main.js --version` prints the engine version, and `node packages/cli/dist/main.js db check --data-dir <dir>` opens and migrates a database in `<dir>` and prints its tables as JSON.
+
+## Building from source
+
+The installers are built with the Tauri bundler on top of the normal build, with the requirements of [Quick start](#quick-start) and network access for the first staging:
+
+```sh
+pnpm bundle                       # compile, stage the pinned Node and the engine, bundle for this OS
+pnpm bundle:smoke target/release  # check the packaged layout end to end
+```
+
+`pnpm bundle` downloads the official Node binary pinned in [`.node-version`](.node-version), verifies its SHA-256, stages it next to the app with the engine and its production dependencies, and runs `tauri build`: the NSIS installer lands in `target/release/bundle/nsis/` on Windows, the AppImage in `target/release/bundle/appimage/` on Linux. `pnpm bundle:smoke <dir>` accepts an install folder, an extracted AppImage (`squashfs-root`) or `target/release`. It starts the bundled engine with every `node` and `verdict` removed from `PATH`, checks that a managed launch is refused with `node_missing`, and runs a Quick attach run against a loopback fixture. It needs the pinned Playwright Chromium (`pnpm --filter @verdict/core exec playwright install chromium`, or `PLAYWRIGHT_BROWSERS_PATH`). CI runs both on Windows and Ubuntu 22.04, installs the NSIS package silently, and also checks that the release build opens no WebView2 debugging port.
 
 ## Command line
 
@@ -281,6 +319,17 @@ These are design commitments from the specification; the phase that implements e
 - **Secrets:** API keys and test credentials only in the OS keyring (Windows Credential Manager, Linux Secret Service), with a session-only fallback instead of a weaker store; keys bound to the origin they were entered for.
 - **Outbound connections:** besides the app under test, Verdict itself contacts only the model provider, the one-time browser download and, after a separate opt-in, the package registry for a dependency audit ([SPEC §11.3](docs/SPEC.md#113-outbound-connections)).
 
+## Evaluation
+
+Latest numbers from [`eval/results`](eval/results), recorded on **2026-12-07** with `pnpm eval:smoke`: a Quick managed run per fixture, LLM-free, on a development machine (not reference hardware). The harness scores the run's event stream against each fixture's `bugs.json` ([eval/README.md](eval/README.md)).
+
+| Fixture | Seeded defects | Found | Missed | False positives | Run time | First diagnostic event |
+|---|---|---|---|---|---|---|
+| [`next-app`](fixtures/README.md#next-app) | 4 | 4 | 0 | 0 | 29.9 s | 35 ms |
+| [`vite-express`](fixtures/README.md#vite-express) | 5 | 5 | 0 | 0 | 12.8 s | 32 ms |
+
+**Scenarios.** Every LLM-free scenario passed at its last full run, recorded when each of Phases 3 to 6 was merged: `catalog-econnrefused`, `server-location`, `history-diff`, `flaky`, `heal-a`, `heal-b`, `openapi`, `openapi-attach`, `visual`, `exit-codes`, `scanner`, `scanner-quick`, `probe`, `probe-hardened` and `probe-attach`. The scenarios that need a model (`llm-detection`, `standard-adaptive`) have not been run yet because no model provider was available; LLM behaviour is covered by recorded-mock tests until then.
+
 ## Project status
 
 | Phase | Scope | Status |
@@ -292,13 +341,13 @@ These are design commitments from the specification; the phase that implements e
 | 4 | Standard mode with adaptive rounds, spec export to `.spec.ts`, OpenAPI smoke, visual regression, MCP server | Done |
 | 5 | Static security scanner and opt-in dependency audit | Done |
 | 6 | Active security probes, loopback only | Done |
-| 7 | Verdict's own end-to-end tests, Windows and Linux installers, first-run provisioning, demo | Planned |
+| 7 | Verdict's own end-to-end tests, Windows and Linux installers, first-run provisioning, demo | In progress |
 
-Phases 0 to 6 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export, the MCP server, the static security scanner, the opt-in dependency audit and Deep-mode loopback security probes. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates will be published from the evaluation harness once Phases 1 and 3 land.
+Phases 0 to 6 are merged: the workspace and CI, the engine contract and sidecar, discovery, launch and attach, the crawler and smoke tests, model providers, failure analysis and regression memory, Standard mode, OpenAPI smoke, visual regression, export, the MCP server, the static security scanner, the opt-in dependency audit and Deep-mode loopback security probes. Phase 7 is in progress: the Windows (NSIS) and Linux (AppImage) installers, first-run provisioning, the trust and consent history, report sharing, Verdict's own end-to-end tests and the demo recording. Each phase's acceptance criteria are in [docs/PHASES.md](docs/PHASES.md), and the current state is tracked in [docs/STATUS.md](docs/STATUS.md). Measured run times and detection rates from the evaluation harness are in [Evaluation](#evaluation).
 
 ### Known limitations
 
-- **No installers yet:** run the CLI or the desktop app from a source build; installers and first-run provisioning arrive in Phase 7.
+- **Installers are unsigned and pre-release:** the Windows installer is not code-signed yet, so SmartScreen warns before it runs, and the installers come from draft releases until a version is published ([Install](#install)).
 - **Not a sandbox:** managed launch runs the project's scripts and dependencies with your privileges, as a terminal would. The policies limit what Verdict itself does, not what your app does ([SPEC §1.1](docs/SPEC.md#11-scope)).
 - **Redaction is best effort:** secrets are masked by pattern and by known values before anything is stored or sent, but text inside images cannot be redacted reliably, and no pattern set catches everything ([SPEC §11.1](docs/SPEC.md#111-redaction)).
 - **Process containment has gaps:** a descendant that detaches between two 500 ms samples can be missed by the engine; on Linux, processes that left the sidecar's process group can survive a crash of the sidecar or the shell. An owned cgroup and a Job Object helper for the CLI are follow-ups ([ADR-0004](docs/adr/0004-process-supervision.md)).
@@ -332,7 +381,7 @@ Verdict/
 |---|---|
 | [docs/SPEC.md](docs/SPEC.md) | Product and technical specification: speed budget, architecture, shell security, policy layer, trust model, TestSpec DSL, data model, health score, failure analysis, UI, security and privacy |
 | [docs/PHASES.md](docs/PHASES.md) | Phase plan with scope and acceptance criteria for phases 0 to 7, the working agreement and the definition of done |
-| [docs/adr/](docs/adr/) | Architecture decision records: [0001](docs/adr/0001-monorepo-core-package.md) monorepo with a shell-independent core, [0002](docs/adr/0002-sqlite-driver-abi.md) SQLite driver, [0003](docs/adr/0003-testspec-dsl.md) TestSpec DSL, [0004](docs/adr/0004-process-supervision.md) process supervision, [0005](docs/adr/0005-tauri-shell-node-sidecar.md) Tauri shell with a Node sidecar |
+| [docs/adr/](docs/adr/) | Architecture decision records: [0001](docs/adr/0001-monorepo-core-package.md) monorepo with a shell-independent core, [0002](docs/adr/0002-sqlite-driver-abi.md) SQLite driver, [0003](docs/adr/0003-testspec-dsl.md) TestSpec DSL, [0004](docs/adr/0004-process-supervision.md) process supervision, [0005](docs/adr/0005-tauri-shell-node-sidecar.md) Tauri shell with a Node sidecar, [0006](docs/adr/0006-openapi-approval-and-origin-binding.md) OpenAPI operation approval and origin binding, [0007](docs/adr/0007-dependency-audit-consent.md) dependency audit consent, [0008](docs/adr/0008-active-security-probes.md) active security probes, [0009](docs/adr/0009-os-user-is-the-boundary.md) no in-app accounts, the OS user is the boundary |
 | [docs/DESIGN.md](docs/DESIGN.md) | UI design reference: tokens, Tailwind theme mapping, components, screen layouts |
 | [docs/STATUS.md](docs/STATUS.md) | Current phase, open pull request, last CI result, next step |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Branches and commits, gates before a pull request, generated files |

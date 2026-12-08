@@ -11,6 +11,7 @@
 //   (`--allow-probes <origin>`); no elicitation answer or tool argument authorises them;
 // - cloud LLM origins are allowed only by the launch configuration (`--allow-cloud-provider`);
 // - dependency audits use stored consent and launch flags (`--allow-audit-registry`).
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
   RootsListChangedNotificationSchema,
@@ -29,6 +30,7 @@ import {
   GrantScope,
   hasWorkspaceGrant,
   isPathGranted,
+  recordConsentSafely,
   resolveGrantedProjectPath,
   runDetailWithoutSource,
   type DatabaseService,
@@ -36,7 +38,7 @@ import {
   type GrantSet,
   type SessionAuditConsents,
 } from '@verdict/core';
-import type { RunEvent, RunSummary, RunTarget } from '@verdict/shared';
+import type { McpApprovalAction, RunEvent, RunSummary, RunTarget } from '@verdict/shared';
 import { auditConsentCheck } from '../audit.js';
 import { displayText } from '../display-text.js';
 import { childEnvironment, buildLlmStage, type LlmFlags } from '../llm.js';
@@ -46,6 +48,7 @@ import { clientRootFolders, effectiveGrants, type LaunchGrants } from './grants.
 type EngineRunOptions = NonNullable<EngineHandlerOptions['runs']>;
 type ConfirmationPort = NonNullable<EngineRunOptions['confirm']>;
 type ToolExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
+type ApprovalTarget = { readonly path: string } | { readonly origin: string };
 
 /** A function, so callers re-read the signal after each `await`. */
 function isAborted(signal: AbortSignal): boolean {
@@ -207,14 +210,40 @@ export async function createVerdictMcpServer(
   server.server.setNotificationHandler(RootsListChangedNotificationSchema, rootsChanged);
 
   // --- Host-mediated approval -----------------------------------------------------------------
+  // Each run's asynchronous work retains its own target and id, including overlapping runs.
+  const approvalRun = new AsyncLocalStorage<{ target: RunTarget; runId: string | null }>();
   const canElicit = (): boolean => {
     const elicitation = server.server.getClientCapabilities()?.elicitation;
     if (elicitation === undefined) return false;
     // A client that declares only URL-mode elicitation cannot show the approval form.
     return elicitation.form !== undefined || elicitation.url === undefined;
   };
-  const approve = async (message: string): Promise<boolean> => {
-    if (!canElicit()) return false;
+  /** Appends an approval decision; the answer stands whether or not the entry is written. */
+  const recordApproval = (
+    action: McpApprovalAction,
+    target: ApprovalTarget,
+    granted: boolean,
+    runId: string | null = null,
+  ): boolean => {
+    recordConsentSafely(db, {
+      ...target,
+      kind: 'mcp_approval',
+      decision: granted ? 'granted' : 'declined',
+      action,
+      runId,
+    });
+    return granted;
+  };
+  const approve = async (
+    action: McpApprovalAction,
+    target: ApprovalTarget,
+    message: string,
+    runId: string | null = null,
+  ): Promise<boolean> => {
+    // A refusal without a question (no elicitation, or it failed) is a decision too.
+    const record = (granted: boolean): boolean => recordApproval(action, target, granted, runId);
+    if (!canElicit()) return record(false);
+    let approved: boolean;
     try {
       const answer = await server.server.elicitInput({
         mode: 'form',
@@ -227,22 +256,32 @@ export async function createVerdictMcpServer(
           required: ['approve'],
         },
       });
-      return answer.action === 'accept' && answer.content?.['approve'] === true;
+      approved = answer.action === 'accept' && answer.content?.['approve'] === true;
     } catch {
-      return false;
+      return record(false);
     }
+    return record(approved);
   };
   // Highlighted scripts and the reuse of an unidentified listener during a run: the same approval
   // channel, declined without one.
   const confirm: ConfirmationPort = {
-    confirm: (request) =>
-      request.kind === 'reuse-listener'
+    confirm: (request) => {
+      const run = approvalRun.getStore();
+      const path = run?.target.projectPath;
+      return request.kind === 'reuse-listener'
         ? approve(
+            'reuse_listener',
+            path === undefined ? { origin: `http://localhost:${String(request.port)}` } : { path },
             `Port ${String(request.port)} for service "${request.service}" is held by a process Verdict cannot identify. Reuse the app on that port for this run?`,
+            run?.runId,
           )
         : approve(
+            'risky_script',
+            { path: path ?? request.cwd },
             `Script "${request.script}" in ${request.cwd} contains ${request.markers.join(', ')}:\n${request.body}\nRun it?`,
-          ),
+            run?.runId,
+          );
+    },
   };
 
   // --- Engine -------------------------------------------------------------------------------
@@ -274,6 +313,8 @@ export async function createVerdictMcpServer(
       probeOnly: allowProbes,
       signal: runsStop.signal,
       onEvent: (event, _seq, runId) => {
+        const run = approvalRun.getStore();
+        if (run !== undefined) run.runId = runId;
         if (event.type !== 'run_finished') active.add(runId);
         listeners.get(runId)?.(event);
       },
@@ -374,6 +415,7 @@ export async function createVerdictMcpServer(
       } else {
         if (projectPath === undefined) return refused('give url (attach) or projectPath (launch)');
         if (!canElicit()) {
+          recordApproval('managed_launch', { path: projectPath }, false);
           return refused(
             'managed launch needs approval in the client, and this client offers no approval channel (elicitation); attach to a running app on a granted origin instead',
           );
@@ -389,6 +431,8 @@ export async function createVerdictMcpServer(
           .map((service) => `  ${service.name}: ${service.command} (in ${service.cwd})`)
           .join('\n');
         const approved = await approve(
+          'managed_launch',
+          { path: projectPath },
           `Launch ${projectPath} for a Verdict ${args.mode} run? Install and launch run this project's code with your privileges; Verdict does not sandbox it.${plan === '' ? '' : `\nLaunch plan:\n${plan}`}`,
         );
         if (!approved) return refused('the launch was not approved');
@@ -401,6 +445,11 @@ export async function createVerdictMcpServer(
         // gates the run; any origin, managed or not, is probed only when `--allow-probes` named
         // it at launch.
         if (!canElicit()) {
+          recordApproval(
+            'deep_run',
+            target.kind === 'managed' ? { path: target.projectPath } : { origin: approvalSubject },
+            false,
+          );
           return refused(
             'deep mode sends active probes, which need approval in the client, and this client offers no approval channel (elicitation)',
           );
@@ -409,7 +458,9 @@ export async function createVerdictMcpServer(
           target.kind === 'managed'
             ? deepManagedMessage(approvalSubject, allowProbes)
             : deepAttachMessage(approvalSubject, allowProbes);
-        if (!(await approve(message))) {
+        const subject =
+          target.kind === 'managed' ? { path: target.projectPath } : { origin: approvalSubject };
+        if (!(await approve('deep_run', subject, message))) {
           return refused('active probes were not approved');
         }
       }
@@ -450,14 +501,15 @@ export async function createVerdictMcpServer(
       }
       // Probe grants come only from the launch flag; a Deep run gets all of them, and the run
       // probes those in its own origin set.
-      const started =
+      const started = await approvalRun.run({ target, runId: null }, () =>
         args.mode === 'deep' && allowProbes.length > 0
-          ? await handlers['engine.run.startWithProbes']({
+          ? handlers['engine.run.startWithProbes']({
               target,
               mode: args.mode,
               probeOrigins: allowProbes,
             })
-          : await handlers['engine.run.start']({ target, mode: args.mode });
+          : handlers['engine.run.start']({ target, mode: args.mode }),
+      );
       if (!started.ok) return refused(started.message);
       const { runId } = started;
       if (!args.wait) return json({ runId, status: 'running' });

@@ -3,7 +3,7 @@ import { errorMessage } from '../app/backend';
 import { useHistoryBackend } from '../app/history';
 import { useNav } from '../app/nav';
 import { Button } from '../components/Button';
-import { CheckIcon, ExternalLinkIcon } from '../components/icons';
+import { CheckIcon, ExternalLinkIcon, ShareIcon } from '../components/icons';
 import { Panel } from '../components/primitives';
 import { RunDiffPanel } from '../components/RunDiffPanel';
 import type { RunListItem, RunMode } from '../engine/history-types';
@@ -19,6 +19,7 @@ import {
   toggleSelection,
 } from '../ui/history-view';
 import { MODES, modeInfo } from '../ui/modes';
+import { shareStore } from '../ui/share';
 import { BAND_FILL, scoreBand } from '../ui/status-style';
 import { useResource } from '../ui/use-resource';
 import { useNow } from '../ui/use-now';
@@ -172,7 +173,7 @@ export function HistoryScreen() {
                   <th scope="col" className="w-20 font-semibold">
                     Run
                   </th>
-                  <th scope="col" className="font-semibold">
+                  <th scope="col" className="pr-3 font-semibold">
                     Started
                   </th>
                   <th scope="col" className="pr-4 font-semibold">
@@ -195,6 +196,9 @@ export function HistoryScreen() {
                   </th>
                   <th scope="col" className="pr-5 text-right font-semibold">
                     Duration
+                  </th>
+                  <th scope="col" className="w-10 pr-2">
+                    <span className="sr-only">Share</span>
                   </th>
                 </tr>
               </thead>
@@ -311,8 +315,8 @@ function HistoryRow({
           {runLabel(run.id)}
         </button>
       </td>
-      <td className="py-2">
-        <div className="text-text">{startedLabel(run.startedAt, now)}</div>
+      <td className="py-2 pr-3">
+        <div className="whitespace-nowrap text-text">{startedLabel(run.startedAt, now)}</div>
         {note === null ? null : (
           <div className={`text-small ${NOTE_TONE[note.tone]}`}>{note.text}</div>
         )}
@@ -352,6 +356,29 @@ function HistoryRow({
       </td>
       <td className="pr-5 text-right font-mono text-mono text-text-2 tabular-nums">
         {duration === null ? '–' : runDuration(duration)}
+      </td>
+      <td className="relative z-10 pr-2 text-right">
+        {run.status === 'running' ? null : (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="size-8 justify-center px-0"
+            icon={<ShareIcon />}
+            aria-label={`Share report of run ${runLabel(run.id)}`}
+            aria-haspopup="dialog"
+            title="Share report"
+            onClick={() => {
+              shareStore()
+                .getState()
+                .openFor({
+                  runId: run.id,
+                  runLabel: runLabel(run.id),
+                  projectName: run.projectName,
+                });
+            }}
+            data-testid="history-share"
+          />
+        )}
       </td>
     </tr>
   );

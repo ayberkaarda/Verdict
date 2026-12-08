@@ -32,6 +32,10 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.consentHistory.list",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.evidence.read",
     "exposure": "renderer"
   },
@@ -120,6 +124,18 @@
     "exposure": "renderer"
   },
   {
+    "name": "engine.provisioning.browser.cancel",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.provisioning.browser.install",
+    "exposure": "renderer"
+  },
+  {
+    "name": "engine.provisioning.status",
+    "exposure": "renderer"
+  },
+  {
     "name": "engine.run.cancel",
     "exposure": "renderer"
   },
@@ -181,6 +197,14 @@
   },
   {
     "name": "shell.run.startWithProbes",
+    "exposure": "shell-local"
+  },
+  {
+    "name": "shell.runs.share",
+    "exposure": "shell-local"
+  },
+  {
+    "name": "shell.runs.shareFolder",
     "exposure": "shell-local"
   }
 ]

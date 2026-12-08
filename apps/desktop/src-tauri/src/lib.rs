@@ -6,6 +6,8 @@
 
 pub mod allowlist;
 pub mod caller;
+#[cfg(feature = "e2e")]
+pub mod e2e_hooks;
 pub mod engine_call;
 pub mod ndjson;
 pub mod probe_confirm;
@@ -34,7 +36,7 @@ use crate::probe_confirm::{
     AUTHORISE, CANCEL, ConfirmationGate, ProbeConfirmer, ProbePrompt, TITLE,
 };
 use crate::rpc::Notification;
-use crate::shell_local::PickFolderParams;
+use crate::shell_local::{PickFolderParams, ShareFolderMemory};
 use crate::supervisor::{
     EngineStatus, SidecarPaths, Supervisor, SupervisorConfig, SupervisorEvents,
 };
@@ -52,10 +54,32 @@ pub const WEBVIEW2_ARGUMENTS_VAR: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
 pub const WEBVIEW2_DEBUGGING_VARS: [&str; 2] =
     [WEBVIEW2_ARGUMENTS_VAR, "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER"];
 
+const WEBKIT_INSPECTOR_VARS: [&str; 2] = [WEBKIT_AUTOMATION_VAR, "WEBKIT_INSPECTOR_HTTP_SERVER"];
+
+/// WebKitWebDriver (behind tauri-driver) hands the app it launches its automation channel
+/// through this variable: the Linux E2E build is driven over it, so only that build keeps it.
+const WEBKIT_AUTOMATION_VAR: &str = "WEBKIT_INSPECTOR_SERVER";
+
+/// The inspector variables `sanitize_environment` removes. A release build (`e2e` off) removes
+/// all of them; the E2E build keeps only WebKitWebDriver's automation channel.
+fn removed_inspector_variables(e2e: bool) -> impl Iterator<Item = &'static str> {
+    WEBVIEW2_DEBUGGING_VARS
+        .into_iter()
+        .chain(WEBKIT_INSPECTOR_VARS)
+        .filter(move |name| !(e2e && *name == WEBKIT_AUTOMATION_VAR))
+}
+
+/// Allows the packaging check's Windows E2E build to exercise WebView2's inherited arguments.
+#[cfg(all(windows, feature = "e2e"))]
+const E2E_UNSANITIZED_WEBVIEW2_VAR: &str = "VERDICT_E2E_UNSANITIZED_WEBVIEW2";
+
 /// E2E build only: the WebView2 remote-debugging port.
 pub const E2E_CDP_PORT_VAR: &str = "VERDICT_E2E_CDP_PORT";
 /// E2E build only: overrides the app data directory handed to the engine.
 pub const E2E_DATA_DIR_VAR: &str = "VERDICT_E2E_DATA_DIR";
+/// The shell's own state in the app data directory: the remembered report share folder.
+pub const SHELL_STATE_FILE: &str = "shell-state.json";
+
 /// E2E build only: the WebView2 profile directory (a fresh one per test run).
 pub const E2E_WEBVIEW_DATA_DIR_VAR: &str = "VERDICT_E2E_WEBVIEW_DATA_DIR";
 
@@ -64,18 +88,26 @@ pub const E2E_WEBVIEW_DATA_DIR_VAR: &str = "VERDICT_E2E_WEBVIEW_DATA_DIR";
 const WRY_DEFAULT_BROWSER_ARGS: &str =
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
-/// Removes every inherited WebView2 debugging switch.
+/// Removes inherited WebView and engine inspector settings before either process starts.
 ///
-/// The E2E build does not open its debugging port through the environment: WebView2 150 and
-/// later ignores `WEBVIEW2_*` environment overrides when the host runs elevated (as it does on
-/// hosted CI runners), so the port is passed to the window builder instead (see `setup`).
+/// E2E normally passes its debugging port to the window builder. WebView2 ignores environment
+/// overrides on elevated hosts, including hosted CI runners. The packaging control explicitly
+/// opts into inherited WebView2 arguments to verify that startup sanitization blocks them.
 ///
 /// # Safety
 ///
 /// Must be called at the start of `main`, before any other thread exists (it changes the
 /// process environment).
 pub unsafe fn sanitize_environment() {
-    for name in WEBVIEW2_DEBUGGING_VARS {
+    // SAFETY: the caller guarantees the process is still single-threaded.
+    unsafe { supervisor::sanitize_engine_environment() };
+
+    #[cfg(all(windows, feature = "e2e"))]
+    if std::env::var_os(E2E_UNSANITIZED_WEBVIEW2_VAR).is_some_and(|value| value == "1") {
+        return;
+    }
+
+    for name in removed_inspector_variables(cfg!(feature = "e2e")) {
         // SAFETY: the caller guarantees the process is still single-threaded.
         unsafe { std::env::remove_var(name) };
     }
@@ -86,6 +118,16 @@ pub unsafe fn sanitize_environment() {
 fn e2e_webview_arguments(port: Option<std::ffi::OsString>) -> Option<String> {
     let port: u16 = port?.to_str()?.parse().ok()?;
     (port != 0).then(|| format!("{WRY_DEFAULT_BROWSER_ARGS} --remote-debugging-port={port}"))
+}
+
+/// The extra browser arguments the main window is created with. A release build (`e2e` off)
+/// never sets any, whatever the environment requests, so it passes no debugging flag; only the
+/// E2E build turns a valid `VERDICT_E2E_CDP_PORT` into a remote-debugging port.
+fn main_window_browser_arguments(e2e: bool, port: Option<std::ffi::OsString>) -> Option<String> {
+    if !e2e {
+        return None;
+    }
+    e2e_webview_arguments(port)
 }
 
 /// The answer to every permission request from the webview (camera, microphone, geolocation,
@@ -137,6 +179,11 @@ impl FolderPicker for DialogPicker {
         &self,
         params: PickFolderParams,
     ) -> Result<Option<String>, EngineCallError> {
+        // The E2E window is never shown: a preset file answers instead of the native picker.
+        #[cfg(feature = "e2e")]
+        if let Some(answer) = e2e_hooks::preset_folder() {
+            return answer.map_err(|message| EngineCallError::new(ErrorCode::ShellError, message));
+        }
         let (sender, receiver) = oneshot::channel();
         let mut dialog = self.0.dialog().file();
         if let Some(title) = params.title {
@@ -235,7 +282,9 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let origins = allowed_origins(&handle);
 
     // A release build without its bundled Node and engine does not start.
-    let config = SupervisorConfig::for_build(&sidecar_paths(&handle)?)?;
+    let paths = sidecar_paths(&handle)?;
+    let share = ShareFolderMemory::load(paths.data_dir.join(SHELL_STATE_FILE));
+    let config = SupervisorConfig::for_build(&paths)?;
     let supervisor = Arc::new(Supervisor::start(
         config,
         Arc::new(TauriEvents(handle.clone())),
@@ -248,6 +297,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         picker: DialogPicker(handle.clone()),
         confirmer: DialogConfirmer(handle.clone()),
         confirmations: ConfirmationGate::default(),
+        share,
     });
 
     let window_config = app
@@ -261,14 +311,16 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let mut builder = WebviewWindowBuilder::from_config(&handle, &window_config)?
         // The E2E build never shows its window.
         .visible(window_config.visible && !cfg!(feature = "e2e"));
-    if cfg!(feature = "e2e") {
-        // Passed to WebView2 directly: an elevated host ignores the environment overrides.
-        if let Some(arguments) = e2e_webview_arguments(std::env::var_os(E2E_CDP_PORT_VAR)) {
-            builder = builder.additional_browser_args(&arguments);
-        }
-        if let Some(profile) = std::env::var_os(E2E_WEBVIEW_DATA_DIR_VAR) {
-            builder = builder.data_directory(PathBuf::from(profile));
-        }
+    // Passed to WebView2 directly: an elevated host ignores the environment overrides.
+    if let Some(arguments) =
+        main_window_browser_arguments(cfg!(feature = "e2e"), std::env::var_os(E2E_CDP_PORT_VAR))
+    {
+        builder = builder.additional_browser_args(&arguments);
+    }
+    if cfg!(feature = "e2e")
+        && let Some(profile) = std::env::var_os(E2E_WEBVIEW_DATA_DIR_VAR)
+    {
+        builder = builder.data_directory(PathBuf::from(profile));
     }
     builder
         // Installed at creation, before any content can ask.
@@ -367,10 +419,93 @@ mod tests {
         assert_eq!(e2e_webview_arguments(None), None);
     }
 
+    #[test]
+    fn a_release_build_never_passes_a_debugging_argument() {
+        for request in [Some("9333"), Some("--remote-debugging-port=9333"), None] {
+            assert_eq!(
+                main_window_browser_arguments(false, request.map(Into::into)),
+                None,
+                "{request:?}"
+            );
+        }
+        // The E2E build keeps its CDP port.
+        assert_eq!(
+            main_window_browser_arguments(true, Some("9333".into())),
+            e2e_webview_arguments(Some("9333".into()))
+        );
+    }
+
+    /// The window and bundle configuration a release is built from (`tauri.conf.json` plus the
+    /// overlay `tauri.bundle.conf.json`) never asks WebView2 for extra arguments or devtools,
+    /// and the shell does not enable Tauri's `devtools` feature.
+    #[test]
+    fn the_release_configuration_requests_no_webview_debugging() {
+        for (name, source) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            (
+                "tauri.bundle.conf.json",
+                include_str!("../tauri.bundle.conf.json"),
+            ),
+        ] {
+            let config: Value = serde_json::from_str(source).unwrap();
+            for window in config["app"]["windows"].as_array().into_iter().flatten() {
+                assert!(
+                    window.get("additionalBrowserArgs").is_none(),
+                    "{name}: a window sets browser arguments"
+                );
+                assert_ne!(window.get("devtools"), Some(&Value::Bool(true)), "{name}");
+            }
+            assert!(!source.contains("remote-debugging"), "{name}");
+            assert!(!source.contains(WEBVIEW2_ARGUMENTS_VAR), "{name}");
+        }
+        let manifest = include_str!("../Cargo.toml");
+        let tauri = manifest
+            .lines()
+            .find(|line| line.starts_with("tauri = "))
+            .unwrap();
+        assert!(!tauri.contains("devtools"), "{tauri}");
+    }
+
+    /// The folder-picker preset of the E2E build is compiled only with the `e2e` feature: its
+    /// module and its single call site are both behind `#[cfg(feature = "e2e")]`, so a release
+    /// build has no path that answers the picker without the native dialog. (The packaged smoke
+    /// also scans the installed executable for the preset's variable name.)
+    #[test]
+    fn the_folder_preset_exists_only_in_the_e2e_build() {
+        let source = include_str!("lib.rs");
+        let gate = "#[cfg(feature = \"e2e\")]";
+        let lines: Vec<&str> = source.lines().map(str::trim).collect();
+        let uses: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| {
+                !line.starts_with("//")
+                    && !line.contains("line.contains(")
+                    && (line.contains("mod e2e_hooks") || line.contains("e2e_hooks::"))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(uses.len(), 2, "one module declaration and one call site");
+        for index in uses {
+            assert_eq!(
+                lines[index - 1],
+                gate,
+                "line {}: {}",
+                index + 1,
+                lines[index]
+            );
+        }
+        #[cfg(not(feature = "e2e"))]
+        assert!(
+            !source.contains(concat!("VERDICT_E2E_", "PICK_FOLDER")),
+            "the preset variable is named outside the e2e module"
+        );
+    }
+
     const ENV_HELPER: &str = "VERDICT_SANITIZE_ENV_HELPER";
 
     /// Runs `sanitize_environment` in a fresh single-threaded process; see
-    /// `an_inherited_webview2_debugging_port_is_removed_at_start_up`.
+    /// `inherited_inspector_settings_are_removed_at_start_up`.
     #[test]
     #[ignore = "helper process for the environment test"]
     fn sanitize_environment_helper() {
@@ -379,13 +514,49 @@ mod tests {
         }
         // SAFETY: the helper runs this one test on its own.
         unsafe { sanitize_environment() };
-        for name in WEBVIEW2_DEBUGGING_VARS {
+        for name in [
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+            "WEBKIT_INSPECTOR_HTTP_SERVER",
+            "NODE_OPTIONS",
+            "NODE_INSPECT_RESUME_ON_START",
+        ] {
             assert!(std::env::var_os(name).is_none(), "{name} survived");
         }
+        // Only the E2E build keeps WebKitWebDriver's automation channel.
+        assert_eq!(
+            std::env::var_os("WEBKIT_INSPECTOR_SERVER").is_some(),
+            cfg!(feature = "e2e"),
+            "WEBKIT_INSPECTOR_SERVER"
+        );
+        assert_eq!(std::env::var_os(E2E_CDP_PORT_VAR).unwrap(), "9334");
     }
 
     #[test]
-    fn an_inherited_webview2_debugging_port_is_removed_at_start_up() {
+    fn a_release_build_removes_every_inspector_variable() {
+        let release: Vec<_> = removed_inspector_variables(false).collect();
+        assert_eq!(
+            release,
+            [
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+                "WEBKIT_INSPECTOR_SERVER",
+                "WEBKIT_INSPECTOR_HTTP_SERVER",
+            ]
+        );
+        let e2e: Vec<_> = removed_inspector_variables(true).collect();
+        assert_eq!(
+            e2e,
+            [
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+                "WEBKIT_INSPECTOR_HTTP_SERVER",
+            ]
+        );
+    }
+
+    #[test]
+    fn inherited_inspector_settings_are_removed_at_start_up() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "tests::sanitize_environment_helper",
@@ -396,7 +567,11 @@ mod tests {
             .env(ENV_HELPER, "1")
             .env(WEBVIEW2_ARGUMENTS_VAR, "--remote-debugging-port=9333")
             .env("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "verdict-test")
-            // An E2E port request never turns into a WebView2 variable, in any build.
+            .env("WEBKIT_INSPECTOR_SERVER", "127.0.0.1:9333")
+            .env("WEBKIT_INSPECTOR_HTTP_SERVER", "127.0.0.1:9333")
+            .env("NODE_OPTIONS", "--inspect=127.0.0.1:9333")
+            .env("NODE_INSPECT_RESUME_ON_START", "1")
+            .env_remove("VERDICT_E2E_UNSANITIZED_WEBVIEW2")
             .env(E2E_CDP_PORT_VAR, "9334")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

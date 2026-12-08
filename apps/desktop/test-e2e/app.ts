@@ -81,7 +81,7 @@ public static class VerdictWindows {
     .filter((line) => line !== '' && !line.startsWith(`${TAO_EVENT_TARGET}|`));
 }
 
-async function freePort(): Promise<number> {
+export async function freePort(): Promise<number> {
   return new Promise((resolvePort, reject) => {
     const server = createServer();
     server.once('error', reject);
@@ -133,7 +133,7 @@ function watchExit(child: ChildProcess, name: string): () => string | undefined 
   return () => reason;
 }
 
-function stopProcess(child: ChildProcess): Promise<void> {
+export function stopProcess(child: ChildProcess): Promise<void> {
   if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();
   }
@@ -244,12 +244,28 @@ export function prepareDatabase(dataDir: string): { filePath: string; tables: st
   return JSON.parse(output) as { filePath: string; tables: string[] };
 }
 
-/** Starts the E2E build with a hidden window and connects the platform's page driver. */
-export async function launchApp(dataDir: string): Promise<RunningApp> {
+export interface LaunchOptions {
+  /**
+   * A file whose first line answers the shell's folder picker (`VERDICT_E2E_PICK_FOLDER_FILE`,
+   * honoured by the E2E build only): the hidden window could not show the native dialog.
+   */
+  pickFolderFile?: string;
+}
+
+/**
+ * Starts the E2E build with a hidden window and connects the platform's page driver. The app
+ * sees no `PLAYWRIGHT_BROWSERS_PATH`: its browser is the one in its own data directory, as in a
+ * packaged install.
+ */
+export async function launchApp(dataDir: string, options: LaunchOptions = {}): Promise<RunningApp> {
   if (!existsSync(appBinary)) {
     throw new Error(`${appBinary} is missing: run \`pnpm test:e2e\` (it builds it first)`);
   }
-  const env = { ...process.env, VERDICT_E2E_DATA_DIR: dataDir };
+  const env: NodeJS.ProcessEnv = { ...process.env, VERDICT_E2E_DATA_DIR: dataDir };
+  Reflect.deleteProperty(env, 'PLAYWRIGHT_BROWSERS_PATH');
+  if (options.pickFolderFile !== undefined) {
+    env['VERDICT_E2E_PICK_FOLDER_FILE'] = options.pickFolderFile;
+  }
 
   if (process.platform === 'win32') {
     // A fresh WebView2 profile, so no stored permission decision can answer for the shell.

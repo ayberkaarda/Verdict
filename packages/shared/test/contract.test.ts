@@ -62,6 +62,10 @@ describe('engine contract', () => {
       | 'engine.audit.consent.grant'
       | 'engine.audit.consent.revoke'
       | 'engine.audit.consents.list'
+      | 'engine.consentHistory.list'
+      | 'engine.provisioning.status'
+      | 'engine.provisioning.browser.install'
+      | 'engine.provisioning.browser.cancel'
       | 'engine.providers.list'
       | 'engine.providers.save'
       | 'engine.providers.setKey'
@@ -82,6 +86,7 @@ describe('engine contract', () => {
       | 'engine.runs.get'
       | 'engine.runs.diff'
       | 'engine.runs.export'
+      | 'engine.runs.share'
       | 'engine.findings.list'
       | 'engine.bundle.get'
       | 'engine.evidence.read'
@@ -89,6 +94,8 @@ describe('engine contract', () => {
       | 'engine.heals.approve'
       | 'engine.heals.reject'
       | 'shell.pickFolder'
+      | 'shell.runs.share'
+      | 'shell.runs.shareFolder'
       | 'shell.probeAuthorisation.confirm'
       | 'shell.run.startWithProbes'
     >();
@@ -649,10 +656,14 @@ describe('engine contract', () => {
     ]) {
       expect(generated.map((entry) => entry.name)).not.toContain(name);
     }
+    // Report sharing: the renderer never names a destination; the shell picks it and forwards.
+    expect(generated.map((entry) => entry.name)).not.toContain('engine.runs.share');
     expect(generated).toEqual(
       expect.arrayContaining([
         { name: 'shell.probeAuthorisation.confirm', exposure: 'shell-local' },
         { name: 'shell.run.startWithProbes', exposure: 'shell-local' },
+        { name: 'shell.runs.share', exposure: 'shell-local' },
+        { name: 'shell.runs.shareFolder', exposure: 'shell-local' },
       ]),
     );
     expect(readFileSync(manifest, 'utf8').replaceAll('\r\n', '\n')).toBe(

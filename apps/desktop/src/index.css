@@ -347,6 +347,19 @@
     transform-origin: left center;
     transition: transform 500ms linear;
   }
+  /* Download progress arrives every ~250 ms: linear between samples. Report steps settle. */
+  .progress-fill {
+    transform-origin: left center;
+    transition:
+      transform 250ms linear,
+      background-color var(--duration-state) ease;
+  }
+  .step-fill {
+    transform-origin: left center;
+    transition:
+      transform 480ms var(--ease-out),
+      background-color var(--duration-state) ease;
+  }
   .status-colour {
     transition:
       color var(--duration-state) ease,
@@ -408,6 +421,10 @@
   }
   .phase-fill {
     transition: none;
+  }
+  .progress-fill,
+  .step-fill {
+    transition: background-color var(--duration-state) ease;
   }
   .animate-spin {
     animation: pulse-soft 1.6s ease-in-out infinite;

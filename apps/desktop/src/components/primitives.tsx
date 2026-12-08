@@ -125,3 +125,71 @@ function hostOf(url: string): string {
 export function Dot({ className }: { className: string }) {
   return <span aria-hidden className={`status-dot size-2 shrink-0 rounded-full ${className}`} />;
 }
+
+const TONE_CHIP = {
+  neutral: 'bg-bg-3 text-text-2',
+  accent: 'bg-accent/14 text-accent',
+  passed: 'bg-passed/14 text-passed',
+  warn: 'bg-warn/14 text-warn',
+  failed: 'bg-failed/14 text-failed',
+} as const;
+
+/** A 22 px state chip in a tone (first-run cards, decision chips); words carry the meaning. */
+export function ToneChip({
+  tone,
+  icon,
+  children,
+  testId,
+}: {
+  tone: keyof typeof TONE_CHIP;
+  icon?: ReactNode;
+  children: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <span
+      className={`status-colour inline-flex h-[22px] items-center gap-1.5 rounded-chip px-2 text-small font-semibold whitespace-nowrap ${TONE_CHIP[tone]}`}
+      data-testid={testId}
+    >
+      {icon}
+      {children}
+    </span>
+  );
+}
+
+/**
+ * A 6 px progress bar that moves by `scaleX` only. `time`: byte or tick progress, linear between
+ * updates; `step`: discrete steps that settle with ease-out (DESIGN.md "Motion used in Phase 7").
+ */
+export function ProgressBar({
+  fraction,
+  label,
+  valueNow,
+  valueMax = 100,
+  tone = 'accent',
+  motion = 'time',
+}: {
+  fraction: number;
+  label: string;
+  valueNow?: number | undefined;
+  valueMax?: number;
+  tone?: 'accent' | 'failed';
+  motion?: 'time' | 'step';
+}) {
+  const clamped = Math.min(1, Math.max(0, fraction));
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={valueMax}
+      aria-valuenow={valueNow}
+      className="h-1.5 overflow-hidden rounded-full bg-bg-3"
+    >
+      <span
+        className={`block h-full rounded-full ${motion === 'time' ? 'progress-fill' : 'step-fill'} ${tone === 'failed' ? 'bg-failed' : 'bg-accent'}`}
+        style={{ transform: `scaleX(${clamped.toFixed(4)})` }}
+      />
+    </div>
+  );
+}

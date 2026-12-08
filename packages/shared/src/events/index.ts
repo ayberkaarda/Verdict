@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  BrowserDownloadPhaseSchema,
   EndpointLocalitySchema,
   LlmRoleSchema,
   OpenApiApprovalRequestSchema,
@@ -447,3 +448,27 @@ export const EngineEventParamsSchema = z.object({
   event: RunEventSchema,
 });
 export type EngineEventParams = z.infer<typeof EngineEventParamsSchema>;
+
+/**
+ * JSON-RPC notification method that carries browser download progress (SPEC §1.2). It is not a
+ * run event: provisioning happens outside any run.
+ */
+export const PROVISIONING_PROGRESS_METHOD = 'engine.provisioning.progress';
+
+export const ProvisioningProgressParamsSchema = z
+  .object({
+    /** The id `engine.provisioning.browser.install` returned. */
+    downloadId: IdSchema,
+    phase: BrowserDownloadPhaseSchema,
+    /** Bytes received so far. */
+    bytes: Count,
+    /** Size of the download; null until known. */
+    total: Count.nullable(),
+    /** A short redacted reason, on `failed` only. */
+    message: z.string().max(300).optional(),
+  })
+  .refine((progress) => progress.total === null || progress.bytes <= progress.total, {
+    error: 'bytes received never exceed the total',
+    path: ['bytes'],
+  });
+export type ProvisioningProgressParams = z.infer<typeof ProvisioningProgressParamsSchema>;

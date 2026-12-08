@@ -464,3 +464,52 @@ export function ListIcon(props: IconProps) {
     </Icon>
   );
 }
+
+export function NodeIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9zM12 8v8" />
+    </Icon>
+  );
+}
+
+export function DownloadIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14" />
+    </Icon>
+  );
+}
+
+export function BrowserIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <path d="M3.5 9h17M6.5 7h.01M9 7h.01" />
+    </Icon>
+  );
+}
+
+export function ShareIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M12 15V4.5M8 8l4-3.5L16 8M5.5 12.5v6A1.5 1.5 0 0 0 7 20h10a1.5 1.5 0 0 0 1.5-1.5v-6" />
+    </Icon>
+  );
+}
+
+export function PlugIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M9 3.5v5M15 3.5v5M6.5 8.5h11v3a5.5 5.5 0 0 1-11 0zM12 17v3.5" />
+    </Icon>
+  );
+}
+
+export function UndoIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M9 7.5 5 11.5l4 4M5 11.5h9.5a4.5 4.5 0 0 1 0 9H11" />
+    </Icon>
+  );
+}

@@ -23,16 +23,29 @@
  * - `probe`: how PROBING ends in the Deep run played with `at` (managed | attach_authorised |
  *   not_authorised | declined | deadline); managed asks about a reused admin service in-run
  * - `next=deep`: open the Dashboard as "Authorise on the next run" does (Deep, attach URL)
+ * - `setup`: first-run state at start: `browser` (Chromium missing), `nonode` (Node.js missing,
+ *   browser ready), `fresh` (both missing), `fail` (Chromium missing; the download fails)
+ * - `nonode`: Node.js is missing but the first-run screen was dismissed (Dashboard refusal)
+ * - `consents=empty`: an empty trust and consent history
+ * - `share`: the answer of Share report (`invalid_destination` | `write_failed`)
  */
 import { type RunTab, type ViewName, useNav } from '../app/nav';
 import { useAuditConsent } from '../engine/audit-store';
 import { createProvidersStore, installProvidersStore } from '../engine/providers-store';
+import {
+  SETUP_DISMISSED_KEY,
+  createProvisioningStore,
+  installProvisioningStore,
+} from '../engine/provisioning-store';
+import { installSystemBackend } from '../engine/system-backend';
+import { createShareStore, installShareStore } from '../ui/share';
 import type { HistoryBackend } from '../engine/history-backend';
 import type { RunBackend } from '../engine/run-backend';
 import { createRunStore, installRunStore } from '../engine/run-store';
 import { createDemoBackend, playDemoRunFrom } from './demo-backend';
 import { createDemoProvidersBackend } from './demo-providers';
 import { createDemoHistoryBackend } from './demo-history';
+import { createDemoSystemBackend } from './demo-system';
 import { DEMO_PROJECT_PATH, demoSeed } from './demo-run';
 import { DEMO_PROBE_KINDS, type DemoProbeKind } from './demo-probes';
 import { DEMO_AUDIT_KINDS, type DemoAuditKind } from './demo-security';
@@ -68,12 +81,35 @@ export function startPreview(params: URLSearchParams): {
       }
     });
 
+  const setup = params.get('setup');
+  const share = params.get('share');
+  const system = createDemoSystemBackend({
+    node: !(setup === 'nonode' || setup === 'fresh' || params.has('nonode')),
+    browser: setup === 'browser' || setup === 'fresh' || setup === 'fail' ? 'missing' : 'installed',
+    download: setup === 'fail' ? 'fail' : 'complete',
+    ...(params.get('consents') === 'empty' ? { history: 'empty' as const } : {}),
+    ...(share === 'invalid_destination' || share === 'write_failed' ? { share } : {}),
+    shareDelayMs: 2200,
+  });
+  installSystemBackend(system);
+  // The preview remembers nothing between loads: `nonode` alone stands for a dismissed setup.
+  const memory = new Map<string, string>(params.has('nonode') ? [[SETUP_DISMISSED_KEY, '1']] : []);
+  const storage = {
+    getItem: (key: string) => memory.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      memory.set(key, value);
+    },
+  };
+  installProvisioningStore(createProvisioningStore(system, { storage }));
+  installShareStore(createShareStore(() => system));
+
   const speed = Number(params.get('speed') ?? '1');
   const backend = createDemoBackend({
     speed: Number.isFinite(speed) && speed > 0 ? speed : 1,
     firstRunId: 43,
     planner: () => providers.getState().roles.planner !== null,
     registryChanged: params.get('audit') === 'registry_changed',
+    nodeMissing: () => !system.nodeFound(),
   });
 
   if (at !== null) {

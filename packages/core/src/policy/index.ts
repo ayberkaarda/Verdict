@@ -35,6 +35,12 @@ export {
   type ResolvedPackageManager,
   type SkippedCandidate,
 } from './executable-resolver.js';
+export {
+  bundledRuntime,
+  bundledRuntimeDir,
+  detectBundledRuntime,
+  setBundledRuntime,
+} from './bundled-runtime.js';
 export { declineAll, type ConfirmationPort, type ConfirmationRequest } from './confirmation.js';
 export {
   CommandPolicy,

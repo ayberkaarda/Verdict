@@ -1,5 +1,13 @@
-import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react';
-import { canStartRun, errorMessage, startRun, useBackend } from '../app/backend';
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
+import { RunRefusedError, canStartRun, errorMessage, startRun, useBackend } from '../app/backend';
 import { useNav } from '../app/nav';
 import { type RoleView, plannerCalibration, useRoleViews } from '../app/provider-views';
 import { Button } from '../components/Button';
@@ -13,6 +21,7 @@ import {
   SlashCircleIcon,
   WarningIcon,
 } from '../components/icons';
+import { HostToolsPanel, LaunchSwitch, NodeMissingAlert } from '../components/ManagedLaunch';
 import { Panel, SectionLabel, StatusChip } from '../components/primitives';
 import { ProbeAuthorisationDialog } from '../components/ProbeAuthorisationDialog';
 import { ProbeNote, WhoIsAskedPanel } from '../components/ProbeNote';
@@ -27,6 +36,7 @@ import type {
   WorkspaceTrustStatus,
 } from '../engine/run-events';
 import { countTests, elapsedMs, folderName } from '../engine/run-state';
+import { nodeFound, useProvisioning } from '../engine/provisioning-store';
 import { calibrationKey, useProviders } from '../engine/providers-store';
 import { type RecentProject, runStore, useRunStore } from '../engine/run-store';
 import { checkAttachUrl } from '../ui/attach-url';
@@ -110,6 +120,30 @@ export function DashboardScreen() {
   // An attach run started from a prefill belongs to the run's own project, or to none: never to
   // whichever project the Dashboard happens to show. `null` uses the selected project.
   const [attachProject, setAttachProject] = useState<{ path: string | null } | null>(null);
+  // Node.js on this computer (SPEC §1.2): the last check, and a managed start the engine refused
+  // for `node_missing` (kept until a later check finds Node.js).
+  const provStatus = useProvisioning((state) => state.status);
+  const provChecking = useProvisioning((state) => state.check === 'checking');
+  const refreshProvisioning = useProvisioning((state) => state.refresh);
+  const openSetup = useProvisioning((state) => state.openSetup);
+  const [refusedAt, setRefusedAt] = useState<number | null>(null);
+  const launchUrlInput = useRef<HTMLInputElement>(null);
+  const nodeRefused =
+    refusedAt !== null &&
+    (provStatus === null || provStatus.checkedAt <= refusedAt || !nodeFound(provStatus));
+  const nodeMissing = nodeRefused || (provStatus !== null && !nodeFound(provStatus));
+  /** A refused managed start shows the way to attach mode instead of an error line. */
+  const takeNodeRefusal = useCallback(
+    (failure: unknown): boolean => {
+      if (!(failure instanceof RunRefusedError) || failure.code !== 'node_missing') {
+        return false;
+      }
+      setRefusedAt(provStatus?.checkedAt ?? 0);
+      void refreshProvisioning();
+      return true;
+    },
+    [provStatus, refreshProvisioning],
+  );
   const notLive = () => {
     if (canStartRun()) {
       return true;
@@ -262,11 +296,13 @@ export function DashboardScreen() {
         setTrust({ status, open: true, busy: false, error: null });
       }
     } catch (failure) {
-      setError(errorMessage(failure));
+      if (!takeNodeRefusal(failure)) {
+        setError(errorMessage(failure));
+      }
     } finally {
       setStarting(false);
     }
-  }, [backend, launch, projectPath, starting]);
+  }, [backend, launch, projectPath, starting, takeNodeRefusal]);
 
   const trustAndLaunch = async () => {
     if (trust === null) {
@@ -293,6 +329,10 @@ export function DashboardScreen() {
       // Bound to the canonical folder the prompt showed and the engine just granted.
       await launch({ kind: 'managed', projectPath: trust.status.canonicalPath });
     } catch (failure) {
+      if (takeNodeRefusal(failure)) {
+        setTrust((prev) => (prev === null ? null : { ...prev, open: false, busy: false }));
+        return;
+      }
       setTrust((prev) =>
         prev === null ? null : { ...prev, busy: false, error: errorMessage(failure) },
       );
@@ -303,12 +343,16 @@ export function DashboardScreen() {
   // (the trust prompt or the dependency-audit consent).
   const auditOpen = useAuditConsent((state) => state.open);
   const useAttach = attachChosen || project === undefined;
+  // Without Node.js a managed launch is refused: Run waits for attach mode.
+  const managedBlocked = nodeMissing && !useAttach;
   const runSelected = useCallback(async () => {
     if (!notLive()) {
       return;
     }
     if (!useAttach) {
-      await runManaged();
+      if (!managedBlocked) {
+        await runManaged();
+      }
       return;
     }
     const checked = checkAttachUrl(attachUrl);
@@ -321,7 +365,7 @@ export function DashboardScreen() {
     } catch (failure) {
       setError(errorMessage(failure));
     }
-  }, [attachUrl, runManaged, startAttach, useAttach]);
+  }, [attachUrl, managedBlocked, runManaged, startAttach, useAttach]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (
@@ -356,8 +400,20 @@ export function DashboardScreen() {
     }
   };
 
+  const chooseAttach = (focus: boolean) => {
+    setAttachChosen(true);
+    setAttachProject(null);
+    setError(null);
+    if (focus) {
+      // After the switch has rendered the URL field.
+      setTimeout(() => {
+        launchUrlInput.current?.focus();
+      }, 0);
+    }
+  };
+
   const others = projects.filter((entry) => entry.path !== project?.path);
-  const canRun = (project !== undefined || useAttach) && !runLive;
+  const canRun = (project !== undefined || useAttach) && !runLive && !managedBlocked;
   const note = probeNoteCase(
     mode,
     useAttach ? { kind: 'attach', url: attachUrl.trim() } : { kind: 'managed', services },
@@ -397,7 +453,26 @@ export function DashboardScreen() {
                   }}
                 />
               ) : (
-                <ProjectCard project={project} />
+                <ProjectCard project={project}>
+                  <Presence show={nodeMissing}>
+                    <LaunchSwitch
+                      attach={useAttach}
+                      url={attachUrl}
+                      inputRef={launchUrlInput}
+                      onManaged={() => {
+                        setAttachChosen(false);
+                        setAttachProject(null);
+                      }}
+                      onAttach={() => {
+                        chooseAttach(true);
+                      }}
+                      onUrl={(value) => {
+                        setAttachUrl(value);
+                        setAttachChosen(true);
+                      }}
+                    />
+                  </Presence>
+                </ProjectCard>
               )}
             </div>
           </section>
@@ -431,6 +506,23 @@ export function DashboardScreen() {
               )}
             </Presence>
           </section>
+
+          <Presence show={managedBlocked} className="mt-8">
+            {project === undefined ? null : (
+              <NodeMissingAlert
+                refused={nodeRefused}
+                projectName={project.name}
+                status={provStatus}
+                checking={provChecking}
+                onUseAttach={() => {
+                  chooseAttach(true);
+                }}
+                onCheck={() => {
+                  void refreshProvisioning();
+                }}
+              />
+            )}
+          </Presence>
 
           <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-3">
             <Button
@@ -500,12 +592,14 @@ export function DashboardScreen() {
                   <p className="font-semibold text-text" data-testid="run-mode-line">
                     {selectedMode.label} · managed launch of {project.name}
                   </p>
-                  <p className="text-text-2">
-                    {selectedMode.adaptiveRounds === 0
-                      ? 'First results in about 30 s'
-                      : hasPlanner
-                        ? selectedMode.adds.replace(/\.$/, '')
-                        : 'No Planner model: adaptive rounds are skipped'}{' '}
+                  <p className="text-text-2" id="run-blocked-why">
+                    {managedBlocked
+                      ? 'Unavailable until Node.js is found. Attach mode works now.'
+                      : selectedMode.adaptiveRounds === 0
+                        ? 'First results in about 30 s'
+                        : hasPlanner
+                          ? selectedMode.adds.replace(/\.$/, '')
+                          : 'No Planner model: adaptive rounds are skipped'}{' '}
                     · <kbd className="font-mono text-mono text-text-2">Ctrl+Enter</kbd>
                   </p>
                 </>
@@ -538,6 +632,13 @@ export function DashboardScreen() {
         </div>
 
         <aside className="flex min-w-0 flex-[0_1_320px] flex-col gap-5" aria-label="Side panel">
+          <Presence
+            show={provStatus !== null && (nodeMissing || provStatus.browser.state !== 'installed')}
+          >
+            {provStatus === null ? null : (
+              <HostToolsPanel status={provStatus} onSetUp={openSetup} />
+            )}
+          </Presence>
           <ModelsPanel />
           <RecentProjects
             projects={others}
@@ -710,7 +811,7 @@ function TrustState({ trusted }: { trusted: boolean | null }) {
   );
 }
 
-function ProjectCard({ project }: { project: RecentProject }) {
+function ProjectCard({ project, children }: { project: RecentProject; children?: ReactNode }) {
   const openHistoryRun = useNav((state) => state.openHistoryRun);
   const record = useRunStore((state) =>
     project.lastRun === undefined
@@ -772,6 +873,7 @@ function ProjectCard({ project }: { project: RecentProject }) {
           )}
         </div>
       )}
+      {children}
     </div>
   );
 }
