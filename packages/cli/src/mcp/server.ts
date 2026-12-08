@@ -30,7 +30,7 @@ import {
   GrantScope,
   hasWorkspaceGrant,
   isPathGranted,
-  recordConsent,
+  recordConsentSafely,
   resolveGrantedProjectPath,
   runDetailWithoutSource,
   type DatabaseService,
@@ -218,13 +218,31 @@ export async function createVerdictMcpServer(
     // A client that declares only URL-mode elicitation cannot show the approval form.
     return elicitation.form !== undefined || elicitation.url === undefined;
   };
+  /** Appends an approval decision; the answer stands whether or not the entry is written. */
+  const recordApproval = (
+    action: McpApprovalAction,
+    target: ApprovalTarget,
+    granted: boolean,
+    runId: string | null = null,
+  ): boolean => {
+    recordConsentSafely(db, {
+      ...target,
+      kind: 'mcp_approval',
+      decision: granted ? 'granted' : 'declined',
+      action,
+      runId,
+    });
+    return granted;
+  };
   const approve = async (
     action: McpApprovalAction,
     target: ApprovalTarget,
     message: string,
     runId: string | null = null,
   ): Promise<boolean> => {
-    if (!canElicit()) return false;
+    // A refusal without a question (no elicitation, or it failed) is a decision too.
+    const record = (granted: boolean): boolean => recordApproval(action, target, granted, runId);
+    if (!canElicit()) return record(false);
     let approved: boolean;
     try {
       const answer = await server.server.elicitInput({
@@ -240,16 +258,9 @@ export async function createVerdictMcpServer(
       });
       approved = answer.action === 'accept' && answer.content?.['approve'] === true;
     } catch {
-      return false;
+      return record(false);
     }
-    recordConsent(db, {
-      ...target,
-      kind: 'mcp_approval',
-      decision: approved ? 'granted' : 'declined',
-      action,
-      runId,
-    });
-    return approved;
+    return record(approved);
   };
   // Highlighted scripts and the reuse of an unidentified listener during a run: the same approval
   // channel, declined without one.
@@ -404,6 +415,7 @@ export async function createVerdictMcpServer(
       } else {
         if (projectPath === undefined) return refused('give url (attach) or projectPath (launch)');
         if (!canElicit()) {
+          recordApproval('managed_launch', { path: projectPath }, false);
           return refused(
             'managed launch needs approval in the client, and this client offers no approval channel (elicitation); attach to a running app on a granted origin instead',
           );
@@ -433,6 +445,11 @@ export async function createVerdictMcpServer(
         // gates the run; any origin, managed or not, is probed only when `--allow-probes` named
         // it at launch.
         if (!canElicit()) {
+          recordApproval(
+            'deep_run',
+            target.kind === 'managed' ? { path: target.projectPath } : { origin: approvalSubject },
+            false,
+          );
           return refused(
             'deep mode sends active probes, which need approval in the client, and this client offers no approval channel (elicitation)',
           );

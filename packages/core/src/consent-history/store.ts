@@ -78,3 +78,27 @@ export function createConsentHistoryHandlers(db: DatabaseService): ConsentHistor
     'engine.consentHistory.list': (params) => Promise.resolve(listConsentHistory(db, params)),
   };
 }
+
+/**
+ * Appends an entry without letting a failure undo the decision it describes: the append runs in
+ * its own savepoint (inside the caller's transaction, if any), and a failure only discards that
+ * savepoint and emits a process warning. Used for declines, revocations and answers that have
+ * already been acted on; a grant uses `recordConsent` so it is not granted without its entry.
+ */
+export function recordConsentSafely(
+  db: DatabaseService,
+  entry: ConsentHistoryInput,
+): ConsentHistoryEntry | null {
+  try {
+    return db.sqlite.transaction(() => recordConsent(db, entry))();
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? String(error.code) : 'unknown';
+    process.emitWarning(
+      `A ${entry.kind} ${entry.decision} decision was not added to the consent history (${code}).`,
+      {
+        code: 'VERDICT_CONSENT_HISTORY',
+      },
+    );
+    return null;
+  }
+}

@@ -552,6 +552,33 @@ describe('verdict mcp denials', () => {
     expect(log.launches).toEqual(['web']);
   });
 
+  it('records a refusal made because the client has no approval channel', async () => {
+    await new WorkspaceTrustStore(db).grant(project);
+    const { call } = await connect();
+    expect((await call('run_verdict', { projectPath: project })).isError).toBe(true);
+    const rows = db.sqlite
+      .prepare("select decision, action, path from consent_history where kind = 'mcp_approval'")
+      .all();
+    expect(rows).toEqual([{ decision: 'declined', action: 'managed_launch', path: project }]);
+  });
+
+  it('keeps an approval when its history entry cannot be written', async () => {
+    await new WorkspaceTrustStore(db).grant(project);
+    db.sqlite.exec(
+      "create trigger fail_history before insert on consent_history begin select raise(abort, 'busy'); end",
+    );
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    try {
+      const approved = await connect({ capabilities: { elicitation: { form: {} } }, answer: true });
+      const answer = await approved.call('run_verdict', { projectPath: project });
+      expect(answer.isError, answer.text).toBe(false);
+      expect(log.launches).toEqual(['web']);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('refuses deep mode (active probes) without an approval channel', async () => {
     const { call } = await connect();
     const answer = await call('run_verdict', { url: `${ORIGIN}/`, mode: 'deep' });

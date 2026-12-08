@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { LaunchPreview, WorkspaceTrustState, WorkspaceTrustStatus } from '@verdict/shared';
 import { DbSettingsStore } from '../ai/profiles/settings-store.js';
-import { recordConsent } from '../consent-history/index.js';
+import { recordConsent, recordConsentSafely } from '../consent-history/index.js';
 import type { DatabaseService } from '../db/database.js';
 import { settings, workspaceTrust } from '../db/schema.js';
 import type { WorkspaceTrustCheck } from '../policy/command-policy.js';
@@ -232,7 +232,8 @@ export class WorkspaceTrustStore implements WorkspaceTrustCheck {
       // The settings store uses the same connection and participates in this transaction.
       new AuditConsentStore(new DbSettingsStore(this.db)).revoke(paths.root);
       if (result.changes === 0) return false;
-      recordConsent(this.db, {
+      // A revocation stands even if its history entry cannot be written (fail closed).
+      recordConsentSafely(this.db, {
         kind: 'workspace_trust',
         decision: 'revoked',
         path: paths.root,

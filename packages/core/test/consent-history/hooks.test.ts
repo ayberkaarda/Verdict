@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloudConsentStore } from '../../src/ai/consent.js';
 import { DbSettingsStore } from '../../src/ai/profiles/settings-store.js';
 import { listConsentHistory } from '../../src/consent-history/index.js';
@@ -98,5 +98,32 @@ describe('persisted decision hooks', () => {
     expect(() => cloud.grant('https://provider.example')).toThrow('history unavailable');
     expect(cloud.list()).toEqual([]);
     expect(listConsentHistory(db).entries).toEqual([]);
+  });
+  it('commits revocations even when the history append fails', async () => {
+    const cloud = new CloudConsentStore(new DbSettingsStore(db), now);
+    const audit = new AuditConsentStore(new DbSettingsStore(db), now);
+    const trust = new WorkspaceTrustStore(db, now);
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { dev: 'node x.js' } }));
+    cloud.grant('https://provider.example');
+    audit.grant({
+      projectPath: root,
+      registryOrigin: 'https://registry.npmjs.org',
+      packageManager: 'npm',
+    });
+    await trust.grant(root);
+    db.sqlite.exec(`CREATE TRIGGER reject_append BEFORE INSERT ON consent_history
+      BEGIN SELECT RAISE(ABORT, 'history unavailable'); END`);
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    try {
+      expect(cloud.revoke('https://provider.example')).toBe(true);
+      expect(cloud.list()).toEqual([]);
+      expect(audit.revoke(root)).toBe(true);
+      expect(audit.list()).toEqual([]);
+      expect(await trust.revoke(root)).toBe(true);
+      expect(await trust.isTrusted(root)).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(3);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
