@@ -92,23 +92,17 @@ export async function submitForm(driver: PageDriver, selector: string): Promise<
   }
 }
 
-/** Leaves the first-run screen with "Set up later" when it replaced the shell at start. */
+/**
+ * Leaves the first-run screen with "Set up later". A fresh data directory has no browser, so the
+ * first-run screen always comes; the shell it replaces is shown only until the engine's first
+ * status answer, so seeing the shell first proves nothing.
+ */
 export async function enterShell(driver: PageDriver): Promise<void> {
-  const shown = await waitFor(
-    'the app shell or the first-run screen',
-    async () => {
-      if ((await driver.text(byTestId('first-run'))) !== null) return 'first-run';
-      if ((await driver.text(byTestId('nav-dashboard'))) !== null) return 'shell';
-      return null;
-    },
-    (value) => value !== null,
-    90_000,
-  );
-  if (shown === 'first-run') {
-    await waitForText(driver, 'Set up later', byTestId('first-run-later'));
-    await driver.click(byTestId('first-run-later'));
-    await waitForText(driver, 'the app shell', byTestId('nav-dashboard'));
-  }
+  await waitForText(driver, 'the first-run screen', byTestId('first-run'), () => true, 90_000);
+  await waitForText(driver, 'Set up later', byTestId('first-run-later'));
+  await driver.click(byTestId('first-run-later'));
+  await waitForText(driver, 'the app shell', byTestId('nav-dashboard'));
+  await waitForGone(driver, 'the first-run screen', byTestId('first-run'));
 }
 
 /** The headless-shell build the pinned Playwright needs, read from its own `browsers.json`. */
